@@ -1,9 +1,132 @@
-from fastapi import APIRouter
-from app.services.social_ai import SocialAIEngine
+"""Social Media AI API — Phase 34.
+
+Provides:
+  POST /social-ai/reframe       — vertical 9:16 reframe metadata from CV data
+  POST /social-ai/clip-for-platform — FFmpeg render preset + crop for a platform
+  GET  /social-ai/platforms     — list supported platforms with specs
+"""
+
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.models import User
+from app.models.media import MediaAsset
+from app.models.phase4 import Timeline
 
 router = APIRouter()
-social_engine = SocialAIEngine()
 
-@router.get("/status")
-def status():
-    return {"status": "SocialAIEngine is ready."}
+# Platform specs
+PLATFORMS = {
+    "instagram_reels": {"width": 1080, "height": 1920, "fps": 30, "max_seconds": 90, "aspect": "9:16"},
+    "tiktok":          {"width": 1080, "height": 1920, "fps": 30, "max_seconds": 180, "aspect": "9:16"},
+    "youtube_shorts":  {"width": 1080, "height": 1920, "fps": 60, "max_seconds": 60,  "aspect": "9:16"},
+    "twitter":         {"width": 1280, "height": 720,  "fps": 30, "max_seconds": 140, "aspect": "16:9"},
+    "youtube":         {"width": 1920, "height": 1080, "fps": 30, "max_seconds": None,"aspect": "16:9"},
+    "linkedin":        {"width": 1920, "height": 1080, "fps": 30, "max_seconds": 600, "aspect": "16:9"},
+}
+
+
+class ReframeRequest(BaseModel):
+    timeline_id: str
+    platform: str
+    smart_crop: bool = True  # Use CV face-center crop if available
+
+
+class PlatformClipRequest(BaseModel):
+    timeline_id: str
+    platform: str
+
+
+@router.get("/platforms")
+def list_platforms():
+    return {"platforms": PLATFORMS}
+
+
+@router.post("/reframe")
+async def reframe_for_platform(
+    body: ReframeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return crop/scale metadata to reframe a timeline for a given platform."""
+    platform = PLATFORMS.get(body.platform)
+    if not platform:
+        raise HTTPException(status_code=400, detail=f"Unknown platform: {body.platform}. Choose from: {list(PLATFORMS.keys())}")
+
+    result = await db.execute(select(Timeline).where(Timeline.id == body.timeline_id))
+    timeline = result.scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+
+    target_w, target_h = platform["width"], platform["height"]
+
+    # Read CV smart crop center from timeline JSON if available
+    crop_center_x = 0.5
+    if body.smart_crop and timeline.timeline_json:
+        clips = timeline.timeline_json.get("clips", [])
+        centers = [
+            c.get("smart_crop_center_x", 0.5)
+            for c in clips
+            if c.get("smart_crop_center_x") is not None
+        ]
+        if centers:
+            crop_center_x = sum(centers) / len(centers)
+
+    # Build FFmpeg crop filter for 9:16 from 16:9 source (1920x1080 → 608x1080)
+    source_w = timeline.timeline_json.get("output_settings", {}).get("width", 1920) if timeline.timeline_json else 1920
+    source_h = timeline.timeline_json.get("output_settings", {}).get("height", 1080) if timeline.timeline_json else 1080
+
+    if platform["aspect"] == "9:16":
+        crop_w = int(source_h * 9 / 16)
+        crop_x = int((source_w - crop_w) * crop_center_x)
+        crop_x = max(0, min(crop_x, source_w - crop_w))
+        ffmpeg_crop = f"crop={crop_w}:{source_h}:{crop_x}:0,scale={target_w}:{target_h}"
+    else:
+        ffmpeg_crop = f"scale={target_w}:{target_h}"
+
+    return {
+        "platform": body.platform,
+        "target_resolution": f"{target_w}x{target_h}",
+        "aspect_ratio": platform["aspect"],
+        "ffmpeg_vf": ffmpeg_crop,
+        "crop_center_x": crop_center_x,
+        "smart_crop_used": body.smart_crop,
+        "max_duration_seconds": platform["max_seconds"],
+        "fps": platform["fps"],
+    }
+
+
+@router.post("/clip-for-platform")
+async def generate_platform_clip_params(
+    body: PlatformClipRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the full render parameters needed to export for a platform."""
+    platform = PLATFORMS.get(body.platform)
+    if not platform:
+        raise HTTPException(status_code=400, detail=f"Unknown platform: {body.platform}")
+
+    reframe = await reframe_for_platform(
+        ReframeRequest(timeline_id=body.timeline_id, platform=body.platform),
+        current_user, db
+    )
+
+    return {
+        "timeline_id": body.timeline_id,
+        "platform": body.platform,
+        "render_preset": {
+            "width": platform["width"],
+            "height": platform["height"],
+            "fps": platform["fps"],
+            "crf": 20,
+            "audio_bitrate": "128k",
+            "vf_filter": reframe["ffmpeg_vf"],
+        },
+        "max_duration_seconds": platform["max_seconds"],
+    }
