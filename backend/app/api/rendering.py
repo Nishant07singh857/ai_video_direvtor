@@ -502,3 +502,88 @@ async def get_render_preset(
         "is_default": preset.is_default,
         "created_at": preset.created_at.isoformat() if preset.created_at else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 32B — Real-time render progress
+# ---------------------------------------------------------------------------
+
+import re
+import math
+from datetime import datetime, timezone as _tz
+
+
+@router.get("/jobs/{job_id}/progress", summary="Real-time FFmpeg render progress")
+async def get_render_job_progress(
+    job_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Return real-time progress for any render job.
+
+    Response:
+    - progress            – 0.0-1.0 fractional progress
+    - progress_pct        – 0-100 integer percentage
+    - status              – job status string
+    - current_frame       – estimated frames rendered
+    - fps                 – output fps
+    - estimated_remaining – seconds remaining (None when not running)
+    - error_message       – populated when status is failed
+    """
+    result = await db.execute(select(RenderJob).where(RenderJob.id == job_id))
+    job: Optional[RenderJob] = result.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Render job not found")
+
+    # Authorise: job must belong to a project owned by current_user
+    proj_result = await db.execute(
+        select(Project).where(Project.id == job.project_id)
+    )
+    project = proj_result.scalar_one_or_none()
+    if not project or project.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Render job not found")
+
+    progress_frac: float = max(0.0, min(1.0, job.progress / 100.0))
+
+    # Parse fps from stored ffmpeg command string (e.g. "-r 30")
+    cmd_fps: Optional[int] = None
+    if job.ffmpeg_cmd:
+        m = re.search(r"-r\s+(\d+)", job.ffmpeg_cmd)
+        if m:
+            try:
+                cmd_fps = int(m.group(1))
+            except ValueError:
+                pass
+
+    effective_fps: int = job.fps or cmd_fps or 30
+
+    # Estimate current frame
+    total_frames: Optional[int] = None
+    if job.duration and job.duration > 0:
+        total_frames = int(math.ceil(job.duration * effective_fps))
+    current_frame: Optional[int] = int(total_frames * progress_frac) if total_frames else None
+
+    # Estimate remaining seconds for running jobs
+    estimated_remaining: Optional[float] = None
+    now = datetime.now(_tz.utc)
+    if job.status == RenderJobStatus.RUNNING and job.started_at and progress_frac > 0.01:
+        started = job.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=_tz.utc)
+        elapsed = (now - started).total_seconds()
+        if progress_frac < 1.0:
+            estimated_remaining = round(elapsed / progress_frac * (1.0 - progress_frac), 1)
+
+    return {
+        "job_id": str(job.id),
+        "status": job.status.value,
+        "progress": round(progress_frac, 4),
+        "progress_pct": job.progress,
+        "current_frame": current_frame,
+        "fps": effective_fps,
+        "estimated_remaining": estimated_remaining,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "error_message": job.error_message,
+    }

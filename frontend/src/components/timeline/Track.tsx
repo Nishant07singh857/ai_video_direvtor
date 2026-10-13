@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { Clip, ClipData } from './Clip';
 import { useTimeline } from './TimelineContext';
+import { mediaApi } from '@/lib/api';
 
 export interface TrackData {
   id: string;
@@ -15,32 +16,133 @@ interface TrackProps {
   track: TrackData;
 }
 
+export const AudioWaveformCanvas: React.FC<{
+  mediaId?: string;
+  duration: number;
+  zoom: number;
+  height?: number;
+}> = ({ mediaId, duration, zoom, height = 76 }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [waveformData, setWaveformData] = useState<number[] | null>(null);
+
+  useEffect(() => {
+    let isCancelled = false;
+    if (!mediaId) return;
+
+    mediaApi
+      .getWaveform(mediaId)
+      .then((res) => {
+        if (!isCancelled && res.data) {
+          const raw = res.data.waveform || res.data.data || [];
+          setWaveformData(raw);
+        }
+      })
+      .catch((err) => {
+        console.warn('Waveform fetch error:', err);
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [mediaId]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = Math.max(1, Math.round(duration * zoom));
+    canvas.width = width;
+    canvas.height = height;
+
+    ctx.clearRect(0, 0, width, height);
+
+    const centerY = height / 2;
+    const barWidth = 2;
+    const gap = 1;
+    const step = barWidth + gap;
+    const totalBars = Math.floor(width / step);
+
+    if (totalBars <= 0) return;
+
+    const data = waveformData;
+    ctx.fillStyle = '#a78bfa'; // violet-400 waveform color
+
+    for (let i = 0; i < totalBars; i++) {
+      let amp = 0.1;
+      if (data && data.length > 0) {
+        const startIdx = Math.floor((i / totalBars) * data.length);
+        const endIdx = Math.min(data.length, Math.floor(((i + 1) / totalBars) * data.length));
+        let maxVal = 0;
+        for (let j = startIdx; j < endIdx; j++) {
+          if (data[j] > maxVal) maxVal = data[j];
+        }
+        amp = maxVal || (data[startIdx] ?? 0.1);
+      } else {
+        // Procedural preview while loading
+        amp = 0.15 + 0.35 * Math.abs(Math.sin(i * 0.15) * Math.cos(i * 0.05));
+      }
+
+      const barHeight = Math.max(2, amp * (height * 0.42));
+      const x = i * step;
+      ctx.fillRect(x, centerY - barHeight, barWidth, barHeight * 2);
+    }
+  }, [waveformData, duration, zoom, height]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="absolute inset-0 pointer-events-none opacity-80"
+      style={{ width: `${duration * zoom}px`, height: `${height}px` }}
+    />
+  );
+};
+
 export const Track: React.FC<TrackProps> = ({ track }) => {
   const { duration, zoom } = useTimeline();
   const { setNodeRef, isOver } = useDroppable({
     id: track.id,
-    data: { type: 'track', trackId: track.id }
+    data: { type: 'track', trackId: track.id },
   });
 
+  const isAudioTrack = track.type === 'audio';
+
   return (
-    <div className="flex w-full border-b border-nle-border h-[80px] group bg-nle-trackBg even:bg-nle-trackAltBg">
+    <div className="flex w-full border-b border-nle-border h-[80px] group bg-nle-trackBg even:bg-nle-trackAltBg relative">
       {/* Track Header */}
       <div className="w-48 flex-shrink-0 bg-nle-panel border-r border-nle-border px-3 py-2 flex flex-col justify-center sticky left-0 z-30 shadow-[2px_0_4px_rgba(0,0,0,0.1)]">
         <h3 className="text-nle-sm font-semibold text-nle-text truncate">{track.name}</h3>
-        <span className="text-[10px] uppercase font-bold text-nle-textMuted tracking-wider mt-0.5">{track.type}</span>
+        <span className="text-[10px] uppercase font-bold text-nle-textMuted tracking-wider mt-0.5">
+          {track.type}
+        </span>
       </div>
-      
+
       {/* Track Content Area */}
-      <div 
+      <div
         ref={setNodeRef}
-        className={`relative flex-grow overflow-hidden transition-colors ${isOver ? 'bg-white/5' : 'bg-transparent group-hover:bg-white/[0.02]'}`}
+        className={`relative flex-grow overflow-hidden transition-colors ${
+          isOver ? 'bg-white/5' : 'bg-transparent group-hover:bg-white/[0.02]'
+        }`}
       >
-        <div 
+        {/* Subtle center baseline for audio tracks */}
+        {isAudioTrack && (
+          <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 border-b border-violet-500/20 pointer-events-none z-0" />
+        )}
+
+        <div
           className="relative h-full py-[2px]"
           style={{ width: `${duration * zoom}px`, minWidth: '100%' }}
         >
-        {track.clips.map(clip => (
-            <Clip key={clip.id} clip={{ ...clip, trackId: track.id }} />
+          {track.clips.map((clip) => (
+            <Clip
+              key={clip.id}
+              clip={{
+                ...clip,
+                trackId: track.id,
+                isAudio: isAudioTrack,
+              }}
+            />
           ))}
         </div>
       </div>

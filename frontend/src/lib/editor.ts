@@ -59,6 +59,8 @@ export function toTracks(timeline: EditorTimeline | undefined, media: MediaAsset
     id: track.id, name: track.name || `${track.type} ${track.track_index + 1}`, type: track.type,
     clips: track.clips.map(clip => ({
       id: clip.id, trackId: track.id,
+      mediaId: clip.source?.media_asset_id,
+      isAudio: track.type === 'audio',
       name: media.find(asset => asset.id === clip.source?.media_asset_id)?.original_filename || `Clip ${clip.sequence_order + 1}`,
       startTime: clip.timeline_start, duration: clip.timeline_duration,
       color: track.type === 'audio' ? 'bg-violet-700' : 'bg-teal-800',

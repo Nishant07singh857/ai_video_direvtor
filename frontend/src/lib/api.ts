@@ -92,6 +92,10 @@ export const mediaApi = {
   streamBlob: (mediaId: string, signal?: AbortSignal) =>
     api.get<Blob>(`/media/${mediaId}/stream`, { responseType: 'blob', signal }),
   delete: (mediaId: string) => api.delete(`/media/${mediaId}`),
+  getProxyStatus: (mediaId: string) =>
+    api.get<{ media_id: string; proxy_ready: boolean; proxy_url: string | null; thumbnail_url: string | null }>(`/media/${mediaId}/proxy-status`),
+  getWaveform: (mediaId: string) =>
+    api.get<{ media_id: string; points_per_second: number; duration: number; waveform: number[]; data: number[] }>(`/media/${mediaId}/waveform`),
 };
 
 // Health API
@@ -144,6 +148,8 @@ export const aiDirectorApi = {
     api.post(`/projects/${projectId}/ai-director/analyze`, { max_story_candidates: maxStoryCandidates }),
   updateTimeline: (projectId: string, timelineId: string, data: any) =>
     api.patch(`/projects/${projectId}/timelines/${timelineId}`, data),
+  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; duration?: number; project_id?: string }) =>
+    api.post(`/timelines/${timelineId}/clips`, data),
   getStatus: (projectId: string) =>
     api.get(`/projects/${projectId}/ai-director/status`),
   promptEdit: (projectId: string, prompt: string, timelineId?: string) =>
@@ -181,6 +187,10 @@ export const renderingApi = {
     api.get('/rendering/render-presets'),
   getRenderPreset: (presetId: string) =>
     api.get(`/rendering/render-presets/${presetId}`),
+
+  // Phase 32B — progress polling
+  getJobProgress: (jobId: string) =>
+    api.get(`/rendering/jobs/${jobId}/progress`),
 };
 
 // Template-first editing API. The project-scoped endpoint keeps both the
@@ -200,6 +210,50 @@ export const templateApi = {
 export const searchApi = {
   semanticSearch: (query: string, projectId?: string) =>
     api.get('/search', { params: { query, project_id: projectId } }),
+  searchShots: (query: string, projectId?: string, limit = 10) =>
+    api.post('/search/shots', { query, project_id: projectId, limit }),
+  searchTranscript: (query: string, projectId?: string, limit = 10) =>
+    api.post('/search/transcript', { query, project_id: projectId, limit }),
+};
+
+// Audio API
+export const audioApi = {
+  addMusicTrack: (data: {
+    timeline_id: string;
+    music_file_path: string;
+    volume?: number;
+    fade_in?: number;
+    fade_out?: number;
+  }) =>
+    api.post('/audio/add-music-track', data).catch((err) => {
+      if (err.response?.status === 404) {
+        return api.post('/audio-engine/add-music-track', data);
+      }
+      throw err;
+    }),
+
+  autoDuck: (timelineId: string) =>
+    api.post('/audio/auto-duck', { timeline_id: timelineId }).catch((err) => {
+      if (err.response?.status === 404) {
+        return api.post('/audio-engine/auto-duck', { timeline_id: timelineId });
+      }
+      throw err;
+    }),
+
+  getWaveform: (mediaId: string) =>
+    api.get<{ samples: number[]; duration: number; sample_rate: number }>(
+      `/audio/waveform/${mediaId}`
+    ).catch((err) => {
+      if (err.response?.status === 404) {
+        return api.get<{ samples: number[]; duration: number; sample_rate: number }>(
+          `/audio-engine/waveform/${mediaId}`
+        );
+      }
+      throw err;
+    }),
+
+  updateClip: (timelineId: string, clipId: string, data: { volume?: number; [key: string]: any }) =>
+    api.patch(`/timelines/${timelineId}/clips/${clipId}`, data),
 };
 
 // Editing API (NLP commands, transcript cut, and edits)
@@ -304,3 +358,9 @@ export const aiCriticApi = {
       throw err;
     }),
 };
+
+export const timelineApi = {
+  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; duration?: number; project_id?: string }) =>
+    api.post(`/timelines/${timelineId}/clips`, data),
+};
+

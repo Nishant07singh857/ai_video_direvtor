@@ -181,6 +181,24 @@ async def upload_media(
     await db.commit()
     await db.refresh(media_asset)
     
+    # After a successful video upload, trigger proxy + thumbnail generation as a background task using asyncio.create_task()
+    if media_type == MediaType.VIDEO:
+        async def run_proxy_and_thumbnail():
+            import logging
+            from app.services.media_processing import generate_proxy, generate_thumbnail
+            logger = logging.getLogger(__name__)
+            p_id = str(project_id)
+            m_id = str(media_asset.id)
+            proxy_dir = Path(settings.MEDIA_STORAGE_ROOT) / "projects" / p_id / "proxy"
+            try:
+                await generate_thumbnail(final_file_path, time_offset=1.0, media_id=m_id, project_id=p_id)
+                await generate_proxy(m_id, final_file_path, str(proxy_dir))
+            except Exception as e:
+                logger.warning("Background proxy/thumbnail generation failed for %s: %s", m_id, e)
+
+        import asyncio
+        asyncio.create_task(run_proxy_and_thumbnail())
+
     # Metadata/analysis is intentionally a background step.  The API returns
     # immediately, while the media row transitions to FAILED with a useful
     # error instead of reporting READY for an unverified file.
@@ -343,3 +361,141 @@ async def delete_media(
     await db.commit()
     
     return None
+
+
+@router.get("/media/{media_id}/proxy-status")
+async def get_proxy_status(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return proxy and thumbnail readiness and URLs for a media asset."""
+    query = select(MediaAsset).where(MediaAsset.id == media_id)
+    result = await db.execute(query)
+    media = result.scalar_one_or_none()
+    if not media:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media asset not found",
+        )
+
+    project_id = str(media.project_id)
+    m_id = str(media.id)
+
+    proxy_rel = f"projects/{project_id}/proxy/{m_id}_proxy.mp4"
+    thumb_rel = f"projects/{project_id}/thumbnails/{m_id}.jpg"
+
+    proxy_disk = Path(settings.MEDIA_STORAGE_ROOT) / proxy_rel
+    thumb_disk = Path(settings.MEDIA_STORAGE_ROOT) / thumb_rel
+
+    proxy_ready = proxy_disk.exists()
+    thumb_ready = thumb_disk.exists()
+
+    proxy_url = f"/media/{proxy_rel}" if proxy_ready else None
+    thumbnail_url = f"/media/{thumb_rel}" if thumb_ready else None
+
+    return {
+        "media_id": m_id,
+        "proxy_ready": proxy_ready,
+        "proxy_url": proxy_url,
+        "thumbnail_url": thumbnail_url,
+    }
+
+
+async def extract_waveform_data(source_path: str, points_per_sec: int = 100) -> list[float]:
+    """Sample amplitude data at points_per_sec using ffmpeg astats."""
+    import asyncio
+    import os
+    import struct
+    ffmpeg_path = settings.FFMPEG_PATH or os.getenv("FFMPEG_PATH", "ffmpeg") or "ffmpeg"
+
+    cmd = [
+        ffmpeg_path,
+        "-y",
+        "-i", str(source_path),
+        "-vn",
+        "-af", f"astats=metadata=1:reset=1,aresample={points_per_sec}",
+        "-ac", "1",
+        "-f", "f32le",
+        "pipe:1",
+    ]
+    process = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, _ = await process.communicate()
+    if process.returncode != 0:
+        cmd_fb = [
+            ffmpeg_path,
+            "-y",
+            "-i", str(source_path),
+            "-vn",
+            "-ar", str(points_per_sec),
+            "-ac", "1",
+            "-f", "f32le",
+            "pipe:1",
+        ]
+        process_fb = await asyncio.create_subprocess_exec(
+            *cmd_fb,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await process_fb.communicate()
+        if process_fb.returncode != 0:
+            return []
+
+    floats_count = len(stdout) // 4
+    if floats_count == 0:
+        return []
+
+    values = struct.unpack(f"<{floats_count}f", stdout[: floats_count * 4])
+    return [round(min(1.0, max(0.0, abs(v))), 3) for v in values]
+
+
+@router.get("/media/{media_id}/waveform")
+async def get_media_waveform(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return waveform amplitude points sampled at 100 points/second."""
+    import json
+    import os
+    query = select(MediaAsset).where(MediaAsset.id == media_id)
+    result = await db.execute(query)
+    media = result.scalar_one_or_none()
+    if not media:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
+
+    storage = get_storage_service()
+    source_path = storage.get_path(media.storage_key)
+    if not os.path.exists(source_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found on disk")
+
+    p_id = str(media.project_id)
+    m_id = str(media.id)
+    wf_cache_path = Path(settings.MEDIA_STORAGE_ROOT) / "projects" / p_id / "waveforms" / f"{m_id}.json"
+    if wf_cache_path.exists():
+        try:
+            with open(wf_cache_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+
+    waveform = await extract_waveform_data(source_path, points_per_sec=100)
+    response_data = {
+        "media_id": m_id,
+        "points_per_second": 100,
+        "duration": media.duration or (len(waveform) / 100.0 if waveform else 0.0),
+        "waveform": waveform,
+        "data": waveform,
+    }
+
+    try:
+        wf_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(wf_cache_path, "w", encoding="utf-8") as f:
+            json.dump(response_data, f)
+    except Exception:
+        pass
+
+    return response_data
+

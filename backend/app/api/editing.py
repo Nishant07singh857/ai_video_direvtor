@@ -11,6 +11,7 @@ from app.models.editing import EditOperation, EditOperationType
 from app.models.phase4 import Timeline
 from app.models.project import Project
 from app.models.user import User
+from app.models.media import MediaAsset
 from app.api.projects import get_current_user, get_project
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -248,6 +249,149 @@ async def create_timeline(
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
     return timeline
+
+
+class AddClipPayload(BaseModel):
+    media_id: uuid.UUID
+    track_id: Optional[str] = None
+    timeline_start: Optional[float] = None
+    source_start: Optional[float] = 0.0
+    duration: Optional[float] = None
+
+
+@router.post("/timelines/{timeline_id}/clips", status_code=status.HTTP_201_CREATED)
+@router.post("/projects/{project_id}/timelines/{timeline_id}/clips", status_code=status.HTTP_201_CREATED)
+async def add_clip_to_timeline(
+    timeline_id: uuid.UUID,
+    data: AddClipPayload,
+    project_id: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Add a clip from a media asset to a timeline."""
+    query = select(Timeline).where(Timeline.id == timeline_id)
+    if project_id:
+        query = query.where(Timeline.project_id == project_id)
+    result = await db.execute(query)
+    timeline = result.scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+
+    media_query = select(MediaAsset).where(MediaAsset.id == data.media_id)
+    media_res = await db.execute(media_query)
+    media = media_res.scalar_one_or_none()
+    if not media:
+        raise HTTPException(status_code=404, detail="Media asset not found")
+
+    timeline_dict = dict(timeline.timeline_json or {})
+    tracks = list(timeline_dict.get("tracks", []))
+
+    media_type = media.media_type.value if hasattr(media.media_type, "value") else str(media.media_type)
+    target_track_type = "audio" if media_type == "audio" else "video"
+
+    target_track = None
+    if data.track_id:
+        for t in tracks:
+            if t.get("id") == data.track_id:
+                target_track = t
+                break
+
+    if target_track is None:
+        for t in tracks:
+            if t.get("type") == target_track_type:
+                target_track = t
+                break
+
+    if target_track is None:
+        target_track = {
+            "id": f"{target_track_type}-{len(tracks) + 1}",
+            "type": target_track_type,
+            "track_index": len(tracks),
+            "clips": [],
+        }
+        tracks.append(target_track)
+
+    existing_clips = list(target_track.get("clips", []))
+    clip_duration = float(data.duration or media.duration or 5.0)
+    if data.timeline_start is not None:
+        start_time = float(data.timeline_start)
+    else:
+        start_time = max([float(c.get("timeline_end", 0.0)) for c in existing_clips] + [0.0])
+
+    new_clip = {
+        "id": f"clip-{uuid.uuid4().hex[:8]}",
+        "name": media.original_filename,
+        "type": target_track_type,
+        "source": {
+            "storage_key": media.storage_key,
+            "media_asset_id": str(media.id),
+        },
+        "source_start": float(data.source_start or 0.0),
+        "source_end": float((data.source_start or 0.0) + clip_duration),
+        "source_duration": float(clip_duration),
+        "timeline_start": float(start_time),
+        "timeline_duration": float(clip_duration),
+        "timeline_end": float(start_time + clip_duration),
+        "sequence_order": len(existing_clips),
+    }
+
+    existing_clips.append(new_clip)
+    target_track["clips"] = existing_clips
+    timeline_dict["tracks"] = tracks
+
+    canonical_json = normalize_timeline(timeline_dict)
+    timeline.timeline_json = canonical_json
+    timeline.total_duration = float(canonical_json.get("total_duration", 0.0))
+    timeline.version_number += 1
+
+    await db.commit()
+    await db.refresh(timeline)
+    return {"clip": new_clip, "timeline": timeline}
+
+
+@router.patch("/timelines/{timeline_id}/clips/{clip_id}")
+@router.patch("/projects/{project_id}/timelines/{timeline_id}/clips/{clip_id}")
+async def patch_timeline_clip(
+    timeline_id: uuid.UUID,
+    clip_id: str,
+    payload: Dict[str, Any],
+    project_id: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Update clip properties such as volume."""
+    query = select(Timeline).where(Timeline.id == timeline_id)
+    if project_id:
+        query = query.where(Timeline.project_id == project_id)
+    result = await db.execute(query)
+    timeline = result.scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+
+    timeline_dict = copy.deepcopy(dict(timeline.timeline_json or {}))
+    tracks = list(timeline_dict.get("tracks", []))
+
+    found_clip = None
+    for track in tracks:
+        for clip in track.get("clips", []):
+            if str(clip.get("id")) == str(clip_id):
+                found_clip = clip
+                for k, v in payload.items():
+                    clip[k] = v
+                break
+        if found_clip:
+            break
+
+    if not found_clip:
+        raise HTTPException(status_code=404, detail=f"Clip with id '{clip_id}' not found")
+
+    from sqlalchemy.orm.attributes import flag_modified
+    timeline.timeline_json = timeline_dict
+    timeline.version_number += 1
+    flag_modified(timeline, "timeline_json")
+
+    await db.commit()
+    await db.refresh(timeline)
+    return {"status": "success", "clip": found_clip, "timeline": timeline.timeline_json}
+
 
 @router.post("/projects/{project_id}/timelines/{timeline_id}/edits")
 async def apply_edit_operation(

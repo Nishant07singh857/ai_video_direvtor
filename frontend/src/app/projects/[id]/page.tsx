@@ -18,8 +18,10 @@ import {
   errorMessage, isConflict, reconcileTracks, timecode, toTracks,
 } from '@/lib/editor';
 
+import { SemanticSearchPanel } from '@/components/search/SemanticSearchPanel';
+
 type Monitor = 'program' | 'source';
-type BinMode = 'media' | 'reference';
+type BinMode = 'media' | 'reference' | 'search';
 type InspectorTab = 'timeline' | 'color' | 'audio' | 'render';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
@@ -69,8 +71,17 @@ export default function ProjectDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const programVideoRef = useRef<HTMLVideoElement>(null);
+  const sourceVideoRef = useRef<HTMLVideoElement>(null);
 
-  const selectedTimeline = useMemo(() => timelines.find(item => item.id === selectedTimelineId) || timelines[0], [timelines, selectedTimelineId]);
+  const handleSeek = (timestamp: number) => {
+    if (monitor === 'program' && programVideoRef.current) {
+      programVideoRef.current.currentTime = timestamp;
+    } else if (sourceVideoRef.current) {
+      sourceVideoRef.current.currentTime = timestamp;
+    }
+  };
+  const selectedTimeline = useMemo(() => timelines.find(item => item.id === selectedTimelineId), [timelines, selectedTimelineId]);
   const selectedMedia = useMemo(() => media.find(item => item.id === selectedMediaId), [media, selectedMediaId]);
   const tracks = useMemo(() => toTracks(selectedTimeline, media), [selectedTimeline, media]);
   const decisions = useMemo(() => selectedTimeline?.timeline_json.metadata?.director?.decisions || [], [selectedTimeline]);
@@ -247,20 +258,32 @@ export default function ProjectDetailPage() {
           <input ref={fileInput} type="file" className="hidden" accept="video/*,audio/*,image/*" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }} />
           {uploading && <div className="mt-3 director-progress"><div style={{ width: `${uploadProgress}%` }} /></div>}
         </div>
-        <div className="director-tabs mx-3"><button aria-pressed={binMode === 'media'} onClick={() => setBinMode('media')}>All media</button><button aria-pressed={binMode === 'reference'} onClick={() => setBinMode('reference')}>Reference edit</button></div>
-        {binMode === 'media' ? <div className="director-media">
-          {mediaLoading && <div className="director-empty">Loading media…</div>}
-          {!mediaLoading && media.length === 0 && <div className="director-empty"><FolderOpen size={28} /><strong>Your bin is empty</strong>Import a video, audio file, or image to get started.</div>}
-          {media.map(asset => <button key={asset.id} className="director-media-item" aria-pressed={asset.id === selectedMediaId} onClick={() => { setSelectedMediaId(asset.id); setMonitor('source'); }}>
-            <span className="director-thumbnail">{asset.media_type === 'video' ? <Film size={18} /> : <Layers3 size={18} />}</span><span className="min-w-0 flex-1 text-left"><span className="block truncate text-xs">{asset.original_filename}</span><span className="mt-1 flex gap-1"><span className="director-muted text-[10px]">{asset.media_type}</span><Badge status={asset.status} /></span></span>
-          </button>)}
-        </div> : <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />}
+        <div className="director-tabs mx-3">
+          <button aria-pressed={binMode === 'media'} onClick={() => setBinMode('media')}>All media</button>
+          <button aria-pressed={binMode === 'reference'} onClick={() => setBinMode('reference')}>Reference edit</button>
+          <button aria-pressed={binMode === 'search'} onClick={() => setBinMode('search')}>Search</button>
+        </div>
+        {binMode === 'media' ? (
+          <div className="director-media">
+            {mediaLoading && <div className="director-empty">Loading media…</div>}
+            {!mediaLoading && media.length === 0 && <div className="director-empty"><FolderOpen size={28} /><strong>Your bin is empty</strong>Import a video, audio file, or image to get started.</div>}
+            {media.map(asset => <button key={asset.id} className="director-media-item" aria-pressed={asset.id === selectedMediaId} onClick={() => { setSelectedMediaId(asset.id); setMonitor('source'); }}>
+              <span className="director-thumbnail">{asset.media_type === 'video' ? <Film size={18} /> : <Layers3 size={18} />}</span><span className="min-w-0 flex-1 text-left"><span className="block truncate text-xs">{asset.original_filename}</span><span className="mt-1 flex gap-1"><span className="director-muted text-[10px]">{asset.media_type}</span><Badge status={asset.status} /></span></span>
+            </button>)}
+          </div>
+        ) : binMode === 'reference' ? (
+          <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />
+        ) : (
+          <div className="p-2 h-[calc(100%-80px)]">
+            <SemanticSearchPanel projectId={projectId} onSeek={handleSeek} className="h-full border-0 shadow-none bg-transparent" />
+          </div>
+        )}
       </aside>
 
       <section className="director-panel director-monitor">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
         <div className="director-screen">
-          {monitor === 'program' && programUrl ? <video src={programUrl} controls autoPlay className="h-full w-full object-contain" /> : monitor === 'source' && sourceUrl ? <video src={sourceUrl} controls className="h-full w-full object-contain" /> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
+          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay className="h-full w-full object-contain" /> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls className="h-full w-full object-contain" /> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
         </div>
         {monitor === 'source' && selectedMedia && selectedMedia.file_size > 500 * 1024 * 1024 && <div className="mt-3 text-[10px] director-muted">Source preview uses an authenticated blob stream for now; large files may take longer to buffer.</div>}
         <div className="mt-4 flex items-center justify-between gap-3"><div className="min-w-0"><div className="director-kicker">{monitor === 'program' ? 'Rendered output' : 'Source monitor'}</div><div className="mt-1 truncate text-xs">{monitor === 'program' ? (programUrl ? 'Latest preview render' : 'No preview loaded') : (selectedMedia?.original_filename || 'No source selected')}</div></div><button className="director-btn" onClick={() => void queuePreview()} disabled={!selectedTimeline || renderingPreview}>{renderingPreview ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Queue preview</button></div>
