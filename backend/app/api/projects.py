@@ -201,3 +201,101 @@ async def delete_project(
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+# ── Project Version Endpoints (Phase 21) ──────────────────────────────────────
+
+import datetime, json as _json
+from pydantic import BaseModel as _BaseModel
+from typing import Optional as _Optional
+from sqlalchemy import select as _select
+
+class VersionCreateRequest(_BaseModel):
+    user_instruction: _Optional[str] = None
+    ai_decision: _Optional[str] = None
+
+
+@router.post("/projects/{project_id}/versions")
+async def create_project_version(
+    project_id: str,
+    body: VersionCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Snapshot the current timeline JSON as a new numbered version."""
+    result = await db.execute(
+        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Versions stored in project.settings JSON under key "versions"
+    settings: dict = project.settings or {}
+    versions: list = settings.get("versions", [])
+    version_number = len(versions) + 1
+    snapshot = {
+        "version_id": str(__import__("uuid").uuid4()),
+        "version_number": version_number,
+        "created_at": datetime.datetime.utcnow().isoformat(),
+        "user_instruction": body.user_instruction,
+        "ai_decision": body.ai_decision,
+        # Store the raw timeline_json as a snapshot
+        "timeline_snapshot": project.settings.get("timeline_json") if project.settings else None,
+    }
+    versions.append(snapshot)
+    settings["versions"] = versions
+    project.settings = settings
+    await db.commit()
+    return snapshot
+
+
+@router.get("/projects/{project_id}/versions")
+async def list_project_versions(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    settings = project.settings or {}
+    versions = settings.get("versions", [])
+    # Return without full snapshot to keep response small
+    return [
+        {k: v for k, v in ver.items() if k != "timeline_snapshot"}
+        for ver in versions
+    ]
+
+
+@router.post("/projects/{project_id}/versions/{version_id}/restore")
+async def restore_project_version(
+    project_id: str,
+    version_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    settings = project.settings or {}
+    versions = settings.get("versions", [])
+    target = next((v for v in versions if v["version_id"] == version_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Version not found")
+
+    # Restore: put the snapshot back as current timeline_json
+    if target.get("timeline_snapshot"):
+        settings["timeline_json"] = target["timeline_snapshot"]
+        project.settings = settings
+        await db.commit()
+
+    return {"restored": True, "version_number": target["version_number"]}

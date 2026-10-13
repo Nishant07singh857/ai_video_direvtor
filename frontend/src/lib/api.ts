@@ -424,4 +424,40 @@ export const effectsApi = {
     api.delete(`/effects/${effectId}`),
 };
 
+// Multicam API (Phase 17)
+export const multicamApi = {
+  createSequence: (data: { project_id: string; name: string; angles: any[]; sync_method?: string }) =>
+    api.post('/multicam/sequences', data),
+  cutToAngle: (sequenceId: string, angleId: string, atTime: number) =>
+    api.post(`/multicam/sequences/${sequenceId}/cut`, { angle_id: angleId, at_time: atTime }),
+  flattenSequence: (sequenceId: string, timelineId?: string) =>
+    api.post(`/multicam/sequences/${sequenceId}/flatten`, { timeline_id: timelineId }),
+  listSequences: (projectId: string) =>
+    api.get(`/multicam/sequences/${projectId}`),
+  getSequence: (sequenceId: string) =>
+    api.get(`/multicam/sequences/detail/${sequenceId}`),
+};
+
+// Project Versions API (Phase 21)
+export const projectVersionsApi = {
+  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string }) =>
+    api.post(`/projects/${projectId}/versions`, data || {}),
+  listVersions: (projectId: string) =>
+    api.get(`/projects/${projectId}/versions`),
+  restoreVersion: (projectId: string, versionId: string) =>
+    api.post(`/projects/${projectId}/versions/${versionId}/restore`),
+};
+
+// AI Memory API (Phase 24)
+export const aiMemoryApi = {
+  savePreference: (key: string, value: any) =>
+    api.post('/ai-memory/preferences', { key, value }),
+  getPreferences: () =>
+    api.get('/ai-memory/preferences'),
+  recordPattern: (data: { edit_type: string; before_json: any; after_json: any; project_id?: string }) =>
+    api.post('/ai-memory/patterns', data),
+  getContext: () =>
+    api.get('/ai-memory/context'),
+};
+
 

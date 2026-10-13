@@ -1,11 +1,182 @@
+import uuid
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter
-from app.services.multicam_service import MulticamService
-from app.models.multicam import *
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.models.multicam import MulticamAngle, MulticamSequence
+from app.services.multicam_service import multicam_service
 
 router = APIRouter()
-service = MulticamService()
+
+
+class AngleInput(BaseModel):
+    media_id: Optional[str] = None
+    media_asset_id: Optional[str] = None
+    label: Optional[str] = None
+    name: Optional[str] = None
+    camera_name: Optional[str] = None
+    sync_offset: float = 0.0
+    offset_seconds: float = 0.0
+
+
+class CreateSequenceRequest(BaseModel):
+    project_id: str
+    name: str
+    angles: List[AngleInput] = Field(default_factory=list)
+    sync_method: str = "manual"
+
+
+class CutAngleRequest(BaseModel):
+    angle_id: str
+    at_time: Optional[float] = None
+    timestamp: Optional[float] = None
+
+
+class FlattenRequest(BaseModel):
+    timeline_id: Optional[str] = None
+
+
+def serialize_angle(angle: MulticamAngle) -> Dict[str, Any]:
+    return {
+        "id": str(angle.id),
+        "sequence_id": str(angle.sequence_id),
+        "media_asset_id": str(angle.media_asset_id),
+        "name": angle.name,
+        "camera_name": angle.camera_name,
+        "offset_seconds": float(angle.offset_seconds or 0.0),
+        "sync_offset": float(angle.offset_seconds or 0.0),
+        "created_at": angle.created_at.isoformat() if angle.created_at else None,
+    }
+
+
+def serialize_sequence(seq: MulticamSequence) -> Dict[str, Any]:
+    return {
+        "id": str(seq.id),
+        "project_id": str(seq.project_id),
+        "name": seq.name,
+        "sync_method": seq.sync_method.value if hasattr(seq.sync_method, "value") else str(seq.sync_method),
+        "active_angle_id": str(seq.active_angle_id) if seq.active_angle_id else None,
+        "audio_source_angle_id": str(seq.audio_source_angle_id) if seq.audio_source_angle_id else None,
+        "cuts": seq.cuts or [],
+        "angles": [serialize_angle(a) for a in (seq.angles or [])],
+        "created_at": seq.created_at.isoformat() if seq.created_at else None,
+        "updated_at": seq.updated_at.isoformat() if seq.updated_at else None,
+    }
+
 
 @router.get("/")
 def get_multicam_info():
-    return service.get_info()
+    return multicam_service.get_info()
+
+
+@router.post("/sequences", status_code=status.HTTP_201_CREATED)
+async def create_multicam_sequence(
+    payload: CreateSequenceRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        raw_angles = [a.model_dump() for a in payload.angles]
+        seq = await multicam_service.create_multicam_sequence(
+            project_id=payload.project_id,
+            name=payload.name,
+            angles=raw_angles,
+            sync_method=payload.sync_method,
+            db=db,
+        )
+        return serialize_sequence(seq)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to create multicam sequence: {str(exc)}",
+        )
+
+
+@router.post("/sequences/{sequence_id}/cut")
+async def cut_to_angle(
+    sequence_id: str,
+    payload: CutAngleRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    at_time = payload.at_time if payload.at_time is not None else payload.timestamp
+    if at_time is None:
+        at_time = 0.0
+
+    try:
+        updated_cuts = await multicam_service.cut_to_angle(
+            sequence_id=sequence_id,
+            angle_id=payload.angle_id,
+            at_time=at_time,
+            db=db,
+        )
+        return {
+            "status": "ok",
+            "sequence_id": sequence_id,
+            "active_angle_id": payload.angle_id,
+            "cuts": updated_cuts,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to cut to angle: {str(exc)}",
+        )
+
+
+@router.post("/sequences/{sequence_id}/flatten")
+async def flatten_multicam_sequence(
+    sequence_id: str,
+    payload: Optional[FlattenRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    timeline_id = payload.timeline_id if payload else None
+    try:
+        flattened_timeline = await multicam_service.flatten_multicam(
+            sequence_id=sequence_id,
+            timeline_id=timeline_id,
+            db=db,
+        )
+        return {
+            "status": "ok",
+            "sequence_id": sequence_id,
+            "timeline": flattened_timeline,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to flatten multicam sequence: {str(exc)}",
+        )
+
+
+@router.get("/sequences/detail/{sequence_id}")
+async def get_multicam_sequence_detail(
+    sequence_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    seq = await multicam_service.get_sequence(sequence_id=sequence_id, db=db)
+    if not seq:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Sequence {sequence_id} not found",
+        )
+    return serialize_sequence(seq)
+
+
+@router.get("/sequences/{project_id}")
+async def list_multicam_sequences(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        sequences = await multicam_service.list_sequences(project_id=project_id, db=db)
+        return [serialize_sequence(s) for s in sequences]
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to list multicam sequences: {str(exc)}",
+        )

@@ -3,7 +3,7 @@ from datetime import datetime, UTC
 from typing import Optional, List
 from enum import Enum as PyEnum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Float
+from sqlalchemy import DateTime, Enum, ForeignKey, String, Float, JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
@@ -13,10 +13,12 @@ from app.core.database import Base
 
 class SyncMethod(str, PyEnum):
     AUDIO = "audio"
+    AUDIO_SYNC = "audio_sync"
     TIMECODE = "timecode"
     IN_POINT = "in_point"
     OUT_POINT = "out_point"
     MARKER = "marker"
+    MANUAL = "manual"
 
 
 class MulticamAngle(Base):
@@ -70,6 +72,7 @@ class MulticamSequence(Base):
     audio_source_angle_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("multicam_angles.id", name="fk_multicam_audio_angle", ondelete="SET NULL", use_alter=True), nullable=True, index=True
     )
+    cuts: Mapped[Optional[List[dict]]] = mapped_column(JSON, default=list, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
