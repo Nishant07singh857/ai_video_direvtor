@@ -364,3 +364,64 @@ export const timelineApi = {
     api.post(`/timelines/${timelineId}/clips`, data),
 };
 
+// Compositing API
+export const compositingApi = {
+  applyBlendMode: (data: { clip_id: string; blend_mode: string; opacity?: number }) =>
+    api.post('/compositing/blend-mode', data),
+  applyPictureInPicture: (data: {
+    timeline_id: string;
+    main_clip_id: string;
+    overlay_clip_id: string;
+    position?: any;
+    size?: any;
+  }) => api.post('/compositing/picture-in-picture', data),
+  getClipCompositing: (clipId: string) =>
+    api.get(`/compositing/${clipId}`),
+};
+
+// Graphics API
+export const graphicsApi = {
+  addText: (data: {
+    timeline_id: string;
+    text: string;
+    start_time?: number;
+    duration?: number;
+    font_size?: number;
+    font_color?: string;
+    position_x?: number;
+    position_y?: number;
+    font_family?: string;
+  }) => api.post('/graphics/add-text', data),
+  addLowerThird: (data: {
+    timeline_id: string;
+    name: string;
+    title: string;
+    start_time?: number;
+    duration?: number;
+  }) => api.post('/graphics/add-lower-third', data),
+  listLayers: (timelineId: string) =>
+    api.get(`/graphics/${timelineId}`),
+  updateLayer: (layerId: string, data: any) =>
+    api.put(`/graphics/${layerId}`, data),
+  deleteLayer: (layerId: string) =>
+    api.delete(`/graphics/${layerId}`),
+};
+
+// Effects API
+export const effectsApi = {
+  apply: (data: {
+    clip_id: string;
+    effect_type: string;
+    intensity?: number;
+    params?: any;
+    timeline_id?: string;
+  }) => api.post('/effects/apply', data),
+  getPresets: () =>
+    api.get('/effects/presets'),
+  getClipEffects: (clipId: string) =>
+    api.get(`/effects/clip/${clipId}`),
+  deleteEffect: (effectId: string) =>
+    api.delete(`/effects/${effectId}`),
+};
+
+

@@ -1,22 +1,67 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { aiDirectorApi } from '@/lib/api';
-import { Sparkles, Sliders, Zap, Film, Gauge, Eye, Check } from 'lucide-react';
+import { aiDirectorApi, effectsApi } from '@/lib/api';
+import { Sparkles, Sliders, Zap, Film, Gauge, Eye, Check, Trash2, Plus, RefreshCw } from 'lucide-react';
 
-interface EffectsPanelProps {
+export interface EffectsPanelProps {
   projectId?: string;
   activeTimelineId?: string;
+  clipId?: string;
+  selectedClipId?: string;
 }
 
-export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTimelineId }) => {
-  const [activeTab, setActiveTab] = useState<'transitions' | 'filters' | 'chroma' | 'speed'>('transitions');
+interface ActiveEffectItem {
+  id: string;
+  timeline_id: string;
+  clip_id: string;
+  effect_type: string;
+  intensity?: number;
+  parameters?: Record<string, any>;
+}
+
+interface EffectPreset {
+  id: string;
+  name: string;
+  effect_type: string;
+  intensity: number;
+  params?: Record<string, any>;
+  description?: string;
+}
+
+const EFFECT_TYPES = [
+  { id: 'blur', name: 'Gaussian Blur', defaultIntensity: 4, min: 1, max: 20, step: 1, unit: 'px' },
+  { id: 'sharpen', name: 'Sharpen / Clarity', defaultIntensity: 1.5, min: 0.2, max: 5.0, step: 0.1, unit: 'x' },
+  { id: 'vignette', name: 'Cinematic Vignette', defaultIntensity: 0.6, min: 0.1, max: 1.0, step: 0.05, unit: '' },
+  { id: 'glow', name: 'Bloom Glow', defaultIntensity: 10, min: 2, max: 30, step: 1, unit: 'px' },
+  { id: 'film_grain', name: 'Film Grain', defaultIntensity: 25, min: 5, max: 80, step: 5, unit: '' },
+  { id: 'speed_ramp', name: 'Speed Factor', defaultIntensity: 1.0, min: 0.25, max: 4.0, step: 0.25, unit: 'x' },
+];
+
+export const EffectsPanel: React.FC<EffectsPanelProps> = ({
+  projectId,
+  activeTimelineId,
+  clipId,
+  selectedClipId,
+}) => {
+  const effectiveClipId = selectedClipId || clipId;
+  const [activeTab, setActiveTab] = useState<'effects' | 'presets' | 'transitions' | 'chroma' | 'speed'>('effects');
+
+  // Active clip effects
+  const [activeEffects, setActiveEffects] = useState<ActiveEffectItem[]>([]);
+  const [isLoadingEffects, setIsLoadingEffects] = useState(false);
+  const [presets, setPresets] = useState<EffectPreset[]>([]);
+
+  // Apply new effect state
+  const [selectedEffectType, setSelectedEffectType] = useState('blur');
+  const [effectIntensity, setEffectIntensity] = useState(4);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Transition state
   const [transitionType, setTransitionType] = useState('crossfade');
   const [transitionDuration, setTransitionDuration] = useState(1.0);
 
-  // Filters state
+  // Filters state (legacy sliders fallback)
   const [blur, setBlur] = useState(0);
   const [sharpen, setSharpen] = useState(0);
   const [vignette, setVignette] = useState(0);
@@ -34,33 +79,151 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
   // Status feedback
   const [isSynced, setIsSynced] = useState(true);
 
+  // Load effect presets on mount
+  useEffect(() => {
+    effectsApi
+      .getPresets()
+      .then((res: any) => {
+        if (res.data?.presets) {
+          setPresets(res.data.presets);
+        }
+      })
+      .catch((err: any) => console.warn('Could not load effect presets:', err));
+  }, []);
+
+  // Load active effects for effectiveClipId
+  const loadActiveEffects = async () => {
+    if (!effectiveClipId) {
+      setActiveEffects([]);
+      return;
+    }
+    setIsLoadingEffects(true);
+    try {
+      const res = await effectsApi.getClipEffects(effectiveClipId);
+      if (res.data?.effects) {
+        setActiveEffects(res.data.effects);
+      }
+    } catch (err: any) {
+      console.warn('Could not load clip effects:', err);
+    } finally {
+      setIsLoadingEffects(false);
+    }
+  };
+
+  useEffect(() => {
+    loadActiveEffects();
+  }, [effectiveClipId]);
+
+  // Update default intensity when selected effect type changes
+  const handleEffectTypeChange = (typeId: string) => {
+    setSelectedEffectType(typeId);
+    const cfg = EFFECT_TYPES.find((e) => e.id === typeId);
+    if (cfg) {
+      setEffectIntensity(cfg.defaultIntensity);
+    }
+  };
+
+  // Apply new effect to selected clip
+  const handleApplyEffect = async () => {
+    if (!effectiveClipId) {
+      setStatusMsg('Please select a clip on the timeline first');
+      return;
+    }
+    setStatusMsg('Applying effect...');
+    try {
+      await effectsApi.apply({
+        clip_id: effectiveClipId,
+        effect_type: selectedEffectType,
+        intensity: effectIntensity,
+        timeline_id: activeTimelineId,
+      });
+      setStatusMsg('Effect applied!');
+      loadActiveEffects();
+      setTimeout(() => setStatusMsg(null), 2500);
+    } catch (err: any) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  // Apply preset directly
+  const handleApplyPreset = async (preset: EffectPreset) => {
+    if (!effectiveClipId) {
+      setStatusMsg('Select a clip first to apply preset');
+      return;
+    }
+    setStatusMsg(`Applying ${preset.name}...`);
+    try {
+      await effectsApi.apply({
+        clip_id: effectiveClipId,
+        effect_type: preset.effect_type,
+        intensity: preset.intensity,
+        params: preset.params,
+        timeline_id: activeTimelineId,
+      });
+      setStatusMsg(`Applied ${preset.name}!`);
+      loadActiveEffects();
+      setTimeout(() => setStatusMsg(null), 2500);
+    } catch (err: any) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  // Delete an active effect
+  const handleDeleteEffect = async (effectId: string) => {
+    try {
+      await effectsApi.deleteEffect(effectId);
+      loadActiveEffects();
+    } catch (err: any) {
+      console.error('Failed to delete effect:', err);
+    }
+  };
+
+  // Adjust intensity of existing active effect
+  const handleUpdateIntensity = async (effect: ActiveEffectItem, newIntensity: number) => {
+    // Update local state immediately for smooth slider feel
+    setActiveEffects((prev) =>
+      prev.map((e) => (e.id === effect.id ? { ...e, intensity: newIntensity } : e))
+    );
+    try {
+      await effectsApi.apply({
+        clip_id: effect.clip_id,
+        effect_type: effect.effect_type,
+        intensity: newIntensity,
+        timeline_id: activeTimelineId,
+      });
+    } catch (err: any) {
+      console.error('Failed to update effect intensity:', err);
+    }
+  };
+
   // Auto-sync debounced state to backend
   useEffect(() => {
     if (!projectId || !activeTimelineId) return;
     setIsSynced(false);
 
     const timeout = setTimeout(() => {
-      aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
-        effects: {
-          blur,
-          sharpen,
-          vignette,
-          glow,
-        },
-        transition: {
-          type: transitionType,
-          duration: transitionDuration,
-        },
-        chromakey: {
-          enabled: chromaEnabled,
-          color: chromaColor,
-          similarity: chromaSimilarity,
-          blend: chromaBlend,
-        },
-        speed: speedMultiplier,
-      })
-      .then(() => setIsSynced(true))
-      .catch((err) => console.error('Failed to sync effects state:', err));
+      aiDirectorApi
+        .updateTimeline(projectId, activeTimelineId, {
+          effects: {
+            blur,
+            sharpen,
+            vignette,
+            glow,
+          },
+          transition: {
+            type: transitionType,
+            duration: transitionDuration,
+          },
+          chromakey: {
+            enabled: chromaEnabled,
+            color: chromaColor,
+            similarity: chromaSimilarity,
+            blend: chromaBlend,
+          },
+          speed: speedMultiplier,
+        })
+        .then(() => setIsSynced(true))
+        .catch((err) => console.error('Failed to sync effects state:', err));
     }, 800);
 
     return () => clearTimeout(timeout);
@@ -93,13 +256,15 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
     { id: 'glitch', name: 'Cyber Glitch', desc: 'RGB displacement glitch' },
   ];
 
+  const currentConfig = EFFECT_TYPES.find((e) => e.id === selectedEffectType) || EFFECT_TYPES[0];
+
   return (
     <div className="flex flex-col w-64 h-full bg-gray-900 text-gray-200 border-l border-gray-800 text-xs overflow-hidden">
       {/* Header */}
       <div className="p-3 border-b border-gray-800 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-primary-400" />
-          <span className="font-semibold text-white tracking-wider uppercase text-[11px]">FX & Transitions</span>
+          <span className="font-semibold text-white tracking-wider uppercase text-[11px]">FX & Effects</span>
         </div>
         <div className="flex items-center gap-1 text-[10px] text-gray-400">
           <span className={`w-1.5 h-1.5 rounded-full ${isSynced ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
@@ -108,7 +273,27 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-4 border-b border-gray-800 text-[10px] bg-gray-950/50">
+      <div className="grid grid-cols-5 border-b border-gray-800 text-[9px] bg-gray-950/50">
+        <button
+          onClick={() => setActiveTab('effects')}
+          className={`py-2 px-1 text-center font-medium border-b-2 transition-colors ${
+            activeTab === 'effects'
+              ? 'border-primary-500 text-primary-400 bg-gray-800/40'
+              : 'border-transparent text-gray-400 hover:text-gray-200'
+          }`}
+        >
+          Active FX
+        </button>
+        <button
+          onClick={() => setActiveTab('presets')}
+          className={`py-2 px-1 text-center font-medium border-b-2 transition-colors ${
+            activeTab === 'presets'
+              ? 'border-primary-500 text-primary-400 bg-gray-800/40'
+              : 'border-transparent text-gray-400 hover:text-gray-200'
+          }`}
+        >
+          Presets
+        </button>
         <button
           onClick={() => setActiveTab('transitions')}
           className={`py-2 px-1 text-center font-medium border-b-2 transition-colors ${
@@ -117,17 +302,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
               : 'border-transparent text-gray-400 hover:text-gray-200'
           }`}
         >
-          Transitions
-        </button>
-        <button
-          onClick={() => setActiveTab('filters')}
-          className={`py-2 px-1 text-center font-medium border-b-2 transition-colors ${
-            activeTab === 'filters'
-              ? 'border-primary-500 text-primary-400 bg-gray-800/40'
-              : 'border-transparent text-gray-400 hover:text-gray-200'
-          }`}
-        >
-          Filters
+          Transition
         </button>
         <button
           onClick={() => setActiveTab('chroma')}
@@ -151,8 +326,163 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
         </button>
       </div>
 
+      {statusMsg && (
+        <div className="bg-primary-950/80 border-b border-primary-800 px-3 py-1 text-[10px] text-primary-300">
+          {statusMsg}
+        </div>
+      )}
+
       {/* Tab Contents */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* ACTIVE EFFECTS TAB */}
+        {activeTab === 'effects' && (
+          <div className="space-y-4">
+            {/* Selected Clip Notice */}
+            <div className="flex items-center justify-between text-[10px] text-gray-400 pb-1 border-b border-gray-800">
+              <span>Target: {effectiveClipId ? `Clip ${effectiveClipId.slice(0, 8)}...` : 'No clip selected'}</span>
+              {effectiveClipId && (
+                <button onClick={loadActiveEffects} className="text-primary-400 hover:underline flex items-center gap-0.5">
+                  <RefreshCw className="w-2.5 h-2.5" /> Refresh
+                </button>
+              )}
+            </div>
+
+            {/* Apply New Effect Card */}
+            <div className="p-2.5 bg-gray-800/70 rounded-lg border border-gray-700/60 space-y-2.5">
+              <span className="font-semibold text-white text-[11px] block">Apply Effect</span>
+              <div>
+                <label className="text-gray-400 block mb-1">Effect Type</label>
+                <select
+                  className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-white"
+                  value={selectedEffectType}
+                  onChange={(e) => handleEffectTypeChange(e.target.value)}
+                >
+                  {EFFECT_TYPES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span className="text-gray-400">Intensity</span>
+                  <span className="font-mono text-[10px] text-primary-400">
+                    {effectIntensity} {currentConfig.unit}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={currentConfig.min}
+                  max={currentConfig.max}
+                  step={currentConfig.step}
+                  value={effectIntensity}
+                  onChange={(e) => setEffectIntensity(parseFloat(e.target.value))}
+                  className="w-full accent-primary-500"
+                />
+              </div>
+
+              <button
+                onClick={handleApplyEffect}
+                disabled={!effectiveClipId}
+                className="w-full py-1.5 bg-primary-600 hover:bg-primary-500 disabled:bg-gray-700 text-white rounded font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" /> Apply to Clip
+              </button>
+            </div>
+
+            {/* Active Effects List */}
+            <div className="space-y-2">
+              <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
+                Active Effects ({activeEffects.length})
+              </span>
+
+              {isLoadingEffects ? (
+                <div className="text-center py-3 text-gray-500">Loading effects...</div>
+              ) : activeEffects.length === 0 ? (
+                <div className="text-center py-5 text-gray-500 text-[11px]">
+                  No effects applied to this clip yet.
+                </div>
+              ) : (
+                activeEffects.map((eff) => {
+                  const cfg = EFFECT_TYPES.find((e) => e.id === eff.effect_type.toLowerCase()) || {
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    unit: '',
+                  };
+                  const intensityVal = eff.intensity ?? eff.parameters?.intensity ?? 1;
+
+                  return (
+                    <div
+                      key={eff.id}
+                      className="p-2 bg-gray-800/80 rounded border border-gray-700/70 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="px-1.5 py-0.5 bg-primary-950 text-primary-300 font-mono rounded text-[10px] uppercase font-semibold">
+                          {eff.effect_type}
+                        </span>
+                        <button
+                          onClick={() => handleDeleteEffect(eff.id)}
+                          className="p-1 text-red-400 hover:text-red-300 hover:bg-red-950/40 rounded transition-colors"
+                          title="Remove Effect"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Real-time Intensity Slider */}
+                      <div>
+                        <div className="flex justify-between text-[10px] text-gray-400 mb-0.5">
+                          <span>Intensity</span>
+                          <span className="font-mono text-white">
+                            {intensityVal} {cfg.unit}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={cfg.min}
+                          max={cfg.max}
+                          step={cfg.step}
+                          value={intensityVal}
+                          onChange={(e) => handleUpdateIntensity(eff, parseFloat(e.target.value))}
+                          className="w-full accent-primary-500"
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PRESETS TAB */}
+        {activeTab === 'presets' && (
+          <div className="space-y-2">
+            <span className="text-[10px] uppercase tracking-wider text-gray-400 block mb-1">
+              Built-In FX Presets
+            </span>
+            {presets.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => handleApplyPreset(p)}
+                disabled={!effectiveClipId}
+                className="w-full text-left p-2 rounded bg-gray-800/70 hover:bg-gray-800 border border-gray-700/60 disabled:opacity-50 transition-colors space-y-0.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-white text-xs">{p.name}</span>
+                  <span className="text-[9px] font-mono px-1 py-0.2 bg-primary-900/60 text-primary-300 rounded uppercase">
+                    {p.effect_type}
+                  </span>
+                </div>
+                {p.description && <p className="text-[10px] text-gray-400">{p.description}</p>}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* TRANSITIONS TAB */}
         {activeTab === 'transitions' && (
           <div className="space-y-4">
@@ -191,82 +521,6 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({ projectId, activeTim
                 ))}
               </div>
             </div>
-          </div>
-        )}
-
-        {/* FILTERS TAB */}
-        {activeTab === 'filters' && (
-          <div className="space-y-4">
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="text-gray-400">Gaussian Blur</span>
-                <span className="font-mono text-[10px]">{blur} px</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="20"
-                step="1"
-                value={blur}
-                onChange={(e) => setBlur(parseInt(e.target.value))}
-                className="w-full accent-primary-500"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="text-gray-400">Sharpen / Clarity</span>
-                <span className="font-mono text-[10px]">{sharpen}%</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={sharpen}
-                onChange={(e) => setSharpen(parseInt(e.target.value))}
-                className="w-full accent-primary-500"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="text-gray-400">Cinematic Vignette</span>
-                <span className="font-mono text-[10px]">{vignette}%</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={vignette}
-                onChange={(e) => setVignette(parseInt(e.target.value))}
-                className="w-full accent-primary-500"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="text-gray-400">Bloom Glow</span>
-                <span className="font-mono text-[10px]">{glow}%</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={glow}
-                onChange={(e) => setGlow(parseInt(e.target.value))}
-                className="w-full accent-primary-500"
-              />
-            </div>
-
-            <button
-              onClick={() => { setBlur(0); setSharpen(0); setVignette(0); setGlow(0); }}
-              className="w-full py-1 text-center bg-gray-800 hover:bg-gray-700 text-gray-400 hover:text-white rounded text-[11px] transition-colors"
-            >
-              Reset Filters
-            </button>
           </div>
         )}
 

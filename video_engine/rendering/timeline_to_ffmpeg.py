@@ -319,28 +319,25 @@ class TimelineCompiler:
     # Each builder receives the effect dict and returns an FFmpeg filter string.
     _EFFECT_MAP: Dict[str, Any] = {
         "BLUR": lambda e: (
-            f"boxblur={e.get('radius', 2)}:{e.get('radius', 2)}"
-            f":enable='between(t,{e.get('start', 0)},{e.get('end', 9999)})'"
-            if "start" in e or "end" in e
-            else f"boxblur={e.get('radius', 2)}:{e.get('radius', 2)}"
+            f"boxblur=luma_radius={e.get('intensity') if e.get('intensity') is not None else e.get('radius', 2)}:luma_power=1"
         ),
         "SHARPEN": lambda e: (
-            f"unsharp={e.get('luma_x', 5)}:{e.get('luma_y', 5)}"
-            f":{e.get('luma_amount', 1.0)}"
-            f":{e.get('chroma_x', 5)}:{e.get('chroma_y', 5)}"
-            f":{e.get('chroma_amount', 0.0)}"
+            f"unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={e.get('intensity') if e.get('intensity') is not None else e.get('luma_amount', 1.0)}"
+        ),
+        "VIGNETTE": lambda e: (
+            f"vignette=PI/4*{e.get('intensity') if e.get('intensity') is not None else 0.5}"
+        ),
+        "FILM_GRAIN": lambda e: (
+            f"noise=alls={e.get('intensity') if e.get('intensity') is not None else 20}:allf=t+u"
+        ),
+        "GLOW": lambda e: (
+            f"gblur=sigma={e.get('intensity') if e.get('intensity') is not None else e.get('radius', 10)}:steps=2"
         ),
         "SPEED_RAMP": lambda e: (
-            f"setpts={e.get('factor', 1.0)}*PTS"
+            f"setpts={e.get('factor') if e.get('factor') is not None else (e.get('intensity') if e.get('intensity') is not None else 1.0)}*PTS"
         ),
         "CHROMA_KEY": lambda e: (
             f"colorkey={e.get('color', '0x00FF00')}:{e.get('similarity', 0.3)}:{e.get('blend', 0.1)}"
-        ),
-        "VIGNETTE": lambda e: (
-            f"vignette=PI/4*{e.get('intensity', 0.5)}"
-        ),
-        "GLOW": lambda e: (
-            f"gblur=sigma={e.get('radius', 10)}:steps=2"
         ),
     }
 
@@ -350,18 +347,26 @@ class TimelineCompiler:
 
         Expected format in clip properties:
             "effects": [
-                {"type": "BLUR", "radius": 4},
-                {"type": "SHARPEN", "luma_amount": 1.5},
-                {"type": "SPEED_RAMP", "factor": 0.5},
+                {"type": "BLUR", "intensity": 4},
+                {"type": "SHARPEN", "intensity": 1.5},
+                {"type": "VIGNETTE", "intensity": 0.5},
+                {"type": "FILM_GRAIN", "intensity": 25},
             ]
         """
         effects = props.get("effects", [])
         filters: List[str] = []
         for effect in effects:
-            effect_type = effect.get("type", "").upper()
+            eff_dict = dict(effect)
+            if "params" in effect and isinstance(effect["params"], dict):
+                for k, v in effect["params"].items():
+                    eff_dict.setdefault(k, v)
+            if "parameters" in effect and isinstance(effect["parameters"], dict):
+                for k, v in effect["parameters"].items():
+                    eff_dict.setdefault(k, v)
+            effect_type = (eff_dict.get("type") or eff_dict.get("effect_type") or "").upper().replace("-", "_")
             builder = self._EFFECT_MAP.get(effect_type)
             if builder:
-                filters.append(builder(effect))
+                filters.append(builder(eff_dict))
         return filters
 
     def _build_filter_complex(

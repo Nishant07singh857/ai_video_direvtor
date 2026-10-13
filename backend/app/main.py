@@ -50,6 +50,8 @@ app.mount("/media", StaticFiles(directory=str(media_storage_path)), name="media"
 from app.api import billing
 from app.api import collaboration
 from app.api import compositing
+from app.api import effects
+from app.api import graphics
 from app.api import image_editing
 from app.api import media_management
 from app.api import multicam
@@ -86,6 +88,8 @@ app.include_router(social_ai.router, prefix="/api/v1/social-ai", tags=["Social A
 app.include_router(billing.router, prefix="/api/v1/billing", tags=["Billing"])
 app.include_router(collaboration.router, prefix="/api/v1/collaboration", tags=["Collaboration"])
 app.include_router(compositing.router, prefix="/api/v1/compositing", tags=["Compositing"])
+app.include_router(effects.router, prefix="/api/v1/effects", tags=["Effects"])
+app.include_router(graphics.router, prefix="/api/v1/graphics", tags=["Graphics"])
 app.include_router(image_editing.router, prefix="/api/v1/image-editing", tags=["Image Editing"])
 app.include_router(media_management.router, prefix="/api/v1/media-management", tags=["Media Management"])
 app.include_router(multicam.router, prefix="/api/v1/multicam", tags=["Multicam"])

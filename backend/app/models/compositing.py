@@ -12,10 +12,23 @@ from app.core.database import Base
 
 
 class BlendMode(str, PyEnum):
-    NORMAL = "Normal"
-    MULTIPLY = "Multiply"
-    SCREEN = "Screen"
-    OVERLAY = "Overlay"
+    NORMAL = "normal"
+    MULTIPLY = "multiply"
+    SCREEN = "screen"
+    OVERLAY = "overlay"
+    DARKEN = "darken"
+    LIGHTEN = "lighten"
+    SOFT_LIGHT = "soft_light"
+    HARD_LIGHT = "hard_light"
+
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str):
+            val_norm = value.lower().replace("-", "_")
+            for member in cls:
+                if member.value == val_norm or member.name.lower() == val_norm:
+                    return member
+        return None
 
 
 class ClipCompositing(Base):

@@ -22,6 +22,17 @@ class EffectType(str, PyEnum):
     GLOW = "glow"
     SPEED_RAMP = "speed_ramp"
     STABILIZE = "stabilize"
+    VIGNETTE = "vignette"
+    FILM_GRAIN = "film_grain"
+
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str):
+            val_norm = value.lower().replace("-", "_").replace(" ", "_")
+            for member in cls:
+                if member.value == val_norm or member.name.lower() == val_norm:
+                    return member
+        return None
 
 
 class Effect(Base):
