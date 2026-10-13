@@ -34,7 +34,7 @@ async def get_usage(
     """Return current usage stats for the authenticated user."""
     # Count completed render jobs and sum duration
     render_res = await db.execute(
-        select(func.count(RenderJob.id), func.coalesce(func.sum(RenderJob.output_duration_seconds), 0))
+        select(func.count(RenderJob.id), func.coalesce(func.sum(RenderJob.duration), 0))
         .where(RenderJob.status == RenderJobStatus.COMPLETED)
     )
     render_count, render_seconds = render_res.one()
