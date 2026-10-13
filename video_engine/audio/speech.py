@@ -375,6 +375,110 @@ class UnavailableSpeechAnalyzer:
         )
 
 
+class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
+    """faster-whisper speech analyzer using CTranslate2."""
+
+    def __init__(self, config: Optional[dict] = None):
+        config = config or {}
+        self.config = WhisperConfig(**config)
+        self._model = None
+        self._analyzer_name = f"Faster-Whisper ({self.config.model_size})"
+        self._available = self._check_availability()
+
+    def _check_availability(self) -> bool:
+        try:
+            import faster_whisper
+            return True
+        except ImportError:
+            return False
+
+    @property
+    def analyzer_name(self) -> str:
+        return self._analyzer_name
+
+    @property
+    def is_available(self) -> bool:
+        return self._available
+
+    @property
+    def supported_languages(self) -> List[str]:
+        return [
+            "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr",
+            "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
+            "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
+            "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
+            "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk",
+        ]
+
+    @property
+    def supports_timestamps(self) -> bool:
+        return True
+
+    async def transcribe(
+        self,
+        audio_path: str,
+        language: Optional[str] = None,
+        **kwargs,
+    ) -> TranscriptResult:
+        if not self._available:
+            return TranscriptResult(
+                segments=[],
+                status=SpeechRecognitionStatus.UNAVAILABLE,
+                error_message="faster-whisper not installed.",
+            )
+
+        import asyncio
+        import functools
+
+        def _do_transcribe():
+            from faster_whisper import WhisperModel
+            if self._model is None:
+                self._model = WhisperModel(
+                    self.config.model_size,
+                    device=self.config.device,
+                    compute_type="int8" if self.config.device == "cpu" else "float16",
+                )
+            segments_iter, info = self._model.transcribe(
+                audio_path,
+                language=language or self.config.language,
+                beam_size=kwargs.get("beam_size", self.config.beam_size),
+                word_timestamps=True,
+            )
+            segments = []
+            for seg in segments_iter:
+                words = [
+                    {"word": w.word, "start": w.start, "end": w.end}
+                    for w in (seg.words or [])
+                ]
+                segments.append({
+                    "start_time": seg.start,
+                    "end_time": seg.end,
+                    "text": seg.text.strip(),
+                    "confidence": getattr(seg, "avg_logprob", 0.0),
+                    "speaker_id": None,
+                    "words": words,
+                })
+            return segments, info.language, getattr(info, "duration", None)
+
+        try:
+            loop = asyncio.get_event_loop()
+            segments, lang, dur = await loop.run_in_executor(None, _do_transcribe)
+            return TranscriptResult(
+                segments=segments,
+                language=lang,
+                duration=dur,
+                status=SpeechRecognitionStatus.COMPLETED,
+                model_name=f"faster-whisper-{self.config.model_size}",
+                model_version="faster-whisper",
+            )
+        except Exception as exc:
+            return TranscriptResult(
+                segments=[],
+                status=SpeechRecognitionStatus.FAILED,
+                error_message=f"faster-whisper transcription failed: {exc}",
+            )
+
+
 # Factory function
 _speech_analyzer: Optional[SpeechAnalyzer] = None
 
@@ -383,10 +487,14 @@ def get_speech_analyzer() -> SpeechAnalyzer | UnavailableSpeechAnalyzer:
     global _speech_analyzer
     if _speech_analyzer is None:
         try:
-            analyzer = WhisperSpeechAnalyzer()
-            _speech_analyzer = analyzer if analyzer.is_available else UnavailableSpeechAnalyzer(
-                "Whisper is not installed; transcription was skipped"
-            )
+            fw_analyzer = FasterWhisperSpeechAnalyzer()
+            if fw_analyzer.is_available:
+                _speech_analyzer = fw_analyzer
+            else:
+                analyzer = WhisperSpeechAnalyzer()
+                _speech_analyzer = analyzer if analyzer.is_available else UnavailableSpeechAnalyzer(
+                    "Whisper is not installed; transcription was skipped"
+                )
         except Exception as exc:
             _speech_analyzer = UnavailableSpeechAnalyzer(str(exc))
     return _speech_analyzer
@@ -394,3 +502,246 @@ def get_speech_analyzer() -> SpeechAnalyzer | UnavailableSpeechAnalyzer:
 
 # Export for compatibility
 SpeechAnalyzerProtocol = SpeechAnalyzer
+
+
+# ---------------------------------------------------------------------------
+# Top-level convenience functions (used by the backend API)
+# ---------------------------------------------------------------------------
+
+import asyncio as _asyncio
+import os as _os
+import tempfile as _tempfile
+import logging as _logging
+
+_logger = _logging.getLogger(__name__)
+
+
+def _format_srt_time(seconds: float) -> str:
+    """Convert float seconds to SRT timestamp format HH:MM:SS,mmm."""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    millis = int(round((seconds - int(seconds)) * 1000))
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def generate_srt(segments: list, output_path: str) -> str:
+    """Write SRT subtitle file from transcript segments.
+
+    Each segment must have keys: ``start`` (float), ``end`` (float),
+    ``text`` (str).  Word-level ``words`` list is optional and ignored for
+    the SRT block-level format.
+
+    Args:
+        segments: List of segment dicts with start/end/text.
+        output_path: File path where the ``.srt`` file will be written.
+
+    Returns:
+        The *output_path* that was written.
+    """
+    lines: list[str] = []
+    for i, seg in enumerate(segments, start=1):
+        start_ts = _format_srt_time(float(seg.get("start", seg.get("start_time", 0.0))))
+        end_ts = _format_srt_time(float(seg.get("end", seg.get("end_time", 0.0))))
+        text = seg.get("text", "").strip()
+        lines.append(f"{i}\n{start_ts} --> {end_ts}\n{text}\n")
+
+    srt_content = "\n".join(lines)
+    _os.makedirs(_os.path.dirname(_os.path.abspath(output_path)), exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(srt_content)
+    return output_path
+
+
+async def transcribe_video(
+    video_path: str,
+    srt_output_path: Optional[str] = None,
+    language: Optional[str] = None,
+    model_size: str = "base",
+) -> dict:
+    """Extract audio from *video_path* with FFmpeg then transcribe with Whisper.
+
+    Steps:
+      1. Run ``ffmpeg`` asynchronously to decode audio to 16-kHz mono WAV.
+      2. Run Whisper (or faster-whisper) transcription in an executor thread.
+      3. Optionally write an SRT file to *srt_output_path*.
+      4. Return a normalised dict compatible with the backend API.
+
+    Returns::
+
+        {
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 2.5,
+                    "text": "Hello world",
+                    "words": [{"word": "Hello", "start": 0.0, "end": 0.5}],
+                }
+            ],
+            "language": "en",
+            "srt_path": "/path/to/subtitles.srt" or None,
+            "status": "completed" | "unavailable" | "failed",
+            "error": None | "<message>",
+        }
+
+    If neither ``openai-whisper`` nor ``faster-whisper`` is installed the
+    function returns gracefully with ``status="unavailable"`` instead of
+    raising.
+    """
+    # ------------------------------------------------------------------
+    # 1. Extract audio track to a temporary WAV file using FFmpeg
+    # ------------------------------------------------------------------
+    tmp_dir = _tempfile.mkdtemp(prefix="aivd_speech_")
+    tmp_wav = _os.path.join(tmp_dir, "audio.wav")
+
+    try:
+        ffmpeg_bin = _os.getenv("FFMPEG_PATH", "ffmpeg")
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i", video_path,
+            "-vn",
+            "-acodec", "pcm_s16le",
+            "-ar", "16000",
+            "-ac", "1",
+            tmp_wav,
+        ]
+        proc = await _asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await proc.communicate()
+        if proc.returncode != 0:
+            err = stderr_bytes.decode(errors="replace")
+            _logger.error("FFmpeg audio extraction failed: %s", err)
+            return {
+                "segments": [],
+                "language": None,
+                "srt_path": None,
+                "status": "failed",
+                "error": f"FFmpeg audio extraction failed: {err[:500]}",
+            }
+    except FileNotFoundError:
+        _logger.error("ffmpeg binary not found at %r", ffmpeg_bin)
+        return {
+            "segments": [],
+            "language": None,
+            "srt_path": None,
+            "status": "failed",
+            "error": "FFmpeg not found. Ensure ffmpeg is installed and in PATH.",
+        }
+
+    # ------------------------------------------------------------------
+    # 2. Transcribe using faster-whisper (preferred) or openai-whisper
+    # ------------------------------------------------------------------
+    import functools as _functools
+
+    def _run_transcription() -> dict:
+        """Blocking transcription call, executed in a thread-pool executor."""
+        # Try faster-whisper first (CTranslate2 backend, faster & leaner)
+        try:
+            from faster_whisper import WhisperModel  # type: ignore
+            model = WhisperModel(model_size, device="cpu", compute_type="int8")
+            segments_iter, info = model.transcribe(
+                tmp_wav,
+                language=language,
+                word_timestamps=True,
+            )
+            segments_out: list[dict] = []
+            for seg in segments_iter:
+                words = [
+                    {"word": w.word, "start": w.start, "end": w.end}
+                    for w in (seg.words or [])
+                ]
+                segments_out.append({
+                    "start": seg.start,
+                    "end": seg.end,
+                    "text": seg.text.strip(),
+                    "words": words,
+                })
+            return {"segments": segments_out, "language": info.language, "backend": "faster-whisper"}
+        except ImportError:
+            pass  # fall through to openai-whisper
+
+        # Fallback: openai-whisper
+        try:
+            import whisper as _whisper  # type: ignore
+            model = _whisper.load_model(model_size)
+            result = model.transcribe(tmp_wav, language=language, word_timestamps=True)
+            segments_out = []
+            for seg in result.get("segments", []):
+                raw_words = seg.get("words", [])
+                words = [
+                    {"word": w.get("word", ""), "start": w.get("start", 0.0), "end": w.get("end", 0.0)}
+                    for w in raw_words
+                ]
+                segments_out.append({
+                    "start": seg["start"],
+                    "end": seg["end"],
+                    "text": seg["text"].strip(),
+                    "words": words,
+                })
+            return {
+                "segments": segments_out,
+                "language": result.get("language"),
+                "backend": "openai-whisper",
+            }
+        except ImportError:
+            return {
+                "segments": [],
+                "language": None,
+                "backend": None,
+                "unavailable": True,
+                "error": (
+                    "No Whisper library found. Install faster-whisper or openai-whisper: "
+                    "pip install faster-whisper"
+                ),
+            }
+
+    loop = _asyncio.get_event_loop()
+    try:
+        transcription = await loop.run_in_executor(None, _run_transcription)
+    except Exception as exc:
+        _logger.exception("Transcription raised an unexpected exception")
+        return {
+            "segments": [],
+            "language": None,
+            "srt_path": None,
+            "status": "failed",
+            "error": str(exc),
+        }
+    finally:
+        # Clean up temporary audio file
+        try:
+            _os.remove(tmp_wav)
+            _os.rmdir(tmp_dir)
+        except Exception:
+            pass
+
+    if transcription.get("unavailable"):
+        return {
+            "segments": [],
+            "language": None,
+            "srt_path": None,
+            "status": "unavailable",
+            "error": transcription.get("error"),
+        }
+
+    # ------------------------------------------------------------------
+    # 3. Optionally write SRT file
+    # ------------------------------------------------------------------
+    srt_path_written: Optional[str] = None
+    if srt_output_path:
+        try:
+            srt_path_written = generate_srt(transcription["segments"], srt_output_path)
+        except Exception as exc:
+            _logger.warning("Failed to write SRT file: %s", exc)
+
+    return {
+        "segments": transcription["segments"],
+        "language": transcription.get("language"),
+        "srt_path": srt_path_written,
+        "status": "completed",
+        "error": None,
+    }

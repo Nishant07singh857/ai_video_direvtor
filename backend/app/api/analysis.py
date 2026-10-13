@@ -442,3 +442,114 @@ async def retry_analysis_job(
         "job_id": str(job_id),
         "retry_success": success,
     }
+
+
+# ---------------------------------------------------------------------------
+# Subtitle generation endpoints
+# ---------------------------------------------------------------------------
+
+import os as _os
+from fastapi.responses import PlainTextResponse as _PlainTextResponse
+
+
+@router.post(
+    "/generate-subtitles/{media_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Generate SRT subtitles for a media asset",
+)
+async def generate_subtitles(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Transcribe audio from a media asset and save SRT subtitles.
+
+    1. Resolves the media file path from the database record.
+    2. Calls ``transcribe_video`` from the video_engine speech module.
+    3. Persists the SRT to ``media/projects/{project_id}/subtitles/{media_id}.srt``.
+    4. Returns the SRT path and segment list.
+    """
+    from video_engine.audio.speech import transcribe_video
+
+    media = await get_media_asset(media_id, db, current_user)
+
+    # Resolve file path from storage_key (relative to project media folder)
+    # storage_key is the path stored in the DB; fall back to a local convention.
+    video_path = media.storage_key
+    if not _os.path.isabs(video_path):
+        # Try resolving relative to a configurable base dir
+        try:
+            from app.core.config import settings
+            base_dir = getattr(settings, "MEDIA_ROOT", "media")
+        except Exception:
+            base_dir = "media"
+        video_path = _os.path.join(base_dir, video_path)
+
+    if not _os.path.exists(video_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Media file not found on disk: {video_path}",
+        )
+
+    # Build SRT output path
+    project_id = str(media.project_id)
+    srt_dir = _os.path.join("media", "projects", project_id, "subtitles")
+    _os.makedirs(srt_dir, exist_ok=True)
+    srt_path = _os.path.join(srt_dir, f"{media_id}.srt")
+
+    # Run transcription (async, non-blocking)
+    result = await transcribe_video(video_path=video_path, srt_output_path=srt_path)
+
+    if result["status"] == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=result.get("error", "Transcription failed"),
+        )
+
+    if result["status"] == "unavailable":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result.get("error", "Speech recognition library not available"),
+        )
+
+    return {
+        "media_asset_id": str(media_id),
+        "srt_path": result["srt_path"],
+        "language": result.get("language"),
+        "segment_count": len(result["segments"]),
+        "segments": result["segments"],
+    }
+
+
+@router.get(
+    "/subtitles/{media_id}",
+    response_class=_PlainTextResponse,
+    summary="Return raw SRT subtitle content for a media asset",
+)
+async def get_subtitles(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the raw SRT file content for a media asset.
+
+    The caller receives the SRT file as plain text (``text/plain``).
+    Returns 404 if subtitles have not been generated yet.
+    """
+    media = await get_media_asset(media_id, db, current_user)
+    project_id = str(media.project_id)
+
+    srt_path = _os.path.join(
+        "media", "projects", project_id, "subtitles", f"{media_id}.srt"
+    )
+
+    if not _os.path.exists(srt_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Subtitles not found. Call POST /generate-subtitles/{media_id} first.",
+        )
+
+    with open(srt_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    return content

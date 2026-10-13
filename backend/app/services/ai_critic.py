@@ -1,73 +1,107 @@
-from pydantic import BaseModel
-from typing import List, Dict, Any
+from __future__ import annotations
+
+import copy
 import json
-import httpx
-import re
+import logging
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+
+from app.core.timeline import normalize_timeline
+from app.services.swarm_orchestrator import BaseVideoAgent
+
+logger = logging.getLogger(__name__)
+
 
 class CriticIssue(BaseModel):
     issue: str
-    timestamp: float
-    severity: str  # "Low", "Medium", "High"
+    timestamp: float = 0.0
+    clip_id: Optional[str] = None
+    severity: str = "Medium"  # "Low", "Medium", "High"
+    category: str = "pacing"  # "pacing", "story_coherence", "audio_sync", "continuity"
     explanation: str
     suggested_fix: str
-    confidence: float
+    confidence: float = 0.85
+
 
 class CriticReport(BaseModel):
-    issues: List[CriticIssue]
-    overall_pacing_score: float
-    continuity_score: float
+    score: float = 85.0  # Overall quality score (0 - 100)
+    pacing_score: float = 85.0  # Pacing score (0 - 100)
+    story_coherence_score: float = 85.0  # Story coherence (0 - 100)
+    audio_sync_score: float = 85.0  # Audio sync quality (0 - 100)
+    continuity_score: float = 85.0  # Backwards compatibility (0 - 100)
+    overall_pacing_score: float = 0.85  # Backwards compatibility (0.0 - 1.0)
+    issues: List[CriticIssue] = Field(default_factory=list)
+    suggestions: List[str] = Field(default_factory=list)
 
-class AICriticService:
+
+class AICriticService(BaseVideoAgent):
+    """Phase 7: AI Critic Backend.
+    
+    Evaluates rendered timeline JSON for:
+    - Pacing (shot durations, rhythm, slow/fast cuts)
+    - Story coherence (logical progression, narrative arc, continuity)
+    - Audio sync quality (audio alignment, voiceover/bgm presence)
+    Returns structured 0-100 scores and actionable suggestions.
+    Provides self_revise() to automatically patch timeline issues.
+    """
+
     def __init__(self):
-        ...
+        super().__init__()
 
     async def analyze(self, timeline: Dict[str, Any]) -> CriticReport:
-        prompt = self._build_llm_prompt(timeline)
-        retries = 2
-        async with httpx.AsyncClient() as client:
-            for attempt in range(retries):
-                try:
-                    response = await client.post(
-                        "http://localhost:1234/v1/chat/completions",
-                        json={
-                            "model": "llama-3",
-                            "messages": [{"role": "user", "content": prompt}],
-                            "response_format": {"type": "json_object"}
-                        },
-                        timeout=30.0
-                    )
-                    response.raise_for_status()
-                    data = response.json()
-                    content = data["choices"][0]["message"]["content"]
-                    
-                    parsed_data = None
-                    try:
-                        parsed_data = json.loads(content)
-                    except json.JSONDecodeError:
-                        match = re.search(r'(\{.*\}|\[.*\])', content, re.DOTALL)
-                        if match:
-                            try:
-                                parsed_data = json.loads(match.group(1))
-                            except json.JSONDecodeError:
-                                pass
-                    
-                    if parsed_data is not None:
-                        if isinstance(parsed_data, dict) and 'issues' in parsed_data:
-                            issues_list = parsed_data.get('issues', [])
-                        elif isinstance(parsed_data, list):
-                            issues_list = parsed_data
-                        else:
-                            issues_list = []
-                            
-                        issues = [CriticIssue(**i) for i in issues_list if isinstance(i, dict)]
-                        return CriticReport(issues=issues, overall_pacing_score=0.8, continuity_score=0.9)
-                        
-                except Exception as e:
-                    if attempt == retries - 1:
-                        pass
-        return CriticReport(issues=[], overall_pacing_score=0.0, continuity_score=0.0)
+        norm_timeline = normalize_timeline(timeline)
+        
+        # 1. Run deterministic heuristic evaluations
+        heuristic_issues = []
+        heuristic_issues.extend(self._evaluate_pacing(norm_timeline))
+        heuristic_issues.extend(self._evaluate_repetition(norm_timeline))
+        heuristic_issues.extend(self._evaluate_continuity(norm_timeline))
+        heuristic_issues.extend(self._evaluate_audio_sync(norm_timeline))
 
+        # 2. Build LLM prompt with timeline metrics
+        prompt = self._build_llm_prompt(norm_timeline, heuristic_issues)
 
+        # 3. Call LLM using swarm_orchestrator call_llm pattern
+        llm_data: Dict[str, Any] = {}
+        try:
+            llm_data = await self.call_llm(prompt)
+        except Exception as exc:
+            logger.warning("AI Critic LLM call failed or not configured, using heuristic scoring: %s", exc)
+
+        # 4. Synthesize report from LLM + heuristics
+        report = self._build_report(norm_timeline, heuristic_issues, llm_data)
+        return report
+
+    async def self_revise(
+        self,
+        timeline: Dict[str, Any],
+        report: Optional[CriticReport] = None,
+    ) -> Dict[str, Any]:
+        """Automatically patch timeline JSON to resolve issues found in critique."""
+        norm_timeline = normalize_timeline(timeline)
+        if report is None:
+            report = await self.analyze(norm_timeline)
+
+        revised = copy.deepcopy(norm_timeline)
+
+        # Attempt LLM-assisted revision if configured
+        try:
+            revision_prompt = self._build_revision_prompt(revised, report)
+            llm_revision = await self.call_llm(revision_prompt)
+            if isinstance(llm_revision, dict) and "tracks" in llm_revision:
+                revised = normalize_timeline(llm_revision)
+                return revised
+        except Exception as exc:
+            logger.info("AI Critic LLM revision skipped/failed, applying deterministic patches: %s", exc)
+
+        # Deterministic patch pipeline
+        revised = self._patch_remove_flash_frames(revised)
+        revised = self._patch_close_gaps_and_overlaps(revised)
+        revised = self._patch_align_audio(revised)
+
+        return normalize_timeline(revised)
+
+    # --- Heuristic Analyzers ---
 
     def _evaluate_pacing(self, timeline: Dict[str, Any]) -> List[CriticIssue]:
         issues = []
@@ -76,99 +110,318 @@ class AICriticService:
             if track.get("type") == "video":
                 clips = track.get("clips", [])
                 for clip in clips:
-                    duration = clip.get("end", 0) - clip.get("start", 0)
-                    if duration > 0 and duration < 0.5:
+                    duration = clip.get("timeline_duration", clip.get("duration", 0.0))
+                    clip_id = clip.get("id")
+                    start = clip.get("timeline_start", 0.0)
+
+                    if 0 < duration < 0.5:
                         issues.append(
                             CriticIssue(
-                                issue="Clip too short",
-                                timestamp=clip.get("start", 0),
-                                severity="Medium",
-                                explanation=f"Clip duration of {duration:.2f}s is too short and may cause visual stuttering.",
-                                suggested_fix="Extend the clip duration to at least 1 second or remove it.",
-                                confidence=0.9
+                                issue="Clip too short / Flash frame",
+                                timestamp=start,
+                                clip_id=clip_id,
+                                severity="High",
+                                category="pacing",
+                                explanation=f"Clip {clip_id} duration of {duration:.2f}s is under 0.5s and causes visual stutter.",
+                                suggested_fix="Extend clip duration to at least 1.0s or remove it from the timeline.",
+                                confidence=0.95,
                             )
                         )
-                    elif duration > 10.0:
+                    elif duration > 12.0:
                         issues.append(
                             CriticIssue(
-                                issue="Clip too long",
-                                timestamp=clip.get("start", 0),
-                                severity="Low",
-                                explanation=f"Clip duration of {duration:.2f}s might drag the pacing down.",
-                                suggested_fix="Consider trimming the clip or adding b-roll.",
-                                confidence=0.7
+                                issue="Clip too long / Dragging pacing",
+                                timestamp=start,
+                                clip_id=clip_id,
+                                severity="Medium",
+                                category="pacing",
+                                explanation=f"Clip {clip_id} duration of {duration:.2f}s may drag pacing without cutaways or B-roll.",
+                                suggested_fix="Trim clip or split it with intermediate B-roll inserts.",
+                                confidence=0.80,
                             )
                         )
         return issues
 
     def _evaluate_repetition(self, timeline: Dict[str, Any]) -> List[CriticIssue]:
         issues = []
-        # Basic heuristic: Check if adjacent clips come from the same source asset
         tracks = timeline.get("tracks", [])
         for track in tracks:
             if track.get("type") == "video":
-                clips = sorted(track.get("clips", []), key=lambda x: x.get("start", 0))
+                clips = sorted(track.get("clips", []), key=lambda x: x.get("timeline_start", 0.0))
                 for i in range(1, len(clips)):
-                    prev_clip = clips[i-1]
+                    prev_clip = clips[i - 1]
                     curr_clip = clips[i]
-                    if prev_clip.get("asset_id") == curr_clip.get("asset_id") and curr_clip.get("asset_id") is not None:
+                    prev_src = prev_clip.get("source", {}).get("storage_key") or prev_clip.get("asset_id")
+                    curr_src = curr_clip.get("source", {}).get("storage_key") or curr_clip.get("asset_id")
+                    if prev_src and curr_src and prev_src == curr_src:
+                        # Adjacent same source check
                         issues.append(
                             CriticIssue(
-                                issue="Repetitive shot source",
-                                timestamp=curr_clip.get("start", 0),
-                                severity="High",
-                                explanation="Adjacent clips use the same source asset, which can look jarring unless intended as a jump cut.",
-                                suggested_fix="Insert a different shot in between or apply a transition/scaling effect.",
-                                confidence=0.85
+                                issue="Repetitive shot source / Jarring jump cut",
+                                timestamp=curr_clip.get("timeline_start", 0.0),
+                                clip_id=curr_clip.get("id"),
+                                severity="Medium",
+                                category="story_coherence",
+                                explanation="Adjacent clips originate from the exact same media source asset.",
+                                suggested_fix="Insert a B-roll cutaway or change scale/angle between consecutive cuts.",
+                                confidence=0.85,
                             )
                         )
         return issues
 
     def _evaluate_continuity(self, timeline: Dict[str, Any]) -> List[CriticIssue]:
         issues = []
-        # Basic heuristic: Check for overlapping clips on the same track if not supported,
-        # or gaps in the primary video track
         tracks = timeline.get("tracks", [])
         for track in tracks:
             if track.get("type") == "video":
-                clips = sorted(track.get("clips", []), key=lambda x: x.get("start", 0))
+                clips = sorted(track.get("clips", []), key=lambda x: x.get("timeline_start", 0.0))
                 for i in range(1, len(clips)):
-                    prev_clip = clips[i-1]
+                    prev_clip = clips[i - 1]
                     curr_clip = clips[i]
-                    gap = curr_clip.get("start", 0) - prev_clip.get("end", 0)
-                    if gap > 0.1:
+                    prev_end = prev_clip.get("timeline_end", prev_clip.get("timeline_start", 0) + prev_clip.get("timeline_duration", 0))
+                    curr_start = curr_clip.get("timeline_start", 0.0)
+                    gap = curr_start - prev_end
+
+                    if gap > 0.08:
                         issues.append(
                             CriticIssue(
-                                issue="Flash frame or gap detected",
-                                timestamp=prev_clip.get("end", 0),
+                                issue="Black gap detected between shots",
+                                timestamp=prev_end,
+                                clip_id=curr_clip.get("id"),
                                 severity="High",
-                                explanation=f"There is a black gap of {gap:.2f}s between clips.",
-                                suggested_fix="Close the gap by extending the previous clip or moving the next clip earlier.",
-                                confidence=0.95
+                                category="continuity",
+                                explanation=f"Unintended gap of {gap:.2f}s creates a black flash frame.",
+                                suggested_fix="Ripple delete gap to snap adjacent clips together.",
+                                confidence=0.95,
                             )
                         )
-                    elif gap < -0.1:
-                         issues.append(
+                    elif gap < -0.05:
+                        issues.append(
                             CriticIssue(
-                                issue="Overlapping clips",
-                                timestamp=curr_clip.get("start", 0),
+                                issue="Clips collision / overlap on single track",
+                                timestamp=curr_start,
+                                clip_id=curr_clip.get("id"),
                                 severity="High",
+                                category="continuity",
                                 explanation=f"Clips overlap by {abs(gap):.2f}s on the same track.",
-                                suggested_fix="Move clips to separate tracks or adjust timing so they don't overlap.",
-                                confidence=0.95
+                                suggested_fix="Trim previous clip tail or shift subsequent clip forward.",
+                                confidence=0.95,
                             )
                         )
         return issues
 
-    def _build_llm_prompt(self, timeline: Dict[str, Any]) -> str:
-        """
-        Builds the prompt structure for when we integrate a real LLM.
-        """
-        prompt = (
-            "You are an expert film editor and AI Critic. Evaluate the following timeline JSON for pacing, "
-            "shot repetition, and continuity.\n\n"
-            f"Timeline: {timeline}\n\n"
-            "Identify any issues and return a JSON list of issues, each with 'issue', 'timestamp', 'severity' (Low, Medium, High), "
-            "'explanation', 'suggested_fix', and 'confidence' (0.0 to 1.0).\n"
+    def _evaluate_audio_sync(self, timeline: Dict[str, Any]) -> List[CriticIssue]:
+        issues = []
+        tracks = timeline.get("tracks", [])
+        has_video = any(t.get("type") == "video" and t.get("clips") for t in tracks)
+        audio_tracks = [t for t in tracks if t.get("type") == "audio"]
+
+        if has_video and not audio_tracks:
+            issues.append(
+                CriticIssue(
+                    issue="Missing audio track",
+                    timestamp=0.0,
+                    severity="Medium",
+                    category="audio_sync",
+                    explanation="Timeline contains video tracks but lacks dedicated audio/soundtrack tracks.",
+                    suggested_fix="Add background music or voiceover audio track to match video pacing.",
+                    confidence=0.85,
+                )
+            )
+        elif audio_tracks:
+            for track in audio_tracks:
+                clips = sorted(track.get("clips", []), key=lambda x: x.get("timeline_start", 0.0))
+                for clip in clips:
+                    start = clip.get("timeline_start", 0.0)
+                    duration = clip.get("timeline_duration", 0.0)
+                    if duration < 0.2:
+                        issues.append(
+                            CriticIssue(
+                                issue="Audio fragment too short",
+                                timestamp=start,
+                                clip_id=clip.get("id"),
+                                severity="Low",
+                                category="audio_sync",
+                                explanation=f"Audio clip {clip.get('id')} duration is under 0.2s, likely an audio click or pop.",
+                                suggested_fix="Remove micro audio fragment or fade in/out smoothly.",
+                                confidence=0.80,
+                            )
+                        )
+        return issues
+
+    # --- Prompt Construction ---
+
+    def _build_llm_prompt(self, timeline: Dict[str, Any], heuristic_issues: List[CriticIssue]) -> str:
+        simplified_tracks = []
+        for track in timeline.get("tracks", []):
+            clips_summary = [
+                {
+                    "id": c.get("id"),
+                    "start": c.get("timeline_start"),
+                    "end": c.get("timeline_end"),
+                    "duration": c.get("timeline_duration"),
+                }
+                for c in track.get("clips", [])
+            ]
+            simplified_tracks.append({
+                "id": track.get("id"),
+                "type": track.get("type"),
+                "clips": clips_summary,
+            })
+
+        return (
+            "You are an expert Film Director and AI Video Editing Critic.\n"
+            "Evaluate this timeline JSON for:\n"
+            "1. Pacing (shot lengths, rhythm, whether cuts feel too rapid or slow)\n"
+            "2. Story coherence (narrative structure, jump cut jarringness, continuity)\n"
+            "3. Audio sync quality (dialogue and music alignment)\n\n"
+            f"Timeline Summary: {json.dumps(simplified_tracks)}\n"
+            f"Total Duration: {timeline.get('total_duration', 0.0)}s\n"
+            f"Pre-detected issues: {[i.model_dump() for i in heuristic_issues]}\n\n"
+            "Return a valid JSON object matching this exact schema:\n"
+            "{\n"
+            '  "score": float (0-100 overall score),\n'
+            '  "pacing_score": float (0-100),\n'
+            '  "story_coherence_score": float (0-100),\n'
+            '  "audio_sync_score": float (0-100),\n'
+            '  "suggestions": ["list of specific actionable improvements"],\n'
+            '  "issues": [\n'
+            '    {\n'
+            '      "issue": "string",\n'
+            '      "timestamp": float,\n'
+            '      "clip_id": "string or null",\n'
+            '      "severity": "Low"|"Medium"|"High",\n'
+            '      "category": "pacing"|"story_coherence"|"audio_sync"|"continuity",\n'
+            '      "explanation": "string",\n'
+            '      "suggested_fix": "string",\n'
+            '      "confidence": float\n'
+            '    }\n'
+            "  ]\n"
+            "}"
         )
-        return prompt
+
+    def _build_revision_prompt(self, timeline: Dict[str, Any], report: CriticReport) -> str:
+        return (
+            "You are an expert Video Editor repairing a timeline.\n"
+            f"Current Timeline: {json.dumps(timeline)}\n"
+            f"Critique Report Issues: {json.dumps([i.model_dump() for i in report.issues])}\n"
+            "Fix the issues by updating clip start/duration/end times, removing micro flash frames, "
+            "and closing gaps. Return ONLY the repaired timeline JSON object."
+        )
+
+    # --- Synthesis & Patching ---
+
+    def _build_report(
+        self,
+        timeline: Dict[str, Any],
+        heuristic_issues: List[CriticIssue],
+        llm_data: Dict[str, Any],
+    ) -> CriticReport:
+        # Deduplicate and combine issues
+        all_issues: List[CriticIssue] = list(heuristic_issues)
+        if "issues" in llm_data and isinstance(llm_data["issues"], list):
+            for raw_issue in llm_data["issues"]:
+                if isinstance(raw_issue, dict):
+                    try:
+                        issue_obj = CriticIssue(**raw_issue)
+                        # Check duplicate
+                        if not any(
+                            abs(i.timestamp - issue_obj.timestamp) < 0.2 and i.issue == issue_obj.issue
+                            for i in all_issues
+                        ):
+                            all_issues.append(issue_obj)
+                    except Exception:
+                        pass
+
+        # Calculate score deductions
+        high_cnt = sum(1 for i in all_issues if i.severity == "High")
+        med_cnt = sum(1 for i in all_issues if i.severity == "Medium")
+        low_cnt = sum(1 for i in all_issues if i.severity == "Low")
+
+        calculated_score = max(10.0, min(100.0, 100.0 - (high_cnt * 12.0 + med_cnt * 6.0 + low_cnt * 2.0)))
+        
+        pacing_issues = sum(1 for i in all_issues if i.category == "pacing")
+        story_issues = sum(1 for i in all_issues if i.category in ("story_coherence", "continuity"))
+        audio_issues = sum(1 for i in all_issues if i.category == "audio_sync")
+
+        def calc_subscore(issue_count: int) -> float:
+            return max(15.0, min(100.0, 100.0 - (issue_count * 10.0)))
+
+        score = float(llm_data.get("score") or calculated_score)
+        pacing_score = float(llm_data.get("pacing_score") or calc_subscore(pacing_issues))
+        story_score = float(llm_data.get("story_coherence_score") or calc_subscore(story_issues))
+        audio_score = float(llm_data.get("audio_sync_score") or calc_subscore(audio_issues))
+
+        suggestions = list(llm_data.get("suggestions") or [])
+        if not suggestions:
+            for issue in all_issues:
+                suggestions.append(f"At {issue.timestamp:.2f}s: {issue.suggested_fix}")
+        if not suggestions:
+            suggestions.append("Timeline pacing and flow are balanced. Ready for rendering.")
+
+        return CriticReport(
+            score=round(score, 1),
+            pacing_score=round(pacing_score, 1),
+            story_coherence_score=round(story_score, 1),
+            audio_sync_score=round(audio_score, 1),
+            continuity_score=round(story_score, 1),
+            overall_pacing_score=round(pacing_score / 100.0, 2),
+            issues=all_issues,
+            suggestions=suggestions,
+        )
+
+    def _patch_remove_flash_frames(self, timeline: Dict[str, Any]) -> Dict[str, Any]:
+        """Remove micro-clips under 0.4s that act as flash frames."""
+        for track in timeline.get("tracks", []):
+            if track.get("type") == "video":
+                valid_clips = []
+                for clip in track.get("clips", []):
+                    dur = clip.get("timeline_duration", clip.get("duration", 0.0))
+                    if dur >= 0.4:
+                        valid_clips.append(clip)
+                track["clips"] = valid_clips
+        return timeline
+
+    def _patch_close_gaps_and_overlaps(self, timeline: Dict[str, Any]) -> Dict[str, Any]:
+        """Ripple align sequential video clips so gaps and collisions are eliminated."""
+        for track in timeline.get("tracks", []):
+            if track.get("type") == "video":
+                clips = sorted(track.get("clips", []), key=lambda x: x.get("timeline_start", 0.0))
+                cursor = 0.0
+                for clip in clips:
+                    dur = clip.get("timeline_duration", clip.get("duration", 1.0))
+                    clip["timeline_start"] = cursor
+                    clip["timeline_duration"] = dur
+                    clip["timeline_end"] = cursor + dur
+                    cursor += dur
+                track["clips"] = clips
+        return timeline
+
+    def _patch_align_audio(self, timeline: Dict[str, Any]) -> Dict[str, Any]:
+        """Snap audio clips to start within timeline total duration bounds."""
+        total_duration = max(
+            [
+                c.get("timeline_end", 0.0)
+                for t in timeline.get("tracks", [])
+                if t.get("type") == "video"
+                for c in t.get("clips", [])
+            ]
+            + [0.0]
+        )
+        for track in timeline.get("tracks", []):
+            if track.get("type") == "audio":
+                for clip in track.get("clips", []):
+                    if clip.get("timeline_start", 0.0) > total_duration:
+                        clip["timeline_start"] = max(0.0, total_duration - 1.0)
+                        clip["timeline_end"] = clip["timeline_start"] + clip.get("timeline_duration", 1.0)
+        return timeline
+
+
+_critic_service: Optional[AICriticService] = None
+
+
+def get_ai_critic_service() -> AICriticService:
+    global _critic_service
+    if _critic_service is None:
+        _critic_service = AICriticService()
+    return _critic_service

@@ -384,3 +384,148 @@ async def undo_last_edit(
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
     return {"status": "success", "undone_operation_id": last_edit.id}
+
+
+from app.services.nlp_editor import get_nlp_editor_service
+from app.services.transcript_editor import get_transcript_editor_service
+
+
+class NLCommandRequest(BaseModel):
+    command: str
+    timeline: Optional[Dict[str, Any]] = None
+    timeline_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
+
+
+class TranscriptCutRequest(BaseModel):
+    start_time: float = 0.0
+    end_time: float = 0.0
+    deleted_text: Optional[str] = None
+    transcript_words: Optional[List[Dict[str, Any]]] = None
+    start_word_index: Optional[int] = None
+    end_word_index: Optional[int] = None
+    timeline: Optional[Dict[str, Any]] = None
+    timeline_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
+
+
+@router.post("/editing/nl-command")
+@router.post("/nl-command")
+async def execute_nl_command(
+    request: NLCommandRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Phase 8: Natural Language Video Editing endpoint.
+    
+    Translates commands like 'make the first 30 seconds faster',
+    'add a crossfade between clip 2 and 3', 'remove all clips with low sharpness score'
+    into RFC 6902 JSON Patch operations and structured EDL edits.
+    """
+    target_timeline = request.timeline
+    timeline_record = None
+
+    if not target_timeline and request.timeline_id:
+        result = await db.execute(
+            select(Timeline).where(Timeline.id == request.timeline_id)
+        )
+        timeline_record = result.scalar_one_or_none()
+        if not timeline_record:
+            raise HTTPException(status_code=404, detail="Timeline not found")
+        target_timeline = timeline_record.timeline_json
+
+    if not target_timeline:
+        raise HTTPException(
+            status_code=400,
+            detail="Either timeline JSON or timeline_id must be provided"
+        )
+
+    service = get_nlp_editor_service()
+    edit_result = await service.process_command(request.command, target_timeline)
+
+    if timeline_record:
+        timeline_record.timeline_json = edit_result.modified_timeline
+        timeline_record.total_duration = float(edit_result.modified_timeline.get("total_duration", 0.0))
+        timeline_record.version_number += 1
+        try:
+            await db.commit()
+            await db.refresh(timeline_record)
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(status_code=500, detail=f"Database update failed: {exc}")
+
+    return {
+        "command": edit_result.command,
+        "intent": edit_result.intent.model_dump(),
+        "operations": [op.model_dump() for op in edit_result.operations],
+        "json_patch": edit_result.json_patch,
+        "modified_timeline": edit_result.modified_timeline,
+        "message": edit_result.message,
+    }
+
+
+@router.post("/editing/transcript-cut")
+@router.post("/transcript-cut")
+async def execute_transcript_cut(
+    request: TranscriptCutRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Phase 9: Transcript-Based Video Editing endpoint.
+    
+    Cuts selected word/sentence ranges from the transcript and ripples
+    the timeline JSON to eliminate the corresponding video segment.
+    """
+    target_timeline = request.timeline
+    timeline_record = None
+
+    if not target_timeline and request.timeline_id:
+        result = await db.execute(
+            select(Timeline).where(Timeline.id == request.timeline_id)
+        )
+        timeline_record = result.scalar_one_or_none()
+        if not timeline_record:
+            raise HTTPException(status_code=404, detail="Timeline not found")
+        target_timeline = timeline_record.timeline_json
+
+    if not target_timeline:
+        raise HTTPException(
+            status_code=400,
+            detail="Either timeline JSON or timeline_id must be provided"
+        )
+
+    service = get_transcript_editor_service()
+    if request.transcript_words and request.start_word_index is not None:
+        cut_result = service.cut_words_or_text(
+            target_timeline,
+            request.transcript_words,
+            request.start_word_index,
+            request.end_word_index or request.start_word_index,
+        )
+    else:
+        cut_result = service.cut_range(
+            target_timeline,
+            request.start_time,
+            request.end_time,
+            deleted_text=request.deleted_text,
+        )
+
+    if timeline_record:
+        timeline_record.timeline_json = cut_result.modified_timeline
+        timeline_record.total_duration = float(cut_result.modified_timeline.get("total_duration", 0.0))
+        timeline_record.version_number += 1
+        try:
+            await db.commit()
+            await db.refresh(timeline_record)
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(status_code=500, detail=f"Database update failed: {exc}")
+
+    return {
+        "cut_start": cut_result.cut_start,
+        "cut_end": cut_result.cut_end,
+        "cut_duration": cut_result.cut_duration,
+        "deleted_text": cut_result.deleted_text,
+        "operations": [op.model_dump() for op in cut_result.operations],
+        "modified_timeline": cut_result.modified_timeline,
+        "message": cut_result.message,
+    }
+

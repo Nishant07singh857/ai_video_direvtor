@@ -195,8 +195,112 @@ export const templateApi = {
       raw_media_ids: rawMediaIds,
     }),
 };
+
 // Search API
 export const searchApi = {
   semanticSearch: (query: string, projectId?: string) =>
     api.get('/search', { params: { query, project_id: projectId } }),
+};
+
+// Editing API (NLP commands, transcript cut, and edits)
+export const editingApi = {
+  transcriptCut: (data: {
+    start_time: number;
+    end_time: number;
+    project_id?: string;
+    timeline_id?: string;
+    media_id?: string;
+  }) => api.post('/editing/transcript-cut', data),
+
+  nlCommand: (data: {
+    project_id: string;
+    timeline_id: string;
+    command: string;
+  }) => api.post('/editing/nl-command', data),
+
+  applyEdit: (
+    projectId: string,
+    timelineId: string,
+    operationType: string,
+    parameters: any,
+    targetItemId?: string
+  ) =>
+    api.post(`/projects/${projectId}/timelines/${timelineId}/edits`, {
+      operation_type: operationType,
+      parameters,
+      target_item_id: targetItemId,
+    }),
+
+  listEdits: (projectId: string, timelineId: string) =>
+    api.get(`/projects/${projectId}/timelines/${timelineId}/edits`),
+
+  undoEdit: (projectId: string, timelineId: string) =>
+    api.post(`/projects/${projectId}/timelines/${timelineId}/undo`),
+};
+
+// Analysis API (Transcripts, audio, subtitles)
+export const analysisApi = {
+  getTranscript: (mediaId: string) =>
+    api.get(`/analysis/${mediaId}/transcript`).catch((err) => {
+      // Fallback if route is mounted at /analysis/media/{id}/transcript
+      if (err.response?.status === 404) {
+        return api.get(`/analysis/media/${mediaId}/transcript`);
+      }
+      throw err;
+    }),
+
+  generateSubtitles: (mediaId: string) =>
+    api.post(`/analysis/generate-subtitles/${mediaId}`),
+
+  getSubtitles: (mediaId: string) =>
+    api.get<string>(`/analysis/subtitles/${mediaId}`, {
+      transformResponse: [(data) => data],
+    }),
+};
+
+// AI Critic API
+export interface CriticIssue {
+  issue: string;
+  timestamp: number;
+  clip_id?: string | null;
+  severity: 'Low' | 'Medium' | 'High';
+  category?: string;
+  explanation: string;
+  suggested_fix: string;
+  confidence: number;
+}
+
+export interface CriticReport {
+  score?: number;
+  pacing_score?: number;
+  story_coherence_score?: number;
+  audio_sync_score?: number;
+  continuity_score?: number;
+  overall_pacing_score?: number;
+  issues: CriticIssue[];
+  suggestions: string[];
+}
+
+export const aiCriticApi = {
+  analyze: (timelineId: string, timelineData?: any) =>
+    api.post<CriticReport>('/ai-critic/analyze', {
+      timeline_id: timelineId,
+      timeline: timelineData || { id: timelineId },
+    }),
+
+  selfRevise: (timelineId: string, timelineData?: any, report?: any) =>
+    api.post('/ai-critic/self-revise', {
+      timeline_id: timelineId,
+      timeline: timelineData || { id: timelineId },
+      report,
+    }).catch((err) => {
+      // Fallback to /ai-critic/revise if /self-revise is not available
+      if (err.response?.status === 404) {
+        return api.post('/ai-critic/revise', {
+          timeline: timelineData || { id: timelineId },
+          report,
+        });
+      }
+      throw err;
+    }),
 };
