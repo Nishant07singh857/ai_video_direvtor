@@ -1,6 +1,6 @@
 # Team 1 (Contracts & Schemas) - Status
 
-## Current Status: IN_PROGRESS
+## Current Status: DONE
 - **Branch:** `team/t1-contracts`
 - **Worktree:** `d:\wt-t1`
 
@@ -67,4 +67,15 @@
 
 
 ### Task 6: ADR (`docs/adr/001-undo-redo-command-pattern.md`)
-- **Status:** PENDING
+- **Status:** COMPLETED
+- **Details:**
+  - Authored Architecture Decision Record `docs/adr/001-undo-redo-command-pattern.md`.
+  - Documented Command pattern decision, max 50-step undo stack, `UndoableCommand` contract, Zustand slice structure, keyboard bindings (`Ctrl+Z`, `Ctrl+Shift+Z`), and rationale.
+
+---
+
+## Verification & Definition of Done
+1. `python -c "from app.models.error_event import ErrorEvent; print('OK')"`: PASSED (Outputs: OK)
+2. `npx tsc --noEmit`: PASSED (0 errors, exit code 0)
+3. All commits cleanly placed on branch `team/t1-contracts`
+
