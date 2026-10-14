@@ -38,7 +38,12 @@
 
 
 ### Task 3: DB Model for Error Events (`backend/app/models/error_event.py`)
-- **Status:** PENDING
+- **Status:** COMPLETED
+- **Details:**
+  - Implemented `ErrorEventType` enum: `RENDER_FAILURE`, `FFMPEG_ERROR`, `USER_CORRECTION`, `API_ERROR`.
+  - Implemented `ErrorEvent` model following `review.py` patterns: UUID primary key, project_id FK nullable, SQLEnum, Text, JSON context_json, Optional suggested_fix, Boolean resolved, DateTime created_at.
+  - Verified with `python -c "from app.models.error_event import ErrorEvent; print('OK')"`: succeeded.
+
 
 ### Task 4: Add ErrorEvent to Models `__init__.py`
 - **Status:** PENDING
