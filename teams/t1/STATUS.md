@@ -46,7 +46,12 @@
 
 
 ### Task 4: Add ErrorEvent to Models `__init__.py`
-- **Status:** PENDING
+- **Status:** COMPLETED
+- **Details:**
+  - Exported `ErrorEvent` and `ErrorEventType` in `backend/app/models/__init__.py`.
+  - Added both to `__all__`.
+  - Verified with `python -c "from app.models import ErrorEvent, ErrorEventType; print(ErrorEvent.__tablename__)"`: succeeded.
+
 
 ### Task 5: TypeScript Types (`frontend/src/types/editor.ts`)
 - **Status:** PENDING
