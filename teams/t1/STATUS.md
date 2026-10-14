@@ -54,7 +54,17 @@
 
 
 ### Task 5: TypeScript Types (`frontend/src/types/editor.ts`)
-- **Status:** PENDING
+- **Status:** COMPLETED
+- **Details:**
+  - Created `frontend/src/types/editor.ts` containing TypeScript definitions matching the backend Pydantic schemas:
+    - `GraphicsKeyframe`
+    - `GraphicsAnimation`
+    - `ChromaKeySettings`
+    - `MaskShape`
+    - `ClipTransition`
+    - `ErrorEventType`, `ErrorEvent`, `CompositingSettings`
+  - Verified with `npx tsc --noEmit`: 0 errors (exit code 0).
+
 
 ### Task 6: ADR (`docs/adr/001-undo-redo-command-pattern.md`)
 - **Status:** PENDING
