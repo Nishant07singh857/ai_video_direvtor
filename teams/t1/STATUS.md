@@ -1,0 +1,44 @@
+# Team 1 (Contracts & Schemas) - Status
+
+## Current Status: IN_PROGRESS
+- **Branch:** `team/t1-contracts`
+- **Worktree:** `d:\wt-t1`
+
+---
+
+## Tasks Progress
+
+### Task 1: Audit Existing Schemas & Models
+- **Status:** COMPLETED
+- **Findings:**
+  - **Backend Schemas (`backend/app/schemas/`):**
+    - `styles.py`: Defines `StyleCloneBase`, `StyleCloneCreate`, `StyleCloneExtractRequest`, `StyleCloneUpdate`, `StyleCloneResponse`, `StyleCloneListResponse`.
+    - `__init__.py`: Core schemas for User, Token, Project, and MediaAsset.
+    - Missing dedicated compositing/effects/transitions/graphics keyframing schemas under `backend/app/schemas/`.
+  - **Backend Models (`backend/app/models/`):**
+    - `compositing.py`: Defines `ClipCompositing` and `BlendMode` enum. Contains basic inline Pydantic schemas, but lacks granular keyframes, animation transitions, ChromaKey settings with similarity/blend, and Mask shapes.
+    - `effects.py`: Defines `Effect` and `EffectType` (blur, sharpen, glow, speed_ramp, stabilize, vignette, film_grain). Uses freeform JSON for parameters and keyframes.
+    - `graphics.py`: Defines `GraphicsLayer` and `GraphicsLayerType` (text, shape, subtitle, lower_third) with transform coordinates and JSON keyframes.
+    - `editing.py`: Defines `EditOperation` and `EditOperationType` (trim, split, delete, move, add) with sequence ordering and undo flag.
+    - `review.py`: Defines `ReviewComment` and `ReviewStatus` using modern SQLAlchemy 2.0 `Mapped` and `mapped_column` with PostgreSQL `UUID`, `DateTime(timezone=True)`, and relationships. Serves as exact pattern for `error_event.py`.
+    - `learning.py`: Contains `AIErrorEvent` for ML learning feedback loops. Distinct from Phase 25 `error_events` table for runtime/render/API error tracking.
+    - `__init__.py`: Centralizes model exports. Needs `ErrorEvent` export.
+  - **Frontend Types (`frontend/src/`):**
+    - `frontend/src/lib/editor.ts`: Contains canonical timeline interfaces (`CanonicalClip`, `CanonicalTrack`, `TimelineJSON`, `EditorTimeline`) and timeline reconciliation logic.
+    - `frontend/src/types/index.ts`: Contains API types for Users, Projects, Media Assets, and Render jobs.
+    - `frontend/src/types/editor.ts`: Missing; needs TypeScript interfaces mirroring canonical Pydantic schemas.
+
+### Task 2: Pydantic Schemas (`backend/app/schemas/compositing.py`)
+- **Status:** PENDING
+
+### Task 3: DB Model for Error Events (`backend/app/models/error_event.py`)
+- **Status:** PENDING
+
+### Task 4: Add ErrorEvent to Models `__init__.py`
+- **Status:** PENDING
+
+### Task 5: TypeScript Types (`frontend/src/types/editor.ts`)
+- **Status:** PENDING
+
+### Task 6: ADR (`docs/adr/001-undo-redo-command-pattern.md`)
+- **Status:** PENDING
