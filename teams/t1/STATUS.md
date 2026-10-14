@@ -29,7 +29,13 @@
     - `frontend/src/types/editor.ts`: Missing; needs TypeScript interfaces mirroring canonical Pydantic schemas.
 
 ### Task 2: Pydantic Schemas (`backend/app/schemas/compositing.py`)
-- **Status:** PENDING
+- **Status:** COMPLETED
+- **Details:**
+  - Defined canonical Pydantic models for Phase 13/14/16 gaps: `GraphicsKeyframe`, `GraphicsAnimation`, `ChromaKeySettings`, `MaskShape`, and `ClipTransition`.
+  - Added update schemas: `GraphicsKeyframeUpdate`, `GraphicsAnimationUpdate`, `ChromaKeySettingsUpdate`, `MaskShapeUpdate`, `ClipTransitionUpdate`, `CompositingSettingsUpdate`.
+  - Re-exported new schemas and style schemas in `backend/app/schemas/__init__.py`.
+  - Verified import with `python -c "from app.schemas.compositing import ..."`: succeeded.
+
 
 ### Task 3: DB Model for Error Events (`backend/app/models/error_event.py`)
 - **Status:** PENDING
