@@ -9,6 +9,11 @@ from pydantic import BaseModel, Field
 from app.core.timeline import normalize_timeline
 from app.services.swarm_orchestrator import BaseVideoAgent
 
+try:
+    from app.services.ai_memory import get_ai_context, record_edit_pattern
+except ImportError:
+    from backend.app.services.ai_memory import get_ai_context, record_edit_pattern
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,27 +53,39 @@ class AICriticService(BaseVideoAgent):
     def __init__(self):
         super().__init__()
 
-    async def analyze(self, timeline: Dict[str, Any]) -> CriticReport:
+    async def analyze(
+        self,
+        timeline: Dict[str, Any],
+        user_id: str = "default",
+        db: Optional[Any] = None,
+    ) -> CriticReport:
         norm_timeline = normalize_timeline(timeline)
+
+        # 1. Fetch AI memory context
+        try:
+            memory_context = await get_ai_context(user_id=user_id, db=db)
+        except Exception as exc:
+            logger.warning("Failed to get AI memory context: %s", exc)
+            memory_context = ""
         
-        # 1. Run deterministic heuristic evaluations
+        # 2. Run deterministic heuristic evaluations
         heuristic_issues = []
         heuristic_issues.extend(self._evaluate_pacing(norm_timeline))
         heuristic_issues.extend(self._evaluate_repetition(norm_timeline))
         heuristic_issues.extend(self._evaluate_continuity(norm_timeline))
         heuristic_issues.extend(self._evaluate_audio_sync(norm_timeline))
 
-        # 2. Build LLM prompt with timeline metrics
-        prompt = self._build_llm_prompt(norm_timeline, heuristic_issues)
+        # 3. Build LLM prompt with timeline metrics and memory context
+        prompt = self._build_llm_prompt(norm_timeline, heuristic_issues, memory_context=memory_context)
 
-        # 3. Call LLM using swarm_orchestrator call_llm pattern
+        # 4. Call LLM using swarm_orchestrator call_llm pattern
         llm_data: Dict[str, Any] = {}
         try:
             llm_data = await self.call_llm(prompt)
         except Exception as exc:
             logger.warning("AI Critic LLM call failed or not configured, using heuristic scoring: %s", exc)
 
-        # 4. Synthesize report from LLM + heuristics
+        # 5. Synthesize report from LLM + heuristics
         report = self._build_report(norm_timeline, heuristic_issues, llm_data)
         return report
 
@@ -76,20 +93,37 @@ class AICriticService(BaseVideoAgent):
         self,
         timeline: Dict[str, Any],
         report: Optional[CriticReport] = None,
+        user_id: str = "default",
+        db: Optional[Any] = None,
+        confirmed: bool = True,
     ) -> Dict[str, Any]:
         """Automatically patch timeline JSON to resolve issues found in critique."""
         norm_timeline = normalize_timeline(timeline)
+        before_timeline = copy.deepcopy(norm_timeline)
+
         if report is None:
-            report = await self.analyze(norm_timeline)
+            report = await self.analyze(norm_timeline, user_id=user_id, db=db)
 
         revised = copy.deepcopy(norm_timeline)
 
         # Attempt LLM-assisted revision if configured
         try:
-            revision_prompt = self._build_revision_prompt(revised, report)
+            memory_context = await get_ai_context(user_id=user_id, db=db)
+            revision_prompt = self._build_revision_prompt(revised, report, memory_context=memory_context)
             llm_revision = await self.call_llm(revision_prompt)
             if isinstance(llm_revision, dict) and "tracks" in llm_revision:
                 revised = normalize_timeline(llm_revision)
+                if confirmed:
+                    try:
+                        await record_edit_pattern(
+                            user_id=user_id,
+                            edit_type="critic_revision",
+                            before_json=before_timeline,
+                            after_json=revised,
+                            db=db,
+                        )
+                    except Exception as exc:
+                        logger.warning("Failed to record critic revision edit pattern: %s", exc)
                 return revised
         except Exception as exc:
             logger.info("AI Critic LLM revision skipped/failed, applying deterministic patches: %s", exc)
@@ -98,8 +132,22 @@ class AICriticService(BaseVideoAgent):
         revised = self._patch_remove_flash_frames(revised)
         revised = self._patch_close_gaps_and_overlaps(revised)
         revised = self._patch_align_audio(revised)
+        revised = normalize_timeline(revised)
 
-        return normalize_timeline(revised)
+        # After critique, if user confirms the revision, call record_edit_pattern
+        if confirmed:
+            try:
+                await record_edit_pattern(
+                    user_id=user_id,
+                    edit_type="critic_revision",
+                    before_json=before_timeline,
+                    after_json=revised,
+                    db=db,
+                )
+            except Exception as exc:
+                logger.warning("Failed to record critic revision edit pattern: %s", exc)
+
+        return revised
 
     # --- Heuristic Analyzers ---
 
@@ -251,7 +299,12 @@ class AICriticService(BaseVideoAgent):
 
     # --- Prompt Construction ---
 
-    def _build_llm_prompt(self, timeline: Dict[str, Any], heuristic_issues: List[CriticIssue]) -> str:
+    def _build_llm_prompt(
+        self,
+        timeline: Dict[str, Any],
+        heuristic_issues: List[CriticIssue],
+        memory_context: str = "",
+    ) -> str:
         simplified_tracks = []
         for track in timeline.get("tracks", []):
             clips_summary = [
@@ -269,40 +322,52 @@ class AICriticService(BaseVideoAgent):
                 "clips": clips_summary,
             })
 
-        return (
-            "You are an expert Film Director and AI Video Editing Critic.\n"
-            "Evaluate this timeline JSON for:\n"
-            "1. Pacing (shot lengths, rhythm, whether cuts feel too rapid or slow)\n"
-            "2. Story coherence (narrative structure, jump cut jarringness, continuity)\n"
-            "3. Audio sync quality (dialogue and music alignment)\n\n"
-            f"Timeline Summary: {json.dumps(simplified_tracks)}\n"
-            f"Total Duration: {timeline.get('total_duration', 0.0)}s\n"
-            f"Pre-detected issues: {[i.model_dump() for i in heuristic_issues]}\n\n"
-            "Return a valid JSON object matching this exact schema:\n"
-            "{\n"
-            '  "score": float (0-100 overall score),\n'
-            '  "pacing_score": float (0-100),\n'
-            '  "story_coherence_score": float (0-100),\n'
-            '  "audio_sync_score": float (0-100),\n'
-            '  "suggestions": ["list of specific actionable improvements"],\n'
-            '  "issues": [\n'
-            '    {\n'
-            '      "issue": "string",\n'
-            '      "timestamp": float,\n'
-            '      "clip_id": "string or null",\n'
-            '      "severity": "Low"|"Medium"|"High",\n'
-            '      "category": "pacing"|"story_coherence"|"audio_sync"|"continuity",\n'
-            '      "explanation": "string",\n'
-            '      "suggested_fix": "string",\n'
-            '      "confidence": float\n'
-            '    }\n'
-            "  ]\n"
-            "}"
-        )
+        system_prompt = f"""You are an expert AI video editor critic.
+Known user preferences:
+{memory_context or 'No known user preferences.'}
 
-    def _build_revision_prompt(self, timeline: Dict[str, Any], report: CriticReport) -> str:
+Analyze this timeline edit and provide feedback:
+Evaluate this timeline JSON for:
+1. Pacing (shot lengths, rhythm, whether cuts feel too rapid or slow)
+2. Story coherence (narrative structure, jump cut jarringness, continuity)
+3. Audio sync quality (dialogue and music alignment)
+
+Timeline Summary: {json.dumps(simplified_tracks)}
+Total Duration: {timeline.get('total_duration', 0.0)}s
+Pre-detected issues: {[i.model_dump() for i in heuristic_issues]}
+
+Return a valid JSON object matching this exact schema:
+{{
+  "score": float (0-100 overall score),
+  "pacing_score": float (0-100),
+  "story_coherence_score": float (0-100),
+  "audio_sync_score": float (0-100),
+  "suggestions": ["list of specific actionable improvements"],
+  "issues": [
+    {{
+      "issue": "string",
+      "timestamp": float,
+      "clip_id": "string or null",
+      "severity": "Low"|"Medium"|"High",
+      "category": "pacing"|"story_coherence"|"audio_sync"|"continuity",
+      "explanation": "string",
+      "suggested_fix": "string",
+      "confidence": float
+    }}
+  ]
+}}"""
+        return system_prompt
+
+    def _build_revision_prompt(
+        self,
+        timeline: Dict[str, Any],
+        report: CriticReport,
+        memory_context: str = "",
+    ) -> str:
+        pref_block = f"Known user preferences:\n{memory_context}\n\n" if memory_context else ""
         return (
-            "You are an expert Video Editor repairing a timeline.\n"
+            f"You are an expert Video Editor repairing a timeline.\n"
+            f"{pref_block}"
             f"Current Timeline: {json.dumps(timeline)}\n"
             f"Critique Report Issues: {json.dumps([i.model_dump() for i in report.issues])}\n"
             "Fix the issues by updating clip start/duration/end times, removing micro flash frames, "
