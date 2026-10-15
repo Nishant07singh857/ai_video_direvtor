@@ -7,6 +7,9 @@ import { Playhead } from './Playhead';
 import { Track, TrackData } from './Track';
 import { Clip, ClipData } from './Clip';
 import { Scissors, Trash2 } from 'lucide-react';
+import { TransitionPicker } from './TransitionPicker';
+import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
+import { useUndoRedoStore } from '@/store/undoRedoStore';
 
 interface TimelineProps {
   initialTracks: TrackData[];
@@ -23,6 +26,11 @@ const TimelineInner: React.FC<{
 }> = ({ tracks, setTracks, onChange, disabled = false }) => {
   const { zoom, setZoom, duration, currentTime, selectedClipId, setSelectedClipId } = useTimeline();
   const [activeClip, setActiveClip] = useState<ClipData | null>(null);
+  const [transitionTarget, setTransitionTarget] = useState<{ clipId: string; nextClipId: string } | null>(null);
+  const [transitions, setTransitions] = useState<Record<string, { type: string; duration: number }>>({});
+
+  // Global undo/redo keyboard listener
+  useKeyboardShortcuts();
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -35,6 +43,7 @@ const TimelineInner: React.FC<{
   // Ripple delete: when a clip is deleted, shift subsequent clips left by deleted clip's duration
   const rippleDeleteClip = useCallback(
     (clipIdToDelete: string) => {
+      const prevTracks = tracks;
       let deleted = false;
       const newTracks = tracks.map((track) => {
         const clipIndex = track.clips.findIndex((c) => c.id === clipIdToDelete);
@@ -66,10 +75,25 @@ const TimelineInner: React.FC<{
       });
 
       if (deleted) {
-        setTracks(newTracks);
-        setSelectedClipId(null);
-        void Promise.resolve(onChange?.(newTracks)).catch(() => {
-          setTracks(tracks);
+        const commandId =
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `del-${Date.now()}`;
+        void useUndoRedoStore.getState().executeCommand({
+          id: commandId,
+          description: `Delete clip ${clipIdToDelete}`,
+          timestamp: Date.now(),
+          execute: () => {
+            setTracks(newTracks);
+            setSelectedClipId(null);
+            void Promise.resolve(onChange?.(newTracks)).catch(() => {
+              setTracks(prevTracks);
+            });
+          },
+          undo: () => {
+            setTracks(prevTracks);
+            void Promise.resolve(onChange?.(prevTracks)).catch(console.error);
+          },
         });
       }
     },
@@ -79,6 +103,7 @@ const TimelineInner: React.FC<{
   // Clip split: at playhead position, split clip into two with shortcut 'S' key
   const splitClipAtPlayhead = useCallback(() => {
     const playheadTime = currentTime;
+    const prevTracks = tracks;
     let splitOccurred = false;
 
     const newTracks = tracks.map((track) => {
@@ -123,9 +148,24 @@ const TimelineInner: React.FC<{
     });
 
     if (splitOccurred) {
-      setTracks(newTracks);
-      void Promise.resolve(onChange?.(newTracks)).catch(() => {
-        setTracks(tracks);
+      const commandId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `split-${Date.now()}`;
+      void useUndoRedoStore.getState().executeCommand({
+        id: commandId,
+        description: `Split clip at ${currentTime.toFixed(2)}s`,
+        timestamp: Date.now(),
+        execute: () => {
+          setTracks(newTracks);
+          void Promise.resolve(onChange?.(newTracks)).catch(() => {
+            setTracks(prevTracks);
+          });
+        },
+        undo: () => {
+          setTracks(prevTracks);
+          void Promise.resolve(onChange?.(prevTracks)).catch(console.error);
+        },
       });
     }
   }, [tracks, currentTime, selectedClipId, setTracks, onChange]);
@@ -211,11 +251,67 @@ const TimelineInner: React.FC<{
     if (targetTrackIndex !== -1) {
       newTracks[targetTrackIndex].clips.push(movedClip);
     }
-    setTracks(newTracks);
-    void Promise.resolve(onChange?.(newTracks)).catch(() => {
-      setTracks((current) => (current === newTracks ? tracks : current));
+
+    const prevTracks = currentTracks;
+    const commandId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `move-${Date.now()}`;
+
+    void useUndoRedoStore.getState().executeCommand({
+      id: commandId,
+      description: `Move clip ${movedClip.name}`,
+      timestamp: Date.now(),
+      execute: () => {
+        setTracks(newTracks);
+        void Promise.resolve(onChange?.(newTracks)).catch(() => {
+          setTracks(prevTracks);
+        });
+      },
+      undo: () => {
+        setTracks(prevTracks);
+        void Promise.resolve(onChange?.(prevTracks)).catch(console.error);
+      },
     });
   };
+
+  const openTransitionPicker = useCallback((clipId: string, nextClipId: string) => {
+    setTransitionTarget({ clipId, nextClipId });
+  }, []);
+
+  const handleTransitionApplied = useCallback(
+    (transition: { type: string; duration: number }) => {
+      if (!transitionTarget) return;
+      const { clipId, nextClipId } = transitionTarget;
+      const key = `${clipId}_${nextClipId}`;
+      setTransitions((prev) => ({
+        ...prev,
+        [key]: transition,
+      }));
+
+      const newTracks = tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((c) => {
+          if (c.id === clipId) {
+            return {
+              ...c,
+              transition: {
+                type: transition.type,
+                duration: transition.duration,
+                nextClipId,
+              },
+            };
+          }
+          return c;
+        }),
+      }));
+
+      setTracks(newTracks);
+      void Promise.resolve(onChange?.(newTracks)).catch(console.error);
+      setTransitionTarget(null);
+    },
+    [transitionTarget, tracks, setTracks, onChange]
+  );
 
   return (
     <DndContext
@@ -295,7 +391,12 @@ const TimelineInner: React.FC<{
 
             <div className="flex flex-col w-full min-w-max">
               {tracks.map((track) => (
-                <Track key={track.id} track={track} />
+                <Track
+                  key={track.id}
+                  track={track}
+                  onOpenTransitionPicker={openTransitionPicker}
+                  transitions={transitions}
+                />
               ))}
             </div>
           </div>
@@ -318,6 +419,20 @@ const TimelineInner: React.FC<{
           </div>
         ) : null}
       </DragOverlay>
+
+      {/* Transition Picker Popover Modal */}
+      {transitionTarget && (
+        <TransitionPicker
+          clipId={transitionTarget.clipId}
+          nextClipId={transitionTarget.nextClipId}
+          isOpen={true}
+          onClose={() => setTransitionTarget(null)}
+          onApplied={handleTransitionApplied}
+          currentTransition={
+            transitions[`${transitionTarget.clipId}_${transitionTarget.nextClipId}`]
+          }
+        />
+      )}
     </DndContext>
   );
 };

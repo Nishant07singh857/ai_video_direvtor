@@ -17,11 +17,14 @@
   - Verified with `npx tsc --noEmit` (0 errors).
 
 ### Task 2: Transition Drop-Zone in Timeline
-- **Status:** IN PROGRESS
+- **Status:** COMPLETED
 - **Details:**
-  - Integrating drop-zone between adjacent clips in `Timeline.tsx`.
-  - Creating `TransitionPicker` popover with transition types and duration.
-  - Adding `addTransition` API function in `frontend/src/lib/api.ts`.
+  - Created `TransitionPicker.tsx` component supporting Fade, Dissolve, Wipe Left/Right, Slide Left/Right with duration presets (0.5s, 1.0s, 1.5s, 2.0s).
+  - Extended `ClipData` in `Clip.tsx` to support `transition` configuration.
+  - Added visual drop-zone between adjacent clips on video tracks in `Track.tsx` with transition badges and hoverable `+` trigger.
+  - Wired transition selection and application in `Timeline.tsx` with undoable command execution.
+  - Added `addTransition` to `effectsApi` in `frontend/src/lib/api.ts`.
+  - Verified with `npx tsc --noEmit` (0 errors).
 
 ### Task 3: Subtitle Track Display in VideoPreview
 - **Status:** PENDING

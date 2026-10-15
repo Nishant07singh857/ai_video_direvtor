@@ -14,6 +14,8 @@ export interface TrackData {
 
 interface TrackProps {
   track: TrackData;
+  onOpenTransitionPicker?: (clipId: string, nextClipId: string) => void;
+  transitions?: Record<string, { type: string; duration: number }>;
 }
 
 export const AudioWaveformCanvas: React.FC<{
@@ -99,7 +101,7 @@ export const AudioWaveformCanvas: React.FC<{
   );
 };
 
-export const Track: React.FC<TrackProps> = ({ track }) => {
+export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, transitions }) => {
   const { duration, zoom } = useTimeline();
   const { setNodeRef, isOver } = useDroppable({
     id: track.id,
@@ -144,6 +146,49 @@ export const Track: React.FC<TrackProps> = ({ track }) => {
               }}
             />
           ))}
+
+          {/* Render transition drop-zones between adjacent clips */}
+          {!isAudioTrack && (() => {
+            const sortedClips = [...track.clips].sort((a, b) => a.startTime - b.startTime);
+            return sortedClips.map((clip, index) => {
+              if (index === sortedClips.length - 1) return null;
+              const nextClip = sortedClips[index + 1];
+              const transitionKey = `${clip.id}_${nextClip.id}`;
+              const applied =
+                transitions?.[transitionKey] ||
+                (clip.transition?.nextClipId === nextClip.id ? clip.transition : undefined);
+              const dropZoneLeft = nextClip.startTime * zoom - 8;
+
+              return (
+                <div
+                  key={`dropzone-${clip.id}-${nextClip.id}`}
+                  className="absolute top-0 bottom-0 w-4 h-full cursor-pointer flex items-center justify-center group z-30"
+                  style={{ left: `${Math.max(0, dropZoneLeft)}px` }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenTransitionPicker?.(clip.id, nextClip.id);
+                  }}
+                  title={
+                    applied
+                      ? `Transition: ${applied.type} (${applied.duration || 1}s)`
+                      : 'Add transition'
+                  }
+                >
+                  {applied ? (
+                    <div className="px-1.5 py-0.5 rounded bg-blue-600/90 hover:bg-blue-500 border border-blue-400 text-[9px] font-bold text-white shadow-md flex items-center gap-0.5 truncate max-w-[56px] transition-transform hover:scale-105">
+                      <span className="truncate">{applied.type.replace('_', ' ')}</span>
+                    </div>
+                  ) : (
+                    <div className="w-full h-full bg-transparent hover:bg-blue-500/20 flex items-center justify-center transition-colors">
+                      <span className="text-xs text-blue-400 opacity-0 group-hover:opacity-100 font-bold leading-none bg-blue-950/80 rounded px-0.5">
+                        +
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            });
+          })()}
         </div>
       </div>
     </div>
