@@ -144,6 +144,28 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
     assert resp.status_code == 200
     assert resp.json()["blend_mode"] == "overlay"
 
+    # 4. POST /api/v1/compositing/chroma-key
+    resp = await client.post(
+        "/api/v1/compositing/chroma-key",
+        json={
+            "clip_id": "clip-alpha",
+            "color": "#00FF00",
+            "similarity": 0.35,
+            "blend": 0.15,
+        },
+    )
+    assert resp.status_code == 200
+    ck_data = resp.json()
+    assert ck_data["chroma_key"]["color"] == "#00FF00"
+    assert ck_data["compositing"]["chroma_key_color"] == "#00FF00"
+
+    # 5. GET /api/v1/compositing/preview-frame/{timeline_id}
+    resp = await client.get(f"/api/v1/compositing/preview-frame/{timeline.id}?time_seconds=1.5")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert len(resp.content) > 100
+
+
 
 # ===========================================================================
 # Phase 14 Motion Graphics Tests

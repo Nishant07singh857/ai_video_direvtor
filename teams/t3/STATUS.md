@@ -27,8 +27,11 @@
   - Verified with py_compile and unit tests.
 
 ### Task 3: Preview Frame Render Endpoint
-- **Status:** IN_PROGRESS
-- **Details:** Adding `/preview-frame/{timeline_id}` GET endpoint in `backend/app/api/compositing.py` returning JPEG `StreamingResponse`.
+- **Status:** COMPLETED
+- **Details:**
+  - Added `POST /api/v1/compositing/chroma-key` accepting `ChromaKeyRequest` (clip_id, color, similarity, blend), updating `ClipCompositing` and syncing to `timeline_json`.
+  - Added `GET /api/v1/compositing/preview-frame/{timeline_id}?time_seconds=0.0` retrieving timeline from DB, rendering 1 JPEG frame via FFmpeg subprocess (with chroma key / effects if media exists, or clean fallback color frame), returning `StreamingResponse(io.BytesIO(frame_bytes), media_type="image/jpeg")`.
+  - Verified with py_compile and pytest async client endpoint tests.
 
 ### Task 4: Effect on/off Toggle + Effect Preview Render
 - **Status:** NOT_STARTED

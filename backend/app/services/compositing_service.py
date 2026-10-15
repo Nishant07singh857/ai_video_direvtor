@@ -353,6 +353,48 @@ async def get_clip_compositing(clip_id: str, db: AsyncSession) -> Dict[str, Any]
     }
 
 
+async def apply_chroma_key(
+    clip_id: str,
+    color: str,
+    similarity: float = 0.3,
+    blend: float = 0.1,
+    db: Optional[AsyncSession] = None,
+) -> ClipCompositing:
+    """
+    Configure chroma key (green screen / color key) parameters for a clip,
+    updating ClipCompositing and timeline_json.
+    """
+    if db is None:
+        raise ValueError("Database session 'db' is required")
+
+    comp = await _get_or_create_clip_compositing(clip_id, db)
+    clean_color = color if color.startswith("#") else f"#{color}"
+    comp.chroma_key_color = clean_color
+
+    tl_res = await db.execute(select(Timeline).where(Timeline.id == comp.timeline_id))
+    timeline = tl_res.scalar_one_or_none()
+    if timeline and timeline.timeline_json:
+        timeline_dict = dict(timeline.timeline_json)
+        updated = False
+        for track in timeline_dict.get("tracks", []):
+            for clip in track.get("clips", []):
+                if str(clip.get("id")) == str(clip_id):
+                    clip["chroma_key"] = {
+                        "color": clean_color,
+                        "similarity": similarity,
+                        "blend": blend,
+                    }
+                    clip["chroma_key_color"] = clean_color
+                    updated = True
+        if updated:
+            timeline.timeline_json = timeline_dict
+            flag_modified(timeline, "timeline_json")
+
+    await db.commit()
+    await db.refresh(comp)
+    return comp
+
+
 class CompositingService:
     """Service wrapper for compositing operations."""
 
@@ -392,9 +434,20 @@ class CompositingService:
             timeline_id, main_clip_id, overlay_clip_id, position, size, db
         )
 
+    async def apply_chroma_key(
+        self,
+        clip_id: str,
+        color: str,
+        similarity: float = 0.3,
+        blend: float = 0.1,
+        db: Optional[AsyncSession] = None,
+    ) -> ClipCompositing:
+        return await apply_chroma_key(clip_id, color, similarity, blend, db)
+
     async def get_clip_compositing(
         self,
         clip_id: str,
         db: AsyncSession,
     ) -> Dict[str, Any]:
         return await get_clip_compositing(clip_id, db)
+
