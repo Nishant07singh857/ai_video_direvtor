@@ -173,6 +173,56 @@ def apply_xfade_transitions(clips: list, transitions: list) -> str:
     return ";".join(filter_segments)
 
 
+def build_chromakey_filter(clip: Any = None, chroma_settings: Any = None) -> str:
+    """
+    Build an FFmpeg colorkey / chromakey filter string for green/blue screen removal.
+
+    Args:
+        clip: The ResolvedClip or clip dict (optional context).
+        chroma_settings: Dict or ChromaKeySettings with keys: color, similarity, blend.
+
+    Returns:
+        FFmpeg filter string, e.g.:
+        colorkey=color=0x00FF00:similarity=0.3:blend=0.1
+    """
+    if hasattr(chroma_settings, "model_dump"):
+        settings = chroma_settings.model_dump()
+    elif hasattr(chroma_settings, "dict"):
+        settings = chroma_settings.dict()
+    elif isinstance(chroma_settings, dict):
+        settings = chroma_settings
+    elif isinstance(chroma_settings, str):
+        settings = {"color": chroma_settings}
+    else:
+        settings = {}
+
+    color = settings.get("color", "0x00FF00")
+    if isinstance(color, str):
+        color = color.strip()
+        if color.startswith("#"):
+            color = "0x" + color[1:].upper()
+    elif not color:
+        color = "0x00FF00"
+
+    similarity = settings.get("similarity", 0.3)
+    blend = settings.get("blend", 0.1)
+
+    try:
+        sim_val = f"{float(similarity):g}"
+    except (ValueError, TypeError):
+        sim_val = "0.3"
+
+    try:
+        blend_val = f"{float(blend):g}"
+    except (ValueError, TypeError):
+        blend_val = "0.1"
+
+    filter_name = settings.get("filter", "colorkey")
+    if filter_name == "chromakey":
+        return f"chromakey=color={color}:similarity={sim_val}:blend={blend_val}"
+    return f"colorkey=color={color}:similarity={sim_val}:blend={blend_val}"
+
+
 class TimelineCompiler:
     """Compile timeline JSON to FFmpeg command."""
 
@@ -183,6 +233,10 @@ class TimelineCompiler:
     def apply_xfade_transitions(self, clips: list, transitions: list) -> str:
         """Chained FFmpeg xfade filter complex builder."""
         return apply_xfade_transitions(clips, transitions)
+
+    def build_chromakey_filter(self, clip: Any = None, chroma_settings: Any = None) -> str:
+        """Build chromakey filter string from settings."""
+        return build_chromakey_filter(clip, chroma_settings)
 
     # --- Font & drawtext helpers ---
 
@@ -462,7 +516,7 @@ class TimelineCompiler:
             f"setpts={e.get('factor') if e.get('factor') is not None else (e.get('intensity') if e.get('intensity') is not None else 1.0)}*PTS"
         ),
         "CHROMA_KEY": lambda e: (
-            f"colorkey={e.get('color', '0x00FF00')}:{e.get('similarity', 0.3)}:{e.get('blend', 0.1)}"
+            build_chromakey_filter(None, e)
         ),
     }
 
@@ -613,13 +667,12 @@ class TimelineCompiler:
                 # Phase 16: Apply generic clip effects
                 prep_filters.extend(self._build_clip_effects(props))
 
-                # 5. Chromakey
-                if "chromakey" in props:
-                    ck = props["chromakey"]
-                    color = ck.get("color", "0x00FF00")
-                    sim = ck.get("similarity", 0.1)
-                    blend = ck.get("blend", 0.1)
-                    prep_filters.append(f"chromakey={color}:{sim}:{blend}")
+                # 5. Chroma Key
+                ck = props.get("chroma_key") or props.get("chromakey")
+                if ck:
+                    prep_filters.append(build_chromakey_filter(clip, ck))
+                elif props.get("chroma_key_color"):
+                    prep_filters.append(build_chromakey_filter(clip, {"color": props["chroma_key_color"]}))
 
                 # Check if adjacent base-track clips have transitions defined
                 track_0_clips = [c for c in sorted_video_clips if getattr(c, "track_index", 0) == 0]

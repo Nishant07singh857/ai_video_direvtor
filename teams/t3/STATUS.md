@@ -18,11 +18,16 @@
   - Verified with py_compile and unit assertion tests.
 
 ### Task 2: Chroma Key (Green Screen) FFmpeg Filter
-- **Status:** IN_PROGRESS
-- **Details:** Implementing `build_chromakey_filter(clip, chroma_settings)` and integrating `colorkey` / `chromakey` filter support into `_build_filter_complex`.
+- **Status:** COMPLETED
+- **Details:**
+  - Implemented `build_chromakey_filter(clip, chroma_settings)` supporting hex colors (`#00FF00` -> `0x00FF00`), similarity, and blend.
+  - Supports both `colorkey` and `chromakey` filter specifications.
+  - Added `build_chromakey_filter` method to `TimelineCompiler`.
+  - Updated `_EFFECT_MAP["CHROMA_KEY"]` and `_build_filter_complex()` to apply chroma key filter to clips with `chroma_key`, `chromakey`, or `chroma_key_color`.
+  - Verified with py_compile and unit tests.
 
 ### Task 3: Preview Frame Render Endpoint
-- **Status:** NOT_STARTED
+- **Status:** IN_PROGRESS
 - **Details:** Adding `/preview-frame/{timeline_id}` GET endpoint in `backend/app/api/compositing.py` returning JPEG `StreamingResponse`.
 
 ### Task 4: Effect on/off Toggle + Effect Preview Render
@@ -38,3 +43,4 @@
 ## Verification
 - `test_phases_13_14_16.py`: 6 passed
 - `apply_xfade_transitions` assertion tests: PASSED
+- `build_chromakey_filter` assertion tests: PASSED
