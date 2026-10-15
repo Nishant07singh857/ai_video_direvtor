@@ -22,6 +22,7 @@ from .rendering import ProxyMedia, RenderCache, ProxyStatus, RenderJob, RenderJo
 from .notification import Notification
 from .template import VideoTemplate
 from .style import StyleClone
+from .error_event import ErrorEvent, ErrorEventType
 
 __all__ = [
     "User",
@@ -93,5 +94,7 @@ __all__ = [
     "ReviewLink",
     "Notification",
     "VideoTemplate",
-    "StyleClone"
-]
+    "StyleClone",
+    "ErrorEvent",
+    "ErrorEventType"
+]

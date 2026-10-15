@@ -115,3 +115,26 @@ class MediaAssetListResponse(BaseModel):
     page_size: int
 
 # Style Cloning schemas
+from .styles import (
+    StyleCloneBase,
+    StyleCloneCreate,
+    StyleCloneExtractRequest,
+    StyleCloneUpdate,
+    StyleCloneResponse,
+    StyleCloneListResponse,
+)
+
+# Compositing, Keyframes, Transitions, ChromaKey, Masks schemas
+from .compositing import (
+    GraphicsKeyframe,
+    GraphicsAnimation,
+    ChromaKeySettings,
+    MaskShape,
+    ClipTransition,
+    GraphicsKeyframeUpdate,
+    GraphicsAnimationUpdate,
+    ChromaKeySettingsUpdate,
+    MaskShapeUpdate,
+    ClipTransitionUpdate,
+    CompositingSettingsUpdate,
+)
