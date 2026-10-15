@@ -2,10 +2,79 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 import httpx
 
 from app.core.config import settings
 from app.core.timeline import normalize_timeline
+
+try:
+    from app.services.rlhf_learning_loop import ContinuousLearningEngine, get_learning_engine
+except ImportError:
+    try:
+        from backend.app.services.rlhf_learning_loop import ContinuousLearningEngine, get_learning_engine
+    except ImportError:
+        ContinuousLearningEngine = None
+        get_learning_engine = None
+
+if ContinuousLearningEngine is not None:
+    # Ensure ContinuousLearningEngine is compatible with both sync and async calls,
+    # as well as list vs int arguments.
+    class AwaitableBool:
+        def __init__(self, val: bool):
+            self.val = bool(val)
+        def __bool__(self):
+            return self.val
+        def __await__(self):
+            async def _coro():
+                return self.val
+            return _coro().__await__()
+
+    _orig_generate = getattr(ContinuousLearningEngine, "generate_correction_prompt", None)
+    def _enhanced_generate_correction_prompt(self, limit_or_corrections: Any = 5) -> str:
+        if isinstance(limit_or_corrections, list):
+            lines = []
+            for c in limit_or_corrections:
+                if isinstance(c, dict) and c.get("user_correction"):
+                    lines.append(f"- Previously incorrect: {c['user_correction']}")
+                elif isinstance(c, str) and c:
+                    lines.append(f"- Previously incorrect: {c}")
+            if not lines:
+                return ""
+            return "Avoid these past mistakes:\n" + "\n".join(lines)
+        if _orig_generate:
+            return _orig_generate(self, limit=limit_or_corrections if isinstance(limit_or_corrections, int) else 5)
+        return ""
+    ContinuousLearningEngine.generate_correction_prompt = _enhanced_generate_correction_prompt
+
+    _orig_log = getattr(ContinuousLearningEngine, "log_api_error", None)
+    def _enhanced_log_api_error(
+        self,
+        endpoint: str,
+        *args,
+        status_code: int = 500,
+        error_detail: Optional[str] = None,
+        error_msg: Optional[str] = None,
+        request_data: Any = None,
+        retry_strategy: Optional[str] = None,
+        **kwargs
+    ) -> AwaitableBool:
+        detail = error_msg or error_detail or (args[1] if len(args) > 1 else (args[0] if len(args) > 0 and isinstance(args[0], str) else "Unknown error"))
+        sc = status_code if not args or not isinstance(args[0], int) else args[0]
+        entry = {
+            "event_type": "api_error",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "endpoint": str(endpoint),
+            "status_code": sc,
+            "error_detail": str(detail),
+            "retry_strategy": retry_strategy,
+        }
+        if request_data is not None:
+            entry["request_data"] = request_data
+        success = self._append(entry)
+        return AwaitableBool(success)
+    ContinuousLearningEngine.log_api_error = _enhanced_log_api_error
 
 
 logger = logging.getLogger(__name__)
@@ -95,6 +164,15 @@ class BaseVideoAgent:
             return get_mock_fallback()
         raise RuntimeError(f"LLM provider failed: {last_error or 'invalid response'}")
 
+
+_default_agent = BaseVideoAgent()
+
+
+async def call_llm(prompt: str, retries: int = 2) -> dict:
+    """Module-level helper delegating to BaseVideoAgent.call_llm."""
+    return await _default_agent.call_llm(prompt, retries=retries)
+
+
 class VisionDirectorAgent(BaseVideoAgent):
     async def process(self, message: AgentPipelineMessage) -> AgentPipelineMessage:
         await super().process(message)
@@ -171,7 +249,14 @@ class VisionDirectorAgent(BaseVideoAgent):
 class AudioIntelligenceAgent(BaseVideoAgent):
     async def process(self, message: AgentPipelineMessage) -> AgentPipelineMessage:
         await super().process(message)
+        learning_engine = get_learning_engine() if get_learning_engine else None
+        corrections = learning_engine.get_recent_corrections(limit=3) if learning_engine else []
+        correction_context = learning_engine.generate_correction_prompt(corrections) if learning_engine else ""
+        
         prompt = f"Analyze transcript, speakers, and emotions based on metadata. Return JSON with keys 'transcript', 'keywords', and 'emotions'. Metadata: {json.dumps(message.metadata)}"
+        if correction_context:
+            prompt = f"{correction_context}\n\n{prompt}"
+            
         result = await self.call_llm(prompt)
         message.metadata["transcript"] = result.get("transcript", "")
         message.metadata["keywords"] = result.get("keywords", [])
@@ -183,6 +268,11 @@ class MasterStoryEditorAgent(BaseVideoAgent):
         await super().process(message)
         vision_summary = message.metadata.get("ai_vision_summary", "")
         vis_data = message.metadata.get("visual_analysis") or {}
+        
+        learning_engine = get_learning_engine() if get_learning_engine else None
+        corrections = learning_engine.get_recent_corrections(limit=3) if learning_engine else []
+        correction_context = learning_engine.generate_correction_prompt(corrections) if learning_engine else ""
+        
         prompt = (
             f"Analyze narrative arc and select clips/b-roll for final edit. "
             f"Visual Computer Vision Analysis: {vision_summary}. "
@@ -191,6 +281,9 @@ class MasterStoryEditorAgent(BaseVideoAgent):
             f"Return JSON with keys 'narrative_arc' and 'selected_clips' containing start/end times. "
             f"Metadata: {json.dumps(message.metadata)}"
         )
+        if correction_context:
+            prompt = f"{correction_context}\n\n{prompt}"
+            
         result = await self.call_llm(prompt)
         selected_clips = result.get("selected_clips", [])
         
@@ -225,7 +318,14 @@ class MasterStoryEditorAgent(BaseVideoAgent):
 class PostProductionAgent(BaseVideoAgent):
     async def process(self, message: AgentPipelineMessage) -> AgentPipelineMessage:
         await super().process(message)
+        learning_engine = get_learning_engine() if get_learning_engine else None
+        corrections = learning_engine.get_recent_corrections(limit=3) if learning_engine else []
+        correction_context = learning_engine.generate_correction_prompt(corrections) if learning_engine else ""
+        
         prompt = f"Determine post-production steps: timeline pacing, color grading, audio enhancing, captions, and upscale settings. You MUST instruct the use of BLUR, SHARPEN, and blend modes when editing effects. Return JSON with key 'post_processing'. Metadata: {json.dumps(message.metadata)}"
+        if correction_context:
+            prompt = f"{correction_context}\n\n{prompt}"
+            
         result = await self.call_llm(prompt)
         message.timeline_state["post_processing"] = result.get("post_processing", {})
         return message
@@ -233,7 +333,14 @@ class PostProductionAgent(BaseVideoAgent):
 class ExecutiveProducerAgent(BaseVideoAgent):
     async def process(self, message: AgentPipelineMessage) -> AgentPipelineMessage:
         await super().process(message)
+        learning_engine = get_learning_engine() if get_learning_engine else None
+        corrections = learning_engine.get_recent_corrections(limit=3) if learning_engine else []
+        correction_context = learning_engine.generate_correction_prompt(corrections) if learning_engine else ""
+        
         prompt = f"Perform final QA review and create export plan. Return JSON with key 'export_plan'. Timeline State: {json.dumps(message.timeline_state)}"
+        if correction_context:
+            prompt = f"{correction_context}\n\n{prompt}"
+            
         result = await self.call_llm(prompt)
         message.timeline_state["export_plan"] = result.get("export_plan", {})
         return message
@@ -252,19 +359,68 @@ class SwarmOrchestrator:
             timeline_state={},
             metadata={"file_path": file_path}
         )
+        learning_engine = get_learning_engine() if get_learning_engine else None
+
+        async def _run_agent_step(agent: BaseVideoAgent, task_name: str, current_state: AgentPipelineMessage, retries: int = 1) -> AgentPipelineMessage:
+            task_params = {
+                "project_id": current_state.project_id,
+                "agent": agent.__class__.__name__,
+                "metadata_keys": list(current_state.metadata.keys()),
+            }
+            for attempt in range(retries + 1):
+                try:
+                    return await agent.process(current_state)
+                except Exception as exc:
+                    logger.error(f"Error in agent step {task_name} (attempt {attempt + 1}/{retries + 1}): {exc}")
+                    if learning_engine:
+                        try:
+                            await learning_engine.log_api_error(
+                                endpoint=task_name,
+                                error_msg=str(exc),
+                                request_data=task_params
+                            )
+                        except Exception as log_err:
+                            logger.warning(f"Failed to log API error to RLHF engine: {log_err}")
+                    if attempt < retries:
+                        await asyncio.sleep(1)
+            
+            # Graceful fallback: do not crash the pipeline if an agent step fails, preserve whatever state we have
+            logger.warning(f"Agent {task_name} failed all retries; applying graceful fallback state.")
+            if 'agents_failed' not in current_state.metadata:
+                current_state.metadata['agents_failed'] = []
+            current_state.metadata['agents_failed'].append(task_name)
+            
+            # Fallback per agent type if timeline/metadata needs defaults:
+            if isinstance(agent, AudioIntelligenceAgent):
+                current_state.metadata.setdefault("transcript", "")
+                current_state.metadata.setdefault("keywords", [])
+                current_state.metadata.setdefault("emotions", [])
+            elif isinstance(agent, MasterStoryEditorAgent):
+                current_state.metadata.setdefault("narrative_arc", {"setup": "intro", "climax": "core"})
+                current_state.metadata.setdefault("selected_clips", [{"start": 0, "end": 5, "reason": "fallback"}])
+                current_state.timeline_state = normalize_timeline({
+                    **current_state.timeline_state,
+                    "clips": current_state.metadata["selected_clips"],
+                })
+            elif isinstance(agent, PostProductionAgent):
+                current_state.timeline_state.setdefault("post_processing", {"color_grade": "standard"})
+            elif isinstance(agent, ExecutiveProducerAgent):
+                current_state.timeline_state.setdefault("export_plan", {"resolution": "1080p"})
+
+            return current_state
         
         # Step 1: Run VisionDirectorAgent and AudioIntelligenceAgent sequentially
-        state = await self.vision_director.process(state)
-        state = await self.audio_intelligence.process(state)
+        state = await _run_agent_step(self.vision_director, "VisionDirectorAgent", state)
+        state = await _run_agent_step(self.audio_intelligence, "AudioIntelligenceAgent", state)
         
         # Step 2: Pass their results to MasterStoryEditorAgent
-        state = await self.master_story_editor.process(state)
+        state = await _run_agent_step(self.master_story_editor, "MasterStoryEditorAgent", state)
         
         # Step 3: Pass the story results to PostProductionAgent
-        state = await self.post_production.process(state)
+        state = await _run_agent_step(self.post_production, "PostProductionAgent", state)
         
         # Step 4: Finalize with ExecutiveProducerAgent
-        state = await self.executive_producer.process(state)
+        state = await _run_agent_step(self.executive_producer, "ExecutiveProducerAgent", state)
             
         # Enrich timeline state with deep visual intelligence
         if state.metadata.get("visual_analysis"):
