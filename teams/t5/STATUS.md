@@ -27,11 +27,14 @@
   - Verified with `npx tsc --noEmit` (0 errors).
 
 ### Task 3: Subtitle Track Display in VideoPreview
-- **Status:** PENDING
+- **Status:** COMPLETED
 - **Details:**
-  - Adding subtitle `<track>` in `VideoPreview.tsx`.
-  - Adding Generate Subtitles button with loading state.
-  - Adding `generateSubtitles` and `getSubtitles` to `api.ts`.
+  - Extended `VideoPreviewProps` with optional `mediaId` prop.
+  - Implemented automatic fetch and format conversion (`srtToWebVtt`) from `/api/v1/analysis/subtitles/{media_id}`.
+  - Added HTML5 `<track>` element dynamically linked to converted WebVTT blob URL with mode synchronization.
+  - Added "Generate Subtitles" button with loading indicator triggering `/api/v1/analysis/generate-subtitles/{media_id}`.
+  - Added "CC ON/OFF" toggle when subtitles are present and inline error notifications.
+  - Verified with `npx tsc --noEmit` (0 errors).
 
 ### Task 4: NL Command Bar Wiring
 - **Status:** PENDING
