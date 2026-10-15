@@ -71,9 +71,62 @@ class UpdateLayerRequest(BaseModel):
     opacity: Optional[float] = Field(None, ge=0.0, le=1.0)
 
 
+class GraphicsKeyframeRequest(BaseModel):
+    time_seconds: Optional[float] = Field(None, description="Keyframe time in seconds from clip/layer start")
+    time_offset: Optional[float] = Field(None, description="Alias for time_seconds")
+    property_name: Optional[str] = Field(None, description="Property being animated: x, y, scale, opacity, rotation")
+    property: Optional[str] = Field(None, description="Alias for property_name")
+    value: float = Field(..., description="Target value for keyframe")
+    easing: Optional[str] = Field("linear", description="Easing curve: linear, ease_in, ease_out, ease_in_out")
+
+
+class GraphicsAnimationRequest(BaseModel):
+    animation_type: Optional[str] = Field(None, description="fade | slide | scale")
+    direction: Optional[str] = Field(None, description="Optional animation direction (left, right, up, down)")
+    duration_seconds: Optional[float] = Field(None, ge=0.0, description="Animation duration in seconds")
+    ease_in: Optional[bool] = Field(None, description="Whether to apply ease in")
+    ease_out: Optional[bool] = Field(None, description="Whether to apply ease out")
+    in_type: Optional[str] = Field(None, description="Entry transition: none, fade, slide_left, slide_right, slide_up, scale")
+    out_type: Optional[str] = Field(None, description="Exit transition: none, fade, slide_left, slide_right, slide_up, scale")
+    in_duration: Optional[float] = Field(None, ge=0.0, description="Entry duration in seconds")
+    out_duration: Optional[float] = Field(None, ge=0.0, description="Exit duration in seconds")
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _get_layer_keyframes(layer: GraphicsLayer) -> List[Dict[str, Any]]:
+    raw = layer.keyframes
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, dict):
+        return list(raw.get("keyframes", []))
+    return []
+
+
+def _set_layer_keyframes(layer: GraphicsLayer, keyframes: List[Dict[str, Any]]) -> None:
+    raw = layer.keyframes
+    if isinstance(raw, dict):
+        data = dict(raw)
+        data["keyframes"] = keyframes
+        layer.keyframes = data
+    else:
+        layer.keyframes = {"keyframes": keyframes, "animation": {}}
+
+
+def _get_layer_animation(layer: GraphicsLayer) -> Dict[str, Any]:
+    raw = layer.keyframes
+    if isinstance(raw, dict):
+        return dict(raw.get("animation", {}))
+    return {}
+
+
+def _set_layer_animation(layer: GraphicsLayer, animation: Dict[str, Any]) -> None:
+    raw = layer.keyframes
+    kfs = _get_layer_keyframes(layer)
+    layer.keyframes = {"keyframes": kfs, "animation": animation}
+
 
 def _layer_to_dict(layer: GraphicsLayer) -> Dict[str, Any]:
     return {
@@ -90,6 +143,8 @@ def _layer_to_dict(layer: GraphicsLayer) -> Dict[str, Any]:
         "font_family": layer.font_family,
         "background_color": layer.background_color,
         "opacity": layer.opacity,
+        "keyframes": _get_layer_keyframes(layer),
+        "animation": _get_layer_animation(layer),
         "created_at": layer.created_at.isoformat() if layer.created_at else None,
         "updated_at": layer.updated_at.isoformat() if layer.updated_at else None,
     }
@@ -333,3 +388,199 @@ async def delete_graphics_layer(
         "status": "success",
         "deleted_id": str(layer_uuid),
     }
+
+
+# ---------------------------------------------------------------------------
+# Keyframe & Animation Endpoints (Phase 14)
+# ---------------------------------------------------------------------------
+
+@router.post("/layers/{layer_id}/keyframes", summary="Add keyframe to graphics layer")
+async def add_layer_keyframe(
+    layer_id: str,
+    body: GraphicsKeyframeRequest = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save a keyframe to a graphics layer and return the updated layer."""
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+
+    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
+    layer = res.scalar_one_or_none()
+    if not layer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+
+    t_val = body.time_seconds if body.time_seconds is not None else body.time_offset
+    if t_val is None:
+        t_val = 0.0
+
+    p_val = body.property_name if body.property_name is not None else body.property
+    if not p_val:
+        p_val = "opacity"
+
+    kf_id = str(uuid.uuid4())
+    new_kf = {
+        "id": kf_id,
+        "time_seconds": t_val,
+        "time_offset": t_val,
+        "property_name": p_val,
+        "property": p_val,
+        "value": body.value,
+        "easing": body.easing or "linear",
+    }
+
+    keyframes = _get_layer_keyframes(layer)
+    keyframes.append(new_kf)
+    _set_layer_keyframes(layer, keyframes)
+    flag_modified(layer, "keyframes")
+
+    tl_res = await db.execute(select(Timeline).where(Timeline.id == layer.timeline_id))
+    timeline = tl_res.scalar_one_or_none()
+    if timeline:
+        await _sync_timeline_json(timeline, db)
+
+    await db.commit()
+    await db.refresh(layer)
+
+    return {
+        "status": "success",
+        "keyframe": new_kf,
+        "layer": _layer_to_dict(layer),
+    }
+
+
+@router.get("/layers/{layer_id}/keyframes", summary="List keyframes for graphics layer")
+async def list_layer_keyframes(
+    layer_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """List all keyframes associated with a graphics layer."""
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+
+    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
+    layer = res.scalar_one_or_none()
+    if not layer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+
+    keyframes = _get_layer_keyframes(layer)
+    return {
+        "layer_id": str(layer.id),
+        "total": len(keyframes),
+        "keyframes": keyframes,
+    }
+
+
+@router.delete("/layers/{layer_id}/keyframes/{keyframe_id}", summary="Delete keyframe from graphics layer")
+async def delete_layer_keyframe(
+    layer_id: str,
+    keyframe_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a single keyframe from a graphics layer by its keyframe ID."""
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+
+    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
+    layer = res.scalar_one_or_none()
+    if not layer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+
+    keyframes = _get_layer_keyframes(layer)
+    orig_len = len(keyframes)
+    keyframes = [kf for kf in keyframes if str(kf.get("id")) != str(keyframe_id)]
+
+    if len(keyframes) == orig_len:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Keyframe {keyframe_id} not found")
+
+    _set_layer_keyframes(layer, keyframes)
+    flag_modified(layer, "keyframes")
+
+    tl_res = await db.execute(select(Timeline).where(Timeline.id == layer.timeline_id))
+    timeline = tl_res.scalar_one_or_none()
+    if timeline:
+        await _sync_timeline_json(timeline, db)
+
+    await db.commit()
+    await db.refresh(layer)
+
+    return {
+        "status": "success",
+        "deleted_keyframe_id": keyframe_id,
+        "remaining": len(keyframes),
+    }
+
+
+@router.post("/layers/{layer_id}/animation", summary="Save animation config on graphics layer")
+async def save_layer_animation(
+    layer_id: str,
+    body: GraphicsAnimationRequest = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save animation configuration (fade/slide/scale, in/out durations) on a graphics layer."""
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+
+    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
+    layer = res.scalar_one_or_none()
+    if not layer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+
+    anim_config = {
+        "animation_type": body.animation_type,
+        "direction": body.direction,
+        "duration_seconds": body.duration_seconds,
+        "ease_in": body.ease_in,
+        "ease_out": body.ease_out,
+        "in_type": body.in_type or body.animation_type or "none",
+        "out_type": body.out_type or "none",
+        "in_duration": body.in_duration if body.in_duration is not None else (body.duration_seconds or 0.3),
+        "out_duration": body.out_duration if body.out_duration is not None else (body.duration_seconds or 0.3),
+    }
+
+    _set_layer_animation(layer, anim_config)
+    flag_modified(layer, "keyframes")
+
+    tl_res = await db.execute(select(Timeline).where(Timeline.id == layer.timeline_id))
+    timeline = tl_res.scalar_one_or_none()
+    if timeline:
+        await _sync_timeline_json(timeline, db)
+
+    await db.commit()
+    await db.refresh(layer)
+
+    return {
+        "status": "success",
+        "animation": anim_config,
+        "layer": _layer_to_dict(layer),
+    }
+
+
+@router.get("/layers/{layer_id}/animation", summary="Get animation config for graphics layer")
+async def get_layer_animation_config(
+    layer_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve the animation configuration for a graphics layer."""
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+
+    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
+    layer = res.scalar_one_or_none()
+    if not layer:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+
+    return {
+        "layer_id": str(layer.id),
+        "animation": _get_layer_animation(layer),
+    }
+
