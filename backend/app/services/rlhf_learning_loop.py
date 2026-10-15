@@ -144,6 +144,66 @@ class ContinuousLearningEngine:
             return ""
         return "Avoid these past mistakes:\n" + "\n".join(lines)
 
+    async def suggest_fix(self, error_type: str, error_msg: str) -> str:
+        """
+        Analyze recent error logs of error_type, synthesize correction context,
+        and query the LLM (or diagnostic heuristics) to produce an actionable fix.
+        """
+        all_entries = self._read_all()
+        # Find similar recent errors
+        matching = [
+            e for e in all_entries
+            if e.get("error_type") == error_type
+            or e.get("event_type") == error_type
+            or error_type in str(e.get("context", {}))
+        ][-5:]
+
+        correction_context = self.generate_correction_prompt(limit=5)
+        history_lines = []
+        for m in matching:
+            m_msg = m.get("error_message") or m.get("error_detail") or ""
+            m_fix = m.get("suggested_fix")
+            if m_fix:
+                history_lines.append(f"- Past issue: {m_msg[:120]} -> Fix: {m_fix}")
+
+        prompt = (
+            f"You are an AI video editor diagnostic engine.\n"
+            f"An error occurred:\n"
+            f"Error Type: {error_type}\n"
+            f"Error Details: {error_msg}\n\n"
+        )
+        if correction_context:
+            prompt += f"{correction_context}\n\n"
+        if history_lines:
+            prompt += "Past similar issues and fixes:\n" + "\n".join(history_lines) + "\n\n"
+
+        prompt += 'Provide a single concise, practical technical recommendation to fix this error. Respond in JSON format: {"suggestion": "<your recommendation here>"}'
+
+        # Attempt to call LLM via BaseVideoAgent from swarm_orchestrator
+        try:
+            from app.services.swarm_orchestrator import BaseVideoAgent
+            agent = BaseVideoAgent()
+            resp = await agent.call_llm(prompt)
+            if isinstance(resp, dict) and resp.get("suggestion"):
+                return str(resp["suggestion"])
+        except Exception as exc:
+            logger.warning("LLM suggestion call failed: %s, using diagnostic heuristics", exc)
+
+        # Robust diagnostic heuristic fallback based on error details
+        lower_msg = (error_msg or "").lower()
+        if "filter_complex" in lower_msg or "syntax" in lower_msg:
+            return "Inspect filter_complex graph: verify semicolons between filter chains and check that input stream labels match clip counts."
+        elif "no such file" in lower_msg or "does not exist" in lower_msg:
+            return "Verify that all referenced media asset files exist on disk or storage volume before rendering."
+        elif "codec" in lower_msg or "encoder" in lower_msg:
+            return "Switch export video codec to standard libx264 with pixel format yuv420p for maximum compatibility."
+        elif "audio" in lower_msg or "channel" in lower_msg:
+            return "Ensure all audio inputs are resampled to 48000Hz stereo (aresample=48000) before concatenation."
+        elif "timeout" in lower_msg or "killed" in lower_msg:
+            return "Timeline render exceeded timeout. Reduce resolution or render preview chunks."
+        else:
+            return f"Review configuration for {error_type}. Ensure inputs are valid and restart render with safe preset defaults."
+
     def trigger_background_retraining(self) -> None:
         """
         Placeholder: in a production system this would enqueue a fine-tune job.
@@ -162,3 +222,9 @@ def get_learning_engine() -> ContinuousLearningEngine:
     if _engine is None:
         _engine = ContinuousLearningEngine()
     return _engine
+
+
+async def suggest_fix(error_type: str, error_msg: str) -> str:
+    """Convenience module function for generating a fix suggestion."""
+    engine = get_learning_engine()
+    return await engine.suggest_fix(error_type=error_type, error_msg=error_msg)

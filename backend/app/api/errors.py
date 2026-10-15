@@ -34,6 +34,16 @@ class CreateErrorEventRequest(BaseModel):
     suggested_fix: Optional[str] = Field(None, description="Optional suggested fix or resolution")
 
 
+class SuggestFixRequest(BaseModel):
+    error_type: str = Field(..., description="Type of error")
+    error_msg: Optional[str] = Field(None, description="Error message or traceback")
+    error_message: Optional[str] = Field(None, description="Alternative error message field")
+
+    @property
+    def message(self) -> str:
+        return self.error_msg or self.error_message or ""
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -150,6 +160,19 @@ async def list_error_events(
     events = res.scalars().all()
 
     return [_event_to_dict(e) for e in events]
+
+
+@router.post("/suggest-fix", summary="Suggest fix for an error using RLHF learning loop")
+async def suggest_error_fix(
+    body: SuggestFixRequest = Body(...),
+):
+    """
+    Synthesize past error logs and corrections using the RLHF ContinuousLearningEngine
+    to generate an actionable fix recommendation for an error.
+    """
+    from app.services.rlhf_learning_loop import suggest_fix
+    suggestion = await suggest_fix(error_type=body.error_type, error_msg=body.message)
+    return {"suggestion": suggestion}
 
 
 @router.get("/{event_id}", summary="Get single error event")
