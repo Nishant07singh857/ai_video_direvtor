@@ -75,20 +75,33 @@ class ContinuousLearningEngine:
             "status": "pending_review",
         })
 
-    def log_render_failure(
+    async def log_render_failure(
         self,
-        error_type: str,
-        error_message: str,
+        error_type: str = "ffmpeg_error",
+        error_message: str = "",
         context: Optional[Dict[str, Any]] = None,
         suggested_fix: Optional[str] = None,
+        timeline_id: Optional[str] = None,
+        error_msg: Optional[str] = None,
+        ffmpeg_cmd: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> bool:
         """Log a render/FFmpeg failure with optional suggested fix."""
+        msg = error_msg or error_message or "FFmpeg render failure"
+        ctx = dict(context or {})
+        if timeline_id:
+            ctx["timeline_id"] = str(timeline_id)
+        if ffmpeg_cmd:
+            ctx["ffmpeg_cmd"] = str(ffmpeg_cmd)
+        if project_id:
+            ctx["project_id"] = str(project_id)
+
         return self._append({
             "event_type": "render_failure",
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "error_type": error_type,
-            "error_message": error_message,
-            "context": context or {},
+            "error_message": msg,
+            "context": ctx,
             "suggested_fix": suggested_fix,
         })
 
