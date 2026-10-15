@@ -58,6 +58,7 @@ from app.api import multicam
 from app.api import project_management
 from app.api import screenplay
 from app.api import admin, ai_director, analysis, editing, health, media, projects, rendering, search, styles, templates, rlhf, ai_critic, ai_memory, dataset_builder, ai_provider, audio_engine, auto_director, link_extractor, model_training, social_ai
+from app.api import errors
 from app.api import color_grading as color_grading_api
 
 # Include all core routers
@@ -95,6 +96,7 @@ app.include_router(media_management.router, prefix="/api/v1/media-management", t
 app.include_router(multicam.router, prefix="/api/v1/multicam", tags=["Multicam"])
 app.include_router(project_management.router, prefix="/api/v1/project-management", tags=["Project Management"])
 app.include_router(screenplay.router, prefix="/api/v1/screenplay", tags=["Screenplay"])
+app.include_router(errors.router, prefix="/api/v1/errors", tags=["Errors"])
 
 @app.get("/")
 def root():
