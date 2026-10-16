@@ -1,6 +1,6 @@
 # Team 3 (Video Engine & FFmpeg) - Status
 
-## Current Status: IN_PROGRESS
+## Current Status: COMPLETED
 - **Branch:** `team/t3-video`
 - **Worktree:** `d:\wt-t3`
 
@@ -44,13 +44,23 @@
   - Verified with py_compile and pytest async client endpoint tests.
 
 ### Task 5: Multi-Layer V1/V2/V3 Track Overlay in Timeline-to-FFmpeg
-- **Status:** NOT_STARTED
-- **Details:** Implementing `build_multitrack_overlay(tracks)` in `timeline_to_ffmpeg.py` with opacity and `between(t, start, end)` overlay chains.
+- **Status:** COMPLETED
+- **Details:**
+  - Implemented `build_multitrack_overlay(tracks: dict) -> str` supporting `{track_number: [clips]}` with 0-indexed, 1-indexed, and string keys (`"V1"`, `"V2"`, `"V3"`, etc.).
+  - Added opacity filter support for overlay tracks (`opacity < 1.0` -> `format=yuva420p,colorchannelmixer=aa={opacity}`).
+  - Added overlay filter with temporal gating: `overlay=x={pos_x}:y={pos_y}:enable='between(t,{start},{end})'`.
+  - Added chained overlay output labels (`[V1_output][V2_clip]overlay=...[v12];[v12][V3_clip]overlay=...[v123]`).
+  - Added `build_multitrack_overlay` method to `TimelineCompiler`.
+  - Updated `_build_filter_complex()` to support position parameters (`pos_x`, `pos_y`) in overlay filters.
+  - Verified with py_compile and unit tests.
 
 ---
 
 ## Verification
-- `test_phases_13_14_16.py`: 8 passed
+- `test_phases_13_14_16.py`: 10 passed (100%)
+- `test_render_runtime.py`: 2 passed (100%)
 - `apply_xfade_transitions` assertion tests: PASSED
 - `build_chromakey_filter` assertion tests: PASSED
 - `effects_to_ffmpeg_filters` assertion tests: PASSED
+- `build_multitrack_overlay` assertion tests: PASSED
+

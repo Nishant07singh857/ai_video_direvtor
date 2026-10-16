@@ -15,7 +15,7 @@ from app.services.compositing_service import (
     apply_picture_in_picture,
     get_clip_compositing,
 )
-from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler
+from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, build_multitrack_overlay, ResolvedClip
 
 
 @pytest.fixture
@@ -386,3 +386,50 @@ async def test_effects_toggle_and_preview(client: AsyncClient, sample_project_an
     assert preview_resp.status_code == 200
     assert preview_resp.headers["content-type"] == "image/jpeg"
     assert len(preview_resp.content) > 100
+
+
+# ===========================================================================
+# Phase 13 Multi-Layer V1/V2/V3 Track Overlay Tests
+# ===========================================================================
+
+def test_multitrack_overlay_filter_chain():
+    # 1. Standard V1/V2/V3 overlay
+    tracks = {
+        "V1": [{"label": "V1_output"}],
+        "V2": [{"label": "V2_clip", "start": 0.0, "end": 5.0}],
+        "V3": [{"label": "V3_clip", "start": 1.0, "end": 4.0, "pos_x": 100, "pos_y": 50}],
+    }
+    result = build_multitrack_overlay(tracks)
+    assert "[V1_output][V2_clip]overlay=x=0:y=0:enable='between(t,0,5)'[v12]" in result
+    assert "[v12][V3_clip]overlay=x=100:y=50:enable='between(t,1,4)'[v123]" in result
+
+    # 2. Overlay with opacity < 1.0
+    tracks_with_opacity = {
+        "V1": [{"label": "V1_output"}],
+        "V2": [{"label": "V2_clip", "start": 0.0, "end": 5.0, "opacity": 0.75}],
+        "V3": [{"label": "V3_clip", "start": 0.0, "end": 5.0, "opacity": 1.0}],
+    }
+    result_opacity = build_multitrack_overlay(tracks_with_opacity)
+    # Opacity filter check: format=yuva420p,colorchannelmixer=aa=0.75
+    assert "[V2_clip]format=yuva420p,colorchannelmixer=aa=0.75[V2_clip_alpha]" in result_opacity
+    assert "[V1_output][V2_clip_alpha]overlay=x=0:y=0:enable='between(t,0,5)'[v12]" in result_opacity
+    assert "[v12][V3_clip]overlay=x=0:y=0:enable='between(t,0,5)'[v123]" in result_opacity
+
+    # 3. Compiler method delegation
+    compiler = TimelineCompiler()
+    res_compiler = compiler.build_multitrack_overlay(tracks)
+    assert res_compiler == result
+
+
+def test_multitrack_overlay_integer_keys_and_resolved_clips():
+    compiler = TimelineCompiler()
+    tracks = {
+        0: [ResolvedClip("c0", "video", "test0.mp4", 0, 5, 5, 0, 5, 5, 0, track_index=0)],
+        1: [ResolvedClip("c1", "video", "test1.mp4", 0, 3, 3, 1, 4, 3, 0, properties={"opacity": 0.5, "pos_x": 64, "pos_y": 32}, track_index=1)],
+        2: [ResolvedClip("c2", "video", "test2.mp4", 0, 2, 2, 2, 4, 2, 0, properties={"opacity": 1.0, "position_x": 128, "position_y": 96}, track_index=2)],
+    }
+    result = compiler.build_multitrack_overlay(tracks)
+    # Track 0 -> V1, Track 1 -> V2, Track 2 -> V3
+    assert "format=yuva420p,colorchannelmixer=aa=0.5" in result
+    assert "overlay=x=64:y=32:enable='between(t,1,4)'[v12]" in result
+    assert "overlay=x=128:y=96:enable='between(t,2,4)'[v123]" in result
