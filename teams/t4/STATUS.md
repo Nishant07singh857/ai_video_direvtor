@@ -1,6 +1,6 @@
 # Team 4 (AI Video Director & Memory) - Status
 
-## Current Status: IN PROGRESS
+## Current Status: COMPLETED
 - **Branch:** `team/t4-ai`
 - **Worktree:** `d:\wt-t4`
 
@@ -44,8 +44,22 @@
   - Verified Python bytecode compilation: `python -m py_compile backend/app/services/swarm_orchestrator.py` (exit 0).
 
 ### Task 4: Improve AI Memory — Auto-Learn from Edits
-- **Status:** IN PROGRESS
-- **Target File:** `backend/app/services/ai_memory.py`
+- **Status:** COMPLETED
+- **Commit:** `T4: Phase 24 - auto-learn preferences from edit patterns + richer context string`
+- **Modified Paths:**
+  - `backend/app/services/ai_memory.py`
+- **Details:**
+  - Improved `format_context()` and added `AIMemoryEngine.format_context()` to produce rich, structured context including:
+    - Pacing preference (speed multiplier / tempo description)
+    - Preferred aspect ratio (e.g. 16:9, 9:16)
+    - Color style / grading (e.g. film, cinematic_warm)
+    - Common edit patterns (duration shortening ~20%, text overlays, color grading)
+    - Negative preferences (avoiding jump cuts, oversaturated color grading)
+  - Implemented `auto_learn_preference_from_edit` (both module-level and method on `AIMemoryEngine`) supporting flexible signatures `(user_id, before_timeline, after_timeline, db)` or with `edit_type`.
+  - Detected clip duration changes, aspect ratio, color styles, text overlay frequency, and negative preferences.
+  - Exported all convenience functions: `auto_learn_preference_from_edit`, `remember_preference`, `format_context`, `get_ai_context`, `record_edit_pattern`, `get_ai_memory_engine`.
+  - Verified auto-learning from edit patterns and prompt context formatting with automated runtime test.
+  - Verified Python bytecode compilation: `python -m py_compile backend/app/services/ai_memory.py` (exit 0).
 
 ---
 
@@ -53,3 +67,5 @@
 - `python -m py_compile backend\app\services\nlp_editor.py`: PASSED
 - `python -m py_compile backend\app\services\ai_critic.py`: PASSED
 - `python -m py_compile backend\app\services\swarm_orchestrator.py`: PASSED
+- `python -m py_compile backend\app\services\ai_memory.py`: PASSED
+- Full runtime verification suite across all 4 services: PASSED
