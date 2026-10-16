@@ -2,15 +2,23 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { RenderJob } from '@/types';
-import { Play, Pause, Download, Loader2, AlertCircle } from 'lucide-react';
+import { Play, Pause, Download, Loader2, AlertCircle, Subtitles } from 'lucide-react';
 import { cn, formatDuration, formatDateTime } from '@/lib/utils';
+import { generateSubtitles, getSubtitles } from '@/lib/api';
 
 interface VideoPreviewProps {
   renderJob: RenderJob | null;
+  mediaId?: string;
   onDownload?: (url: string, filename: string) => void;
 }
 
-export function VideoPreview({ renderJob, onDownload }: VideoPreviewProps) {
+function srtToWebVtt(srt: string): string {
+  const normalized = srt.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const vttTimestamps = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  return `WEBVTT\n\n${vttTimestamps}`;
+}
+
+export function VideoPreview({ renderJob, mediaId, onDownload }: VideoPreviewProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
@@ -18,8 +26,88 @@ export function VideoPreview({ renderJob, onDownload }: VideoPreviewProps) {
   const [duration, setDuration] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [subtitleUrl, setSubtitleUrl] = useState<string | null>(null);
+  const [hasSubtitles, setHasSubtitles] = useState(false);
+  const [isGeneratingSubtitles, setIsGeneratingSubtitles] = useState(false);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const effectiveMediaId = mediaId || (renderJob as any)?.media_asset_id || (renderJob as any)?.media_id;
+
+  // Load subtitles if available
+  useEffect(() => {
+    let activeBlobUrl: string | null = null;
+    let isMounted = true;
+
+    if (effectiveMediaId) {
+      getSubtitles(effectiveMediaId)
+        .then((res: any) => {
+          if (!isMounted) return;
+          const srt = typeof res?.data === 'string' ? res.data : (typeof res === 'string' ? res : '');
+          if (srt && srt.trim()) {
+            const vtt = srtToWebVtt(srt);
+            const blob = new Blob([vtt], { type: 'text/vtt' });
+            activeBlobUrl = URL.createObjectURL(blob);
+            setSubtitleUrl(activeBlobUrl);
+            setHasSubtitles(true);
+          } else {
+            setHasSubtitles(false);
+            setSubtitleUrl(null);
+          }
+        })
+        .catch(() => {
+          if (isMounted) {
+            setHasSubtitles(false);
+            setSubtitleUrl(null);
+          }
+        });
+    } else {
+      setSubtitleUrl(null);
+      setHasSubtitles(false);
+    }
+
+    return () => {
+      isMounted = false;
+      if (activeBlobUrl) {
+        URL.revokeObjectURL(activeBlobUrl);
+      }
+    };
+  }, [effectiveMediaId]);
+
+  // Keep HTML5 textTrack mode in sync
+  useEffect(() => {
+    if (videoRef.current && videoRef.current.textTracks) {
+      for (let i = 0; i < videoRef.current.textTracks.length; i++) {
+        videoRef.current.textTracks[i].mode = subtitlesEnabled ? 'showing' : 'hidden';
+      }
+    }
+  }, [subtitlesEnabled, subtitleUrl]);
+
+  const handleGenerateSubtitles = async () => {
+    if (!effectiveMediaId || isGeneratingSubtitles) return;
+    setIsGeneratingSubtitles(true);
+    setSubtitleError(null);
+    try {
+      await generateSubtitles(effectiveMediaId);
+      const res: any = await getSubtitles(effectiveMediaId);
+      const srt = typeof res?.data === 'string' ? res.data : (typeof res === 'string' ? res : '');
+      if (srt && srt.trim()) {
+        const vtt = srtToWebVtt(srt);
+        const blob = new Blob([vtt], { type: 'text/vtt' });
+        const newUrl = URL.createObjectURL(blob);
+        setSubtitleUrl(newUrl);
+        setHasSubtitles(true);
+        setSubtitlesEnabled(true);
+      }
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to generate subtitles';
+      setSubtitleError(msg);
+    } finally {
+      setIsGeneratingSubtitles(false);
+    }
+  };
 
   // Handle video events
   const handleLoadedMetadata = () => {
@@ -156,12 +244,54 @@ export function VideoPreview({ renderJob, onDownload }: VideoPreviewProps) {
       {/* Top toolbar */}
       <div className="h-8 flex items-center justify-between px-2 text-nle-xs text-nle-textMuted absolute top-0 left-0 right-0 z-10 bg-nle-panel/80 opacity-0 group-hover:opacity-100 transition-opacity">
          <div>{renderJob.width}x{renderJob.height} @ {renderJob.fps}fps</div>
-         <div className="flex gap-1">
+         <div className="flex items-center gap-2">
+            {effectiveMediaId && !hasSubtitles && (
+              <button
+                onClick={handleGenerateSubtitles}
+                disabled={isGeneratingSubtitles}
+                title="Generate AI Subtitles"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-nle-accent text-white text-nle-xs hover:bg-nle-accent/80 transition-colors disabled:opacity-50"
+              >
+                {isGeneratingSubtitles ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>Generating...</span>
+                  </>
+                ) : (
+                  <>
+                    <Subtitles className="h-3 w-3" />
+                    <span>Generate Subtitles</span>
+                  </>
+                )}
+              </button>
+            )}
+            {hasSubtitles && (
+              <button
+                onClick={() => setSubtitlesEnabled(!subtitlesEnabled)}
+                title={subtitlesEnabled ? "Hide Subtitles" : "Show Subtitles"}
+                className={cn(
+                  "flex items-center gap-1 px-2 py-0.5 rounded text-nle-xs transition-colors",
+                  subtitlesEnabled
+                    ? "bg-nle-accent/20 text-nle-accent border border-nle-accent/40"
+                    : "hover:text-nle-text text-nle-textMuted"
+                )}
+              >
+                <Subtitles className="h-3 w-3" />
+                <span>CC {subtitlesEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+            )}
             <button onClick={handleDownload} title="Download" className="hover:text-nle-text transition-colors">
               <Download className="h-3 w-3" />
             </button>
          </div>
       </div>
+
+      {subtitleError && (
+        <div className="absolute top-9 left-2 right-2 z-20 bg-rose-950/90 border border-rose-500/50 text-rose-200 text-xs px-2.5 py-1.5 rounded flex items-center justify-between">
+          <span>{subtitleError}</span>
+          <button onClick={() => setSubtitleError(null)} className="text-rose-400 hover:text-rose-200 ml-2 font-bold">×</button>
+        </div>
+      )}
 
       <div 
         ref={containerRef}
@@ -181,7 +311,18 @@ export function VideoPreview({ renderJob, onDownload }: VideoPreviewProps) {
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
-        />
+        >
+          {subtitleUrl && subtitlesEnabled && (
+            <track
+              key={subtitleUrl}
+              kind="subtitles"
+              src={subtitleUrl}
+              srcLang="en"
+              label="English"
+              default
+            />
+          )}
+        </video>
       </div>
 
       {/* Monitor Controls (Bottom toolbar) */}

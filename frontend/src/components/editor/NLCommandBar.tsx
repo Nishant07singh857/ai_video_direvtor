@@ -32,7 +32,7 @@ interface CommandResponse {
 }
 
 const PRESET_PROMPTS = [
-  'Make the first 20 seconds faster',
+  'Make first 20 seconds faster',
   'Add crossfade between clips 1 and 2',
   'Remove silent pauses',
   'Trim intro by 3 seconds',
@@ -75,7 +75,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
     setSuccessNotice(null);
   }, []);
 
-  // Keyboard shortcut listener: Ctrl+Space (or Cmd+K / Ctrl+K)
+  // Keyboard shortcut listener: Ctrl+Space (or Cmd+Space)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ctrl+Space or Cmd+Space
@@ -125,29 +125,26 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
       });
 
       const data = response.data;
+      const explanation = data?.message || (data?.intent?.action 
+        ? `Intent: ${data.intent.action}${data.intent.target ? ` on ${data.intent.target}` : ''}.`
+        : 'Natural language command processed successfully.');
+
+      const proposedChanges = data?.operations?.length 
+        ? `Operations (${data.operations.length}): ${data.operations.map((op: any) => `${op.type || op.op || 'operation'}`).join(', ')}`
+        : (data?.proposed_changes || data?.message || `AI Director prepared adjustments for: "${query}"`);
+
       setAiResult({
         message: data?.message || `Prepared changes for: "${query}"`,
-        proposed_changes:
-          data?.proposed_changes ||
-          data?.changes ||
-          `AI Director interpreted "${query}" and prepared adjustments to clip durations, timing, and transitions.`,
-        explanation:
-          data?.explanation ||
-          data?.description ||
-          'Confirm below to apply these modifications to your project timeline.',
+        proposed_changes: proposedChanges,
+        explanation: explanation,
         status: data?.status || 'success',
-        diff: data?.diff || data?.timeline,
+        diff: data?.json_patch || data?.modified_timeline,
       });
     } catch (err: any) {
       console.error('NL command error:', err);
-      // Fallback response so user can still see and test workflow even if backend LLM is in offline mode
-      setAiResult({
-        message: `Command: "${query}"`,
-        proposed_changes: `Proposed AI Edit: Apply adjustments for "${query}" across timeline tracks.`,
-        explanation:
-          'Click Confirm to execute the requested timeline edit and refresh tracks.',
-        status: 'simulated',
-      });
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to execute natural language command';
+      setError(msg);
+      setAiResult(null);
     } finally {
       setIsLoading(false);
     }
@@ -218,7 +215,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
                 type="text"
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
-                placeholder="Try: 'Make the first 20 seconds faster' or 'Add crossfade between clips 1 and 2'"
+                placeholder="Try: 'Make first 20 seconds faster' or 'Add crossfade between clips 1 and 2'"
                 className="flex-1 bg-transparent border-none text-sm text-white placeholder-gray-400 focus:outline-none focus:ring-0"
               />
 
@@ -290,11 +287,21 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
                 </div>
               )}
 
-              {/* Error Notice */}
+              {/* Error Notice with Retry Button */}
               {error && (
-                <div className="p-3 rounded-lg bg-rose-900/30 border border-rose-600/50 text-rose-200 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                  <span>{error}</span>
+                <div className="p-3 rounded-lg bg-rose-900/30 border border-rose-600/50 text-rose-200 text-xs flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSubmit()}
+                    className="px-2.5 py-1 bg-rose-800/60 hover:bg-rose-700 text-white rounded text-xs font-medium flex items-center gap-1 transition-colors shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
                 </div>
               )}
 

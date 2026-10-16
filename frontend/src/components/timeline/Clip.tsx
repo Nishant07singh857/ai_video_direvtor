@@ -12,6 +12,11 @@ export interface ClipData {
   trackId?: string; // added this so we know which track a clip comes from if needed
   mediaId?: string;
   isAudio?: boolean;
+  transition?: {
+    type: string;
+    duration?: number;
+    nextClipId?: string;
+  };
 }
 
 interface ClipProps {

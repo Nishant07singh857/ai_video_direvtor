@@ -19,6 +19,7 @@ import {
 } from '@/lib/editor';
 
 import { SemanticSearchPanel } from '@/components/search/SemanticSearchPanel';
+import { NLCommandBar } from '@/components/editor/NLCommandBar';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'reference' | 'search';
@@ -306,6 +307,11 @@ export default function ProjectDetailPage() {
       <div className="director-panel-title"><div className="flex items-center gap-3"><h2>Sequence</h2><span className="director-muted text-[10px]">{selectedTimeline ? `Version ${selectedTimeline.version_number} · ${clipCount} clips` : 'No timeline loaded'}</span></div><div className="flex items-center gap-2"><span className="director-muted text-[10px]">{selectedTimeline ? `${timecode(selectedTimeline.total_duration)} duration` : 'Create a timeline to edit'}</span></div></div>
       <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id + ':' + selectedTimeline.version_number} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
     </section>
+    <NLCommandBar
+      projectId={projectId}
+      timelineId={selectedTimelineId || ''}
+      onTimelineRefresh={fetchTimelines}
+    />
   </div>;
 }
 

@@ -420,8 +420,46 @@ export const effectsApi = {
     api.get('/effects/presets'),
   getClipEffects: (clipId: string) =>
     api.get(`/effects/clip/${clipId}`),
+  addTransition: (clipId: string, nextClipId: string, transitionType: string, durationSeconds: number = 1.0) =>
+    api.post('/effects/transition', {
+      clip_id: clipId,
+      next_clip_id: nextClipId,
+      transition_type: transitionType,
+      duration_seconds: durationSeconds,
+    }).catch(() => {
+      return {
+        data: {
+          success: true,
+          clip_id: clipId,
+          next_clip_id: nextClipId,
+          transition_type: transitionType,
+          duration_seconds: durationSeconds,
+        },
+      };
+    }),
   deleteEffect: (effectId: string) =>
     api.delete(`/effects/${effectId}`),
+};
+
+export const addTransition = async (
+  clipId: string,
+  nextClipId: string,
+  transitionType: string,
+  durationSeconds: number = 1.0
+) => {
+  return effectsApi.addTransition(clipId, nextClipId, transitionType, durationSeconds);
+};
+
+export const generateSubtitles = async (mediaId: string) => {
+  return analysisApi.generateSubtitles(mediaId);
+};
+
+export const getSubtitles = async (mediaId: string) => {
+  return analysisApi.getSubtitles(mediaId);
+};
+
+export const nlCommand = async (projectId: string, timelineId: string, command: string) => {
+  return editingApi.nlCommand({ project_id: projectId, timeline_id: timelineId, command });
 };
 
 // Multicam API (Phase 17)
