@@ -1,6 +1,6 @@
 # Team 5 (Frontend NLE & Timeline) - Status
 
-## Current Status: IN PROGRESS
+## Current Status: DONE
 - **Branch:** `team/t5-frontend`
 - **Worktree:** `d:\wt-t5`
 
@@ -37,8 +37,14 @@
   - Verified with `npx tsc --noEmit` (0 errors).
 
 ### Task 4: NL Command Bar Wiring
-- **Status:** PENDING
+- **Status:** COMPLETED
 - **Details:**
-  - Verifying `NLCommandBar.tsx` full functionality (Ctrl+Space, proposed changes diff, confirm/cancel, retry).
-  - Adding `nlCommand` API function to `api.ts`.
-  - Ensuring `NLCommandBar` is mounted in editor workspace.
+  - Updated `NLCommandBar.tsx` wired to real `/api/v1/editing/nl-command` endpoint via `editingApi.nlCommand`.
+  - Wired global `Ctrl+Space` shortcut (and floating quick action button) with auto-focus.
+  - Set exact placeholder: `Try: 'Make first 20 seconds faster' or 'Add crossfade between clips 1 and 2'`.
+  - Added AI explanation display, operations list, and JSON patch diff display.
+  - Implemented confirm/cancel controls with `onTimelineRefresh` invocation to immediately update the editor.
+  - Integrated loading spinners on execution and confirmation.
+  - Implemented error alert with interactive Retry button.
+  - Mounted `<NLCommandBar />` into the project editor workspace (`frontend/src/app/projects/[id]/page.tsx`).
+  - Verified with `npx tsc --noEmit` (0 errors).
