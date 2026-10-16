@@ -34,8 +34,14 @@
   - Verified with py_compile and pytest async client endpoint tests.
 
 ### Task 4: Effect on/off Toggle + Effect Preview Render
-- **Status:** NOT_STARTED
-- **Details:** Adding `PATCH /api/v1/effects/{effect_id}/toggle` and `GET /api/v1/effects/preview-frame/{clip_id}` in `backend/app/api/effects.py` with `effects_to_ffmpeg_filters` mapping.
+- **Status:** COMPLETED
+- **Details:**
+  - Implemented `effects_to_ffmpeg_filters(effects: list) -> str` supporting `blur`, `sharpen`, `vignette`, `film_grain`, `brightness`, `contrast`, `glow`, and `speed_ramp`. Excludes any effect where `enabled` is False.
+  - Added `enabled` field to `_effect_to_dict`.
+  - Added `PATCH /api/v1/effects/{effect_id}/toggle` to flip `parameters["enabled"]`, flag modified, sync state to `timeline_json` clip effects, and commit to DB.
+  - Added `GET /api/v1/effects/preview-frame/{clip_id}?time_seconds=0.0` rendering 1 JPEG preview frame of the clip with all enabled effects applied via FFmpeg (or black color fallback).
+  - Updated `_EFFECT_MAP` in `timeline_to_ffmpeg.py` with `BRIGHTNESS` and `CONTRAST` filters, and updated `_build_clip_effects` to skip effects where `enabled` is False.
+  - Verified with py_compile and pytest async client endpoint tests.
 
 ### Task 5: Multi-Layer V1/V2/V3 Track Overlay in Timeline-to-FFmpeg
 - **Status:** NOT_STARTED
@@ -44,6 +50,7 @@
 ---
 
 ## Verification
-- `test_phases_13_14_16.py`: 6 passed
+- `test_phases_13_14_16.py`: 8 passed
 - `apply_xfade_transitions` assertion tests: PASSED
 - `build_chromakey_filter` assertion tests: PASSED
+- `effects_to_ffmpeg_filters` assertion tests: PASSED

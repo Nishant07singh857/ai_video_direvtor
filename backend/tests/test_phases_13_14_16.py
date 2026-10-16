@@ -8,6 +8,7 @@ from app.models import Timeline, Project
 from app.models.compositing import ClipCompositing, BlendMode
 from app.models.graphics import GraphicsLayer, GraphicsLayerType
 from app.models.effects import Effect, EffectType
+from app.api.effects import effects_to_ffmpeg_filters
 from app.services.compositing_service import (
     apply_blend_mode,
     set_clip_opacity,
@@ -325,3 +326,63 @@ async def test_effects_api_presets_and_crud(client: AsyncClient, sample_project_
     # Verify only 1 effect left
     list_resp2 = await client.get("/api/v1/effects/clip/clip-alpha")
     assert list_resp2.json()["total"] == 1
+
+
+def test_effects_to_ffmpeg_filters_enabled_and_disabled():
+    effects = [
+        {"type": "blur", "intensity": 0.5, "enabled": True},
+        {"type": "sharpen", "intensity": 0.8, "enabled": False},
+        {"type": "brightness", "intensity": 0.7, "enabled": True},
+        {"type": "contrast", "intensity": 0.6, "enabled": False},
+        {"type": "vignette", "intensity": 0.4, "enabled": True},
+    ]
+    filters_str = effects_to_ffmpeg_filters(effects)
+    # sharpen and contrast should be excluded because enabled=False
+    assert "boxblur=luma_radius=5:luma_power=1" in filters_str
+    assert "unsharp" not in filters_str
+    assert "eq=brightness=0.19999999999999996" in filters_str or "eq=brightness=0.2" in filters_str
+    assert "contrast" not in filters_str
+    assert "vignette=PI/4*0.4" in filters_str
+
+
+@pytest.mark.asyncio
+async def test_effects_toggle_and_preview(client: AsyncClient, sample_project_and_timeline):
+    _, timeline = sample_project_and_timeline
+
+    # Apply effect
+    apply_resp = await client.post(
+        "/api/v1/effects/apply",
+        json={
+            "clip_id": "clip-alpha",
+            "effect_type": "blur",
+            "intensity": 4.0,
+            "timeline_id": str(timeline.id),
+        },
+    )
+    assert apply_resp.status_code == 200
+    effect_id = apply_resp.json()["effect"]["id"]
+    assert apply_resp.json()["effect"]["enabled"] is True
+
+    # Toggle off
+    toggle_resp = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["enabled"] is False
+    assert toggle_resp.json()["effect"]["enabled"] is False
+
+    # Check clip effects list reflects enabled=False
+    clip_resp = await client.get("/api/v1/effects/clip/clip-alpha")
+    assert clip_resp.status_code == 200
+    eff_item = next(e for e in clip_resp.json()["effects"] if e["id"] == effect_id)
+    assert eff_item["enabled"] is False
+
+    # Toggle back on
+    toggle_resp2 = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    assert toggle_resp2.status_code == 200
+    assert toggle_resp2.json()["enabled"] is True
+    assert toggle_resp2.json()["effect"]["enabled"] is True
+
+    # Test preview frame endpoint
+    preview_resp = await client.get("/api/v1/effects/preview-frame/clip-alpha?time_seconds=1.0")
+    assert preview_resp.status_code == 200
+    assert preview_resp.headers["content-type"] == "image/jpeg"
+    assert len(preview_resp.content) > 100

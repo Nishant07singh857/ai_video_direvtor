@@ -518,6 +518,12 @@ class TimelineCompiler:
         "CHROMA_KEY": lambda e: (
             build_chromakey_filter(None, e)
         ),
+        "BRIGHTNESS": lambda e: (
+            f"eq=brightness={(float(e.get('intensity', 1.0)) - 0.5):g}"
+        ),
+        "CONTRAST": lambda e: (
+            f"eq=contrast={(float(e.get('intensity', 1.0)) * 2):g}"
+        ),
     }
 
     def _build_clip_effects(self, props: Dict[str, Any]) -> List[str]:
@@ -542,11 +548,14 @@ class TimelineCompiler:
             if "parameters" in effect and isinstance(effect["parameters"], dict):
                 for k, v in effect["parameters"].items():
                     eff_dict.setdefault(k, v)
+            if not eff_dict.get("enabled", True):
+                continue
             effect_type = (eff_dict.get("type") or eff_dict.get("effect_type") or "").upper().replace("-", "_")
             builder = self._EFFECT_MAP.get(effect_type)
             if builder:
                 filters.append(builder(eff_dict))
         return filters
+
 
     def _build_filter_complex(
         self,
