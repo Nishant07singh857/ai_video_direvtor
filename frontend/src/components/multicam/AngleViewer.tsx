@@ -115,7 +115,7 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
 
   useEffect(() => {
     void loadSequences();
-  }, [projectId]);
+  }, [loadSequences]);
 
   // When selectedSeqId changes directly by user dropdown
   const handleSelectSequence = (seqId: string) => {
@@ -123,8 +123,8 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
     void loadSequenceDetail(seqId);
   };
 
-  const angles = sequenceDetail?.angles || [];
-  const cuts = sequenceDetail?.cuts || [];
+  const angles = useMemo(() => sequenceDetail?.angles || [], [sequenceDetail?.angles]);
+  const cuts = useMemo(() => sequenceDetail?.cuts || [], [sequenceDetail?.cuts]);
 
   // 5. Active angle = green border (based on current playhead time vs cuts)
   const activeAngleId = useMemo(() => {
@@ -137,7 +137,7 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
       return activeCut.angle_id;
     }
     return sequenceDetail?.active_angle_id || angles[0]?.id || null;
-  }, [cuts, currentTime, sequenceDetail, angles]);
+  }, [cuts, currentTime, sequenceDetail?.active_angle_id, angles]);
 
   // 6. Click on angle card at current time -> calls POST /api/v1/multicam/sequences/{sequenceId}/cut
   const handleAngleSelect = async (angleId: string) => {

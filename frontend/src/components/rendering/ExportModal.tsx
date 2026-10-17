@@ -132,20 +132,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => cleanupStream();
   }, [isOpen, cleanupStream]);
 
-  // Fallback poller if EventSource is unavailable or errors
-  const startFallbackPolling = useCallback((jobId: string) => {
-    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    pollTimerRef.current = setInterval(async () => {
-      try {
-        const res = await renderingApi.getProgress(jobId);
-        const data: ProgressStreamPayload = res.data || res;
-        handleProgressUpdate(data);
-      } catch (e) {
-        console.error('Fallback poll error:', e);
-      }
-    }, 1500);
-  }, []);
-
   const handleProgressUpdate = useCallback((data: ProgressStreamPayload) => {
     const rawStatus = (data.status || '').toLowerCase();
     const frac = data.progress != null
@@ -182,6 +168,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       setStatus('rendering');
     }
   }, [cleanupStream]);
+
+  // Fallback poller if EventSource is unavailable or errors
+  const startFallbackPolling = useCallback((jobId: string) => {
+    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    pollTimerRef.current = setInterval(async () => {
+      try {
+        const res = await renderingApi.getProgress(jobId);
+        const data: ProgressStreamPayload = res.data || res;
+        handleProgressUpdate(data);
+      } catch (e) {
+        console.error('Fallback poll error:', e);
+      }
+    }, 1500);
+  }, [handleProgressUpdate]);
 
   // 3. Connect SSE stream: new EventSource(`/api/v1/rendering/jobs/${jobId}/progress-stream`)
   const connectSSE = useCallback((jobId: string) => {
