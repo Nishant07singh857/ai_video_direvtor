@@ -52,12 +52,394 @@ class CompileResult:
     warnings: List[str] = field(default_factory=list)
 
 
+TRANSITION_MAP: Dict[str, str] = {
+    'fade': 'fade',
+    'dissolve': 'dissolve',
+    'wipe_left': 'wipeleft',
+    'wipe_right': 'wiperight',
+    'slide_left': 'slideleft',
+    'slide_right': 'slideright',
+    'wipeleft': 'wipeleft',
+    'wiperight': 'wiperight',
+    'slideleft': 'slideleft',
+    'slideright': 'slideright',
+}
+
+
+def apply_xfade_transitions(clips: list, transitions: list) -> str:
+    """
+    Build chained FFmpeg xfade filter string segment between adjacent clips.
+
+    Args:
+        clips: List of ResolvedClip objects, dicts, or stream label strings (e.g. ['[0:v]', '[1:v]']).
+        transitions: List of transitions between adjacent clip pairs (dicts, ClipTransition, or strings).
+
+    Returns:
+        Filter complex segment string, e.g.:
+        [0:v][1:v]xfade=transition=fade:duration=0.5:offset=4.5[v01];[v01][2:v]xfade=transition=dissolve:duration=0.5:offset=9[v02]
+    """
+    if not clips or len(clips) < 2 or not transitions:
+        return ""
+
+    transition_map = {
+        'fade': 'fade',
+        'dissolve': 'dissolve',
+        'wipe_left': 'wipeleft',
+        'wipe_right': 'wiperight',
+        'slide_left': 'slideleft',
+        'slide_right': 'slideright',
+        'wipeleft': 'wipeleft',
+        'wiperight': 'wiperight',
+        'slideleft': 'slideleft',
+        'slideright': 'slideright',
+    }
+
+    def _get_label(c, idx: int) -> str:
+        if isinstance(c, str):
+            c_str = c.strip()
+            return c_str if (c_str.startswith("[") and c_str.endswith("]")) else f"[{c_str}]"
+        if isinstance(c, dict):
+            lbl = c.get("label") or c.get("stream_label")
+            if lbl:
+                lbl_str = str(lbl).strip()
+                return lbl_str if (lbl_str.startswith("[") and lbl_str.endswith("]")) else f"[{lbl_str}]"
+            return f"[v{idx}_prep]"
+        if hasattr(c, "label") and c.label:
+            lbl_str = str(c.label).strip()
+            return lbl_str if (lbl_str.startswith("[") and lbl_str.endswith("]")) else f"[{lbl_str}]"
+        return f"[v{idx}_prep]"
+
+    def _get_duration(c) -> float:
+        if isinstance(c, (int, float)):
+            return float(c)
+        if hasattr(c, "timeline_duration") and c.timeline_duration is not None:
+            return float(c.timeline_duration)
+        if hasattr(c, "source_duration") and c.source_duration is not None:
+            return float(c.source_duration)
+        if isinstance(c, dict):
+            val = c.get("duration") or c.get("timeline_duration") or c.get("source_duration")
+            if val is not None:
+                return float(val)
+        return 5.0
+
+    labels = [_get_label(c, i) for i, c in enumerate(clips)]
+    durations = [_get_duration(c) for c in clips]
+
+    filter_segments: List[str] = []
+    current_stream = labels[0]
+    cumulative_duration = durations[0]
+
+    num_pairs = min(len(clips) - 1, len(transitions))
+    for i in range(num_pairs):
+        t = transitions[i]
+        if t is None:
+            continue
+
+        if isinstance(t, str):
+            t_type = t
+            t_dur = 0.5
+        elif isinstance(t, dict):
+            t_type = t.get("transition_type") or t.get("type", "fade")
+            t_dur = t.get("duration_seconds") if t.get("duration_seconds") is not None else t.get("duration", 0.5)
+        elif hasattr(t, "transition_type"):
+            t_type = t.transition_type
+            t_dur = getattr(t, "duration_seconds", getattr(t, "duration", 0.5))
+        elif hasattr(t, "type"):
+            t_type = t.type
+            t_dur = getattr(t, "duration_seconds", getattr(t, "duration", 0.5))
+        else:
+            t_type = "fade"
+            t_dur = 0.5
+
+        if str(t_type).lower() == "none":
+            continue
+
+        trans_name = transition_map.get(str(t_type).lower(), "fade")
+        trans_dur = float(t_dur) if t_dur is not None else 0.5
+
+        offset = max(0.0, cumulative_duration - trans_dur)
+        offset_val = f"{offset:g}"
+        dur_val = f"{trans_dur:g}"
+
+        next_stream = labels[i + 1]
+        out_label = f"v0{i+1}"
+
+        segment = f"{current_stream}{next_stream}xfade=transition={trans_name}:duration={dur_val}:offset={offset_val}[{out_label}]"
+        filter_segments.append(segment)
+
+        current_stream = f"[{out_label}]"
+        cumulative_duration = offset + durations[i + 1]
+
+    return ";".join(filter_segments)
+
+
+def build_chromakey_filter(clip: Any = None, chroma_settings: Any = None) -> str:
+    """
+    Build an FFmpeg colorkey / chromakey filter string for green/blue screen removal.
+
+    Args:
+        clip: The ResolvedClip or clip dict (optional context).
+        chroma_settings: Dict or ChromaKeySettings with keys: color, similarity, blend.
+
+    Returns:
+        FFmpeg filter string, e.g.:
+        colorkey=color=0x00FF00:similarity=0.3:blend=0.1
+    """
+    if hasattr(chroma_settings, "model_dump"):
+        settings = chroma_settings.model_dump()
+    elif hasattr(chroma_settings, "dict"):
+        settings = chroma_settings.dict()
+    elif isinstance(chroma_settings, dict):
+        settings = chroma_settings
+    elif isinstance(chroma_settings, str):
+        settings = {"color": chroma_settings}
+    else:
+        settings = {}
+
+    color = settings.get("color", "0x00FF00")
+    if isinstance(color, str):
+        color = color.strip()
+        if color.startswith("#"):
+            color = "0x" + color[1:].upper()
+    elif not color:
+        color = "0x00FF00"
+
+    similarity = settings.get("similarity", 0.3)
+    blend = settings.get("blend", 0.1)
+
+    try:
+        sim_val = f"{float(similarity):g}"
+    except (ValueError, TypeError):
+        sim_val = "0.3"
+
+    try:
+        blend_val = f"{float(blend):g}"
+    except (ValueError, TypeError):
+        blend_val = "0.1"
+
+    filter_name = settings.get("filter", "colorkey")
+    if filter_name == "chromakey":
+        return f"chromakey=color={color}:similarity={sim_val}:blend={blend_val}"
+    return f"colorkey=color={color}:similarity={sim_val}:blend={blend_val}"
+
+
+def build_multitrack_overlay(tracks: dict) -> str:
+    """
+    Build multi-layer V1/V2/V3 track overlay filter complex string.
+
+    Args:
+        tracks: Dict mapping track identifier (e.g. 0, 1, 2 or 'V1', 'V2', 'V3')
+                to a list of clip dicts or ResolvedClip objects.
+
+    Returns:
+        FFmpeg filter complex segment string with chained overlays and opacity, e.g.:
+        [V1_output][V2_clip]overlay=x=0:y=0:enable='between(t,0,5)'[v12];[v12][V3_clip]overlay=x=10:y=20:enable='between(t,1,4)'[v123]
+    """
+    if not tracks:
+        return ""
+
+    def _track_sort_key(k: Any) -> int:
+        if isinstance(k, int):
+            return k
+        s = str(k).strip()
+        digits = "".join(ch for ch in s if ch.isdigit())
+        return int(digits) if digits else 0
+
+    sorted_keys = sorted(tracks.keys(), key=_track_sort_key)
+    if len(sorted_keys) < 2:
+        return ""
+
+    base_key = sorted_keys[0]
+    overlay_keys = sorted_keys[1:]
+
+    base_clips = tracks[base_key]
+    if not isinstance(base_clips, list):
+        base_clips = [base_clips]
+
+    # Resolve base stream label
+    current_stream = None
+    if base_clips:
+        base_clip = base_clips[0]
+        if isinstance(base_clip, str):
+            lbl = base_clip.strip()
+            current_stream = lbl if lbl.startswith("[") else f"[{lbl}]"
+        elif isinstance(base_clip, dict):
+            lbl = base_clip.get("label") or base_clip.get("stream_label") or base_clip.get("output_label")
+            if lbl:
+                lbl = str(lbl).strip()
+                current_stream = lbl if lbl.startswith("[") else f"[{lbl}]"
+        elif hasattr(base_clip, "label") and getattr(base_clip, "label"):
+            lbl = str(getattr(base_clip, "label")).strip()
+            current_stream = lbl if lbl.startswith("[") else f"[{lbl}]"
+
+    if not current_stream:
+        if isinstance(base_key, str) and base_key.strip():
+            b_name = base_key.strip()
+            if not b_name.endswith("_output"):
+                b_name = f"{b_name}_output"
+            current_stream = f"[{b_name}]"
+        else:
+            b_num = _track_sort_key(base_key)
+            v_num = b_num if b_num > 0 else 1
+            current_stream = f"[V{v_num}_output]"
+
+    base_num = _track_sort_key(base_key)
+    if base_num == 0:
+        base_digit = "1"
+    else:
+        base_digit = str(base_num)
+    accumulated_digits = base_digit
+
+    filter_segments: List[str] = []
+
+    for t_key in overlay_keys:
+        clips = tracks[t_key]
+        if not isinstance(clips, list):
+            clips = [clips]
+
+        t_num = _track_sort_key(t_key)
+        if _track_sort_key(base_key) == 0:
+            track_digit = str(t_num + 1)
+        else:
+            track_digit = str(t_num)
+
+        for clip_idx, clip in enumerate(clips):
+            raw_clip_label = None
+            if isinstance(clip, str):
+                raw_clip_label = clip.strip()
+            elif isinstance(clip, dict):
+                raw_clip_label = clip.get("label") or clip.get("stream_label") or clip.get("id")
+            elif hasattr(clip, "label") and getattr(clip, "label"):
+                raw_clip_label = getattr(clip, "label")
+            elif hasattr(clip, "clip_id") and getattr(clip, "clip_id"):
+                raw_clip_label = getattr(clip, "clip_id")
+
+            if not raw_clip_label:
+                if isinstance(t_key, str) and t_key.strip().upper().startswith("V"):
+                    track_str = t_key.strip()
+                else:
+                    track_str = f"V{track_digit}"
+                raw_clip_label = f"{track_str}_clip"
+
+            raw_clip_label = str(raw_clip_label).strip()
+            if raw_clip_label.startswith("[") and raw_clip_label.endswith("]"):
+                clean_label = raw_clip_label[1:-1]
+            else:
+                clean_label = raw_clip_label
+
+            # Timing
+            start = 0.0
+            end = None
+            duration = None
+            if isinstance(clip, dict):
+                start = clip.get("start", clip.get("timeline_start", 0.0))
+                end = clip.get("end", clip.get("timeline_end"))
+                duration = clip.get("duration", clip.get("timeline_duration"))
+            elif hasattr(clip, "timeline_start"):
+                start = getattr(clip, "timeline_start", 0.0)
+                end = getattr(clip, "timeline_end", None)
+                duration = getattr(clip, "timeline_duration", None)
+
+            try:
+                start_f = float(start) if start is not None else 0.0
+            except (ValueError, TypeError):
+                start_f = 0.0
+
+            if end is not None:
+                try:
+                    end_f = float(end)
+                except (ValueError, TypeError):
+                    end_f = start_f + 5.0
+            elif duration is not None:
+                try:
+                    end_f = start_f + float(duration)
+                except (ValueError, TypeError):
+                    end_f = start_f + 5.0
+            else:
+                end_f = start_f + 5.0
+
+            start_val = f"{start_f:g}"
+            end_val = f"{end_f:g}"
+
+            # Coordinates
+            pos_x = 0
+            pos_y = 0
+            if isinstance(clip, dict):
+                props = clip.get("properties", {}) if isinstance(clip.get("properties"), dict) else {}
+                pos_x = clip.get("pos_x", clip.get("position_x", clip.get("x", props.get("pos_x", props.get("position_x", props.get("x", 0))))))
+                pos_y = clip.get("pos_y", clip.get("position_y", clip.get("y", props.get("pos_y", props.get("position_y", props.get("y", 0))))))
+            elif hasattr(clip, "properties") and isinstance(clip.properties, dict):
+                pos_x = clip.properties.get("pos_x", clip.properties.get("position_x", clip.properties.get("x", 0)))
+                pos_y = clip.properties.get("pos_y", clip.properties.get("position_y", clip.properties.get("y", 0)))
+
+            if isinstance(pos_x, (int, float)):
+                pos_x_str = f"{pos_x:g}"
+            else:
+                pos_x_str = str(pos_x) if pos_x is not None else "0"
+
+            if isinstance(pos_y, (int, float)):
+                pos_y_str = f"{pos_y:g}"
+            else:
+                pos_y_str = str(pos_y) if pos_y is not None else "0"
+
+            # Opacity
+            opacity = 1.0
+            if isinstance(clip, dict):
+                props = clip.get("properties", {}) if isinstance(clip.get("properties"), dict) else {}
+                opacity = clip.get("opacity", props.get("opacity", 1.0))
+            elif hasattr(clip, "properties") and isinstance(clip.properties, dict):
+                opacity = clip.properties.get("opacity", getattr(clip, "opacity", 1.0))
+            elif hasattr(clip, "opacity"):
+                opacity = getattr(clip, "opacity", 1.0)
+
+            try:
+                opacity_val = float(opacity) if opacity is not None else 1.0
+            except (ValueError, TypeError):
+                opacity_val = 1.0
+
+            # Opacity filter if < 1.0: format=yuva420p,colorchannelmixer=aa={opacity}
+            if opacity_val < 1.0:
+                alpha_label = f"{clean_label}_alpha"
+                filter_segments.append(
+                    f"[{clean_label}]format=yuva420p,colorchannelmixer=aa={opacity_val:g}[{alpha_label}]"
+                )
+                overlay_input = f"[{alpha_label}]"
+            else:
+                overlay_input = f"[{clean_label}]"
+
+            # Chained output label
+            accumulated_digits += track_digit
+            if len(clips) > 1:
+                out_label = f"v{accumulated_digits}_{clip_idx}"
+            else:
+                out_label = f"v{accumulated_digits}"
+
+            filter_segments.append(
+                f"{current_stream}{overlay_input}overlay=x={pos_x_str}:y={pos_y_str}:enable='between(t,{start_val},{end_val})'[{out_label}]"
+            )
+            current_stream = f"[{out_label}]"
+
+    return ";".join(filter_segments)
+
+
 class TimelineCompiler:
     """Compile timeline JSON to FFmpeg command."""
 
     def __init__(self):
         self._input_index = 0
         self._filter_index = 0
+
+    def apply_xfade_transitions(self, clips: list, transitions: list) -> str:
+        """Chained FFmpeg xfade filter complex builder."""
+        return apply_xfade_transitions(clips, transitions)
+
+    def build_chromakey_filter(self, clip: Any = None, chroma_settings: Any = None) -> str:
+        """Build chromakey filter string from settings."""
+        return build_chromakey_filter(clip, chroma_settings)
+
+    def build_multitrack_overlay(self, tracks: dict) -> str:
+        """Build multi-layer V1/V2/V3 track overlay filter complex string."""
+        return build_multitrack_overlay(tracks)
 
     # --- Font & drawtext helpers ---
 
@@ -337,7 +719,13 @@ class TimelineCompiler:
             f"setpts={e.get('factor') if e.get('factor') is not None else (e.get('intensity') if e.get('intensity') is not None else 1.0)}*PTS"
         ),
         "CHROMA_KEY": lambda e: (
-            f"colorkey={e.get('color', '0x00FF00')}:{e.get('similarity', 0.3)}:{e.get('blend', 0.1)}"
+            build_chromakey_filter(None, e)
+        ),
+        "BRIGHTNESS": lambda e: (
+            f"eq=brightness={(float(e.get('intensity', 1.0)) - 0.5):g}"
+        ),
+        "CONTRAST": lambda e: (
+            f"eq=contrast={(float(e.get('intensity', 1.0)) * 2):g}"
         ),
     }
 
@@ -363,11 +751,14 @@ class TimelineCompiler:
             if "parameters" in effect and isinstance(effect["parameters"], dict):
                 for k, v in effect["parameters"].items():
                     eff_dict.setdefault(k, v)
+            if not eff_dict.get("enabled", True):
+                continue
             effect_type = (eff_dict.get("type") or eff_dict.get("effect_type") or "").upper().replace("-", "_")
             builder = self._EFFECT_MAP.get(effect_type)
             if builder:
                 filters.append(builder(eff_dict))
         return filters
+
 
     def _build_filter_complex(
         self,
@@ -488,17 +879,35 @@ class TimelineCompiler:
                 # Phase 16: Apply generic clip effects
                 prep_filters.extend(self._build_clip_effects(props))
 
-                # 5. Chromakey
-                if "chromakey" in props:
-                    ck = props["chromakey"]
-                    color = ck.get("color", "0x00FF00")
-                    sim = ck.get("similarity", 0.1)
-                    blend = ck.get("blend", 0.1)
-                    prep_filters.append(f"chromakey={color}:{sim}:{blend}")
+                # 5. Chroma Key
+                ck = props.get("chroma_key") or props.get("chromakey")
+                if ck:
+                    prep_filters.append(build_chromakey_filter(clip, ck))
+                elif props.get("chroma_key_color"):
+                    prep_filters.append(build_chromakey_filter(clip, {"color": props["chroma_key_color"]}))
 
-                # Shift timestamps to match timeline_start
+                # Check if adjacent base-track clips have transitions defined
+                track_0_clips = [c for c in sorted_video_clips if getattr(c, "track_index", 0) == 0]
+                has_xfade = False
+                track_0_transitions = []
+                if len(track_0_clips) >= 2:
+                    for c in track_0_clips[:-1]:
+                        t = c.properties.get("transition")
+                        track_0_transitions.append(t)
+                        if t and (
+                            (isinstance(t, str) and t.lower() != "none") or
+                            (isinstance(t, dict) and t.get("type", t.get("transition_type", "none")).lower() != "none") or
+                            (hasattr(t, "type") and str(getattr(t, "type", "none")).lower() != "none") or
+                            (hasattr(t, "transition_type") and str(getattr(t, "transition_type", "none")).lower() != "none")
+                        ):
+                            has_xfade = True
+
+                # Shift timestamps to match timeline_start (if not handled by xfade)
                 prep_filters.append(f"trim=duration={clip.timeline_duration}")
-                prep_filters.append(f"setpts=PTS-STARTPTS+{clip.timeline_start}/TB")
+                if not (has_xfade and getattr(clip, "track_index", 0) == 0):
+                    prep_filters.append(f"setpts=PTS-STARTPTS+{clip.timeline_start}/TB")
+                else:
+                    prep_filters.append("setpts=PTS-STARTPTS")
 
                 # Combine prep filters
                 filter_parts.append(f"[{input_idx}:v]{','.join(prep_filters)}[{label}]")
@@ -510,42 +919,112 @@ class TimelineCompiler:
             )
             current_bg = "bg"
 
-            # 6. Overlay upper-layer clips onto current background
-            for i, clip in enumerate(sorted_video_clips):
-                label = f"v{i}_prep"
-                start = clip.timeline_start
-                end = clip.timeline_end
-                
-                next_bg = f"bg_{i}"
-                props = clip.properties
-                blend_mode = props.get("blend_mode", "normal").lower()
-                
-                if blend_mode == "normal":
-                    overlay_filter = f"[{current_bg}][{label}]overlay=eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
-                else:
-                    blend_map = {
-                        "multiply": "multiply",
-                        "screen": "screen",
-                        "overlay": "overlay",
-                        "darken": "darken",
-                        "lighten": "lighten",
-                        "color_burn": "colorburn",
-                        "color_dodge": "colordodge",
-                        "addition": "addition",
-                        "difference": "difference",
-                        "exclusion": "exclusion",
-                        "hard_light": "hardlight",
-                        "soft_light": "softlight"
-                    }
-                    ffmpeg_blend = blend_map.get(blend_mode, "normal")
-                    
-                    if ffmpeg_blend == "normal":
-                        overlay_filter = f"[{current_bg}][{label}]overlay=eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
+            # 6. Overlay clips onto background (with xfade if defined for base track)
+            track_0_clips = [c for c in sorted_video_clips if getattr(c, "track_index", 0) == 0]
+            has_xfade = False
+            track_0_transitions = []
+            if len(track_0_clips) >= 2:
+                for c in track_0_clips[:-1]:
+                    t = c.properties.get("transition")
+                    track_0_transitions.append(t)
+                    if t and (
+                        (isinstance(t, str) and t.lower() != "none") or
+                        (isinstance(t, dict) and t.get("type", t.get("transition_type", "none")).lower() != "none") or
+                        (hasattr(t, "type") and str(getattr(t, "type", "none")).lower() != "none") or
+                        (hasattr(t, "transition_type") and str(getattr(t, "transition_type", "none")).lower() != "none")
+                    ):
+                        has_xfade = True
+
+            if has_xfade:
+                xfade_labels = [f"[v{sorted_video_clips.index(c)}_prep]" for c in track_0_clips]
+                xfade_segment = apply_xfade_transitions(xfade_labels, track_0_transitions)
+                if xfade_segment:
+                    filter_parts.append(xfade_segment)
+                    last_xfade_label = f"v0{len(track_0_transitions)}"
+                    next_bg = "bg_xfade"
+                    filter_parts.append(f"[{current_bg}][{last_xfade_label}]overlay=eof_action=pass:repeatlast=0[{next_bg}]")
+                    current_bg = next_bg
+
+                # Overlay any clips on other tracks (V2, V3, etc.)
+                overlay_clips = [c for c in sorted_video_clips if getattr(c, "track_index", 0) != 0]
+                for i, clip in enumerate(overlay_clips):
+                    idx = sorted_video_clips.index(clip)
+                    label = f"v{idx}_prep"
+                    start = clip.timeline_start
+                    end = clip.timeline_end
+
+                    next_bg = f"bg_ov_{i}"
+                    props = clip.properties
+                    blend_mode = props.get("blend_mode", "normal").lower()
+
+                    pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
+                    pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
+                    pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+
+                    if blend_mode == "normal":
+                        overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
                     else:
-                        overlay_filter = f"[{current_bg}][{label}]blend=all_mode={ffmpeg_blend}:enable='gte(t,{start})*lt(t,{end})'"
-                
-                filter_parts.append(f"{overlay_filter}[{next_bg}]")
-                current_bg = next_bg
+                        blend_map = {
+                            "multiply": "multiply",
+                            "screen": "screen",
+                            "overlay": "overlay",
+                            "darken": "darken",
+                            "lighten": "lighten",
+                            "color_burn": "colorburn",
+                            "color_dodge": "colordodge",
+                            "addition": "addition",
+                            "difference": "difference",
+                            "exclusion": "exclusion",
+                            "hard_light": "hardlight",
+                            "soft_light": "softlight"
+                        }
+                        ffmpeg_blend = blend_map.get(blend_mode, "normal")
+                        if ffmpeg_blend == "normal":
+                            overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
+                        else:
+                            overlay_filter = f"[{current_bg}][{label}]blend=all_mode={ffmpeg_blend}:enable='gte(t,{start})*lt(t,{end})'"
+
+                    filter_parts.append(f"{overlay_filter}[{next_bg}]")
+                    current_bg = next_bg
+            else:
+                for i, clip in enumerate(sorted_video_clips):
+                    label = f"v{i}_prep"
+                    start = clip.timeline_start
+                    end = clip.timeline_end
+
+                    next_bg = f"bg_{i}"
+                    props = clip.properties
+                    blend_mode = props.get("blend_mode", "normal").lower()
+                    pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
+                    pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
+                    pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+
+                    if blend_mode == "normal":
+                        overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
+                    else:
+                        blend_map = {
+                            "multiply": "multiply",
+                            "screen": "screen",
+                            "overlay": "overlay",
+                            "darken": "darken",
+                            "lighten": "lighten",
+                            "color_burn": "colorburn",
+                            "color_dodge": "colordodge",
+                            "addition": "addition",
+                            "difference": "difference",
+                            "exclusion": "exclusion",
+                            "hard_light": "hardlight",
+                            "soft_light": "softlight"
+                        }
+                        ffmpeg_blend = blend_map.get(blend_mode, "normal")
+
+                        if ffmpeg_blend == "normal":
+                            overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
+                        else:
+                            overlay_filter = f"[{current_bg}][{label}]blend=all_mode={ffmpeg_blend}:enable='gte(t,{start})*lt(t,{end})'"
+
+                    filter_parts.append(f"{overlay_filter}[{next_bg}]")
+                    current_bg = next_bg
 
             # --- Phase 14: Text overlay drawtext filters ---
             text_layers = [

@@ -8,13 +8,14 @@ from app.models import Timeline, Project
 from app.models.compositing import ClipCompositing, BlendMode
 from app.models.graphics import GraphicsLayer, GraphicsLayerType
 from app.models.effects import Effect, EffectType
+from app.api.effects import effects_to_ffmpeg_filters
 from app.services.compositing_service import (
     apply_blend_mode,
     set_clip_opacity,
     apply_picture_in_picture,
     get_clip_compositing,
 )
-from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler
+from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, build_multitrack_overlay, ResolvedClip
 
 
 @pytest.fixture
@@ -143,6 +144,28 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
     resp = await client.get("/api/v1/compositing/clip-alpha")
     assert resp.status_code == 200
     assert resp.json()["blend_mode"] == "overlay"
+
+    # 4. POST /api/v1/compositing/chroma-key
+    resp = await client.post(
+        "/api/v1/compositing/chroma-key",
+        json={
+            "clip_id": "clip-alpha",
+            "color": "#00FF00",
+            "similarity": 0.35,
+            "blend": 0.15,
+        },
+    )
+    assert resp.status_code == 200
+    ck_data = resp.json()
+    assert ck_data["chroma_key"]["color"] == "#00FF00"
+    assert ck_data["compositing"]["chroma_key_color"] == "#00FF00"
+
+    # 5. GET /api/v1/compositing/preview-frame/{timeline_id}
+    resp = await client.get(f"/api/v1/compositing/preview-frame/{timeline.id}?time_seconds=1.5")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert len(resp.content) > 100
+
 
 
 # ===========================================================================
@@ -303,3 +326,110 @@ async def test_effects_api_presets_and_crud(client: AsyncClient, sample_project_
     # Verify only 1 effect left
     list_resp2 = await client.get("/api/v1/effects/clip/clip-alpha")
     assert list_resp2.json()["total"] == 1
+
+
+def test_effects_to_ffmpeg_filters_enabled_and_disabled():
+    effects = [
+        {"type": "blur", "intensity": 0.5, "enabled": True},
+        {"type": "sharpen", "intensity": 0.8, "enabled": False},
+        {"type": "brightness", "intensity": 0.7, "enabled": True},
+        {"type": "contrast", "intensity": 0.6, "enabled": False},
+        {"type": "vignette", "intensity": 0.4, "enabled": True},
+    ]
+    filters_str = effects_to_ffmpeg_filters(effects)
+    # sharpen and contrast should be excluded because enabled=False
+    assert "boxblur=luma_radius=5:luma_power=1" in filters_str
+    assert "unsharp" not in filters_str
+    assert "eq=brightness=0.19999999999999996" in filters_str or "eq=brightness=0.2" in filters_str
+    assert "contrast" not in filters_str
+    assert "vignette=PI/4*0.4" in filters_str
+
+
+@pytest.mark.asyncio
+async def test_effects_toggle_and_preview(client: AsyncClient, sample_project_and_timeline):
+    _, timeline = sample_project_and_timeline
+
+    # Apply effect
+    apply_resp = await client.post(
+        "/api/v1/effects/apply",
+        json={
+            "clip_id": "clip-alpha",
+            "effect_type": "blur",
+            "intensity": 4.0,
+            "timeline_id": str(timeline.id),
+        },
+    )
+    assert apply_resp.status_code == 200
+    effect_id = apply_resp.json()["effect"]["id"]
+    assert apply_resp.json()["effect"]["enabled"] is True
+
+    # Toggle off
+    toggle_resp = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["enabled"] is False
+    assert toggle_resp.json()["effect"]["enabled"] is False
+
+    # Check clip effects list reflects enabled=False
+    clip_resp = await client.get("/api/v1/effects/clip/clip-alpha")
+    assert clip_resp.status_code == 200
+    eff_item = next(e for e in clip_resp.json()["effects"] if e["id"] == effect_id)
+    assert eff_item["enabled"] is False
+
+    # Toggle back on
+    toggle_resp2 = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    assert toggle_resp2.status_code == 200
+    assert toggle_resp2.json()["enabled"] is True
+    assert toggle_resp2.json()["effect"]["enabled"] is True
+
+    # Test preview frame endpoint
+    preview_resp = await client.get("/api/v1/effects/preview-frame/clip-alpha?time_seconds=1.0")
+    assert preview_resp.status_code == 200
+    assert preview_resp.headers["content-type"] == "image/jpeg"
+    assert len(preview_resp.content) > 100
+
+
+# ===========================================================================
+# Phase 13 Multi-Layer V1/V2/V3 Track Overlay Tests
+# ===========================================================================
+
+def test_multitrack_overlay_filter_chain():
+    # 1. Standard V1/V2/V3 overlay
+    tracks = {
+        "V1": [{"label": "V1_output"}],
+        "V2": [{"label": "V2_clip", "start": 0.0, "end": 5.0}],
+        "V3": [{"label": "V3_clip", "start": 1.0, "end": 4.0, "pos_x": 100, "pos_y": 50}],
+    }
+    result = build_multitrack_overlay(tracks)
+    assert "[V1_output][V2_clip]overlay=x=0:y=0:enable='between(t,0,5)'[v12]" in result
+    assert "[v12][V3_clip]overlay=x=100:y=50:enable='between(t,1,4)'[v123]" in result
+
+    # 2. Overlay with opacity < 1.0
+    tracks_with_opacity = {
+        "V1": [{"label": "V1_output"}],
+        "V2": [{"label": "V2_clip", "start": 0.0, "end": 5.0, "opacity": 0.75}],
+        "V3": [{"label": "V3_clip", "start": 0.0, "end": 5.0, "opacity": 1.0}],
+    }
+    result_opacity = build_multitrack_overlay(tracks_with_opacity)
+    # Opacity filter check: format=yuva420p,colorchannelmixer=aa=0.75
+    assert "[V2_clip]format=yuva420p,colorchannelmixer=aa=0.75[V2_clip_alpha]" in result_opacity
+    assert "[V1_output][V2_clip_alpha]overlay=x=0:y=0:enable='between(t,0,5)'[v12]" in result_opacity
+    assert "[v12][V3_clip]overlay=x=0:y=0:enable='between(t,0,5)'[v123]" in result_opacity
+
+    # 3. Compiler method delegation
+    compiler = TimelineCompiler()
+    res_compiler = compiler.build_multitrack_overlay(tracks)
+    assert res_compiler == result
+
+
+def test_multitrack_overlay_integer_keys_and_resolved_clips():
+    compiler = TimelineCompiler()
+    tracks = {
+        0: [ResolvedClip("c0", "video", "test0.mp4", 0, 5, 5, 0, 5, 5, 0, track_index=0)],
+        1: [ResolvedClip("c1", "video", "test1.mp4", 0, 3, 3, 1, 4, 3, 0, properties={"opacity": 0.5, "pos_x": 64, "pos_y": 32}, track_index=1)],
+        2: [ResolvedClip("c2", "video", "test2.mp4", 0, 2, 2, 2, 4, 2, 0, properties={"opacity": 1.0, "position_x": 128, "position_y": 96}, track_index=2)],
+    }
+    result = compiler.build_multitrack_overlay(tracks)
+    # Track 0 -> V1, Track 1 -> V2, Track 2 -> V3
+    assert "format=yuva420p,colorchannelmixer=aa=0.5" in result
+    assert "overlay=x=64:y=32:enable='between(t,1,4)'[v12]" in result
+    assert "overlay=x=128:y=96:enable='between(t,2,4)'[v123]" in result
