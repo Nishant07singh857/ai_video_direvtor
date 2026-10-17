@@ -11,6 +11,11 @@ from app.core.timeline import normalize_timeline
 from app.models.editing import EditOperationType
 from app.services.swarm_orchestrator import BaseVideoAgent
 
+try:
+    from app.services.ai_memory import get_ai_context, record_edit_pattern
+except ImportError:
+    from backend.app.services.ai_memory import get_ai_context, record_edit_pattern
+
 logger = logging.getLogger(__name__)
 
 
@@ -127,16 +132,26 @@ class NLPEditorService(BaseVideoAgent):
         self,
         user_request: str,
         timeline: Dict[str, Any],
+        user_id: str = "default",
+        db: Optional[Any] = None,
     ) -> NLPEditResult:
         norm_timeline = normalize_timeline(timeline)
+        before_timeline_json = copy.deepcopy(norm_timeline)
+
+        # 1. Fetch AI memory context
+        try:
+            memory_context = await get_ai_context(user_id=user_id, db=db)
+        except Exception as exc:
+            logger.warning("Failed to get AI memory context: %s", exc)
+            memory_context = ""
         
-        # 1. First run deterministic rule-based parser for high precision
+        # 2. First run deterministic rule-based parser for high precision
         rule_result = self._parse_with_rules(user_request, norm_timeline)
 
-        # 2. If LLM is available, consult LLM for complex semantic reasoning
+        # 3. If LLM is available, consult LLM for complex semantic reasoning
         llm_result: Optional[NLPEditResult] = None
         try:
-            prompt = self._build_prompt(user_request, norm_timeline)
+            prompt = self._build_prompt(user_request, norm_timeline, memory_context=memory_context)
             response = await self.call_llm(prompt)
             if response and isinstance(response, dict) and "json_patch" in response:
                 llm_intent = EditIntent(**response.get("intent", {}))
@@ -163,11 +178,27 @@ class NLPEditorService(BaseVideoAgent):
         except Exception as exc:
             logger.info("NLP Editor LLM call skipped or failed, using rule-based parser: %s", exc)
 
-        # 3. If LLM produced a valid result, return it; otherwise return rule result
-        if llm_result and (llm_result.json_patch or llm_result.operations):
-            return llm_result
+        # 4. If LLM produced a valid result, return it; otherwise return rule result
+        final_result = (
+            llm_result
+            if (llm_result and (llm_result.json_patch or llm_result.operations))
+            else rule_result
+        )
 
-        return rule_result
+        # 5. After successfully applying an NL command, record edit pattern
+        if final_result and (final_result.json_patch or final_result.operations or final_result.modified_timeline):
+            try:
+                await record_edit_pattern(
+                    user_id=user_id,
+                    edit_type="nl_command",
+                    before_json=before_timeline_json,
+                    after_json=final_result.modified_timeline,
+                    db=db,
+                )
+            except Exception as exc:
+                logger.warning("Failed to record NL command edit pattern: %s", exc)
+
+        return final_result
 
     def _parse_with_rules(self, command: str, timeline: Dict[str, Any]) -> NLPEditResult:
         cmd = command.lower().strip()
@@ -326,7 +357,7 @@ class NLPEditorService(BaseVideoAgent):
             message=msg,
         )
 
-    def _build_prompt(self, user_request: str, timeline: Dict[str, Any]) -> str:
+    def _build_prompt(self, user_request: str, timeline: Dict[str, Any], memory_context: str = "") -> str:
         simplified_tracks = []
         for t_idx, track in enumerate(timeline.get("tracks", [])):
             clips_summary = [
@@ -345,35 +376,39 @@ class NLPEditorService(BaseVideoAgent):
                 "clips": clips_summary,
             })
 
-        return (
-            "You are an expert AI Video Editor that translates natural language editing commands "
-            "into RFC 6902 JSON Patch operations and structured EDL operations.\n\n"
-            f"User Command: {user_request}\n\n"
-            f"Timeline Context: {json.dumps(simplified_tracks)}\n\n"
-            "Return a valid JSON object matching this schema:\n"
-            "{\n"
-            '  "intent": {\n'
-            '    "intent_type": "shorten|speed_up|remove_content|transition|rearrange|filter|style",\n'
-            '    "description": "string",\n'
-            '    "target_elements": ["string"]\n'
-            "  },\n"
-            '  "operations": [\n'
-            '    {\n'
-            '      "target_item_id": "string or null",\n'
-            '      "operation_type": "trim|split|delete|move|add",\n'
-            '      "parameters": {}\n'
-            '    }\n'
-            "  ],\n"
-            '  "json_patch": [\n'
-            '    {\n'
-            '      "op": "add|remove|replace",\n'
-            '      "path": "/tracks/0/clips/0/properties/speed",\n'
-            '      "value": ...\n'
-            '    }\n'
-            "  ],\n"
-            '  "message": "Human readable summary of changes made"\n'
-            "}"
-        )
+        system_prompt = f"""You are an AI video editor assistant.
+User preferences and history:
+{memory_context or 'No recorded user preferences.'}
+
+Now process this editing command:
+User Command: {user_request}
+
+Timeline Context: {json.dumps(simplified_tracks)}
+
+Return a valid JSON object matching this schema:
+{{
+  "intent": {{
+    "intent_type": "shorten|speed_up|remove_content|transition|rearrange|filter|style",
+    "description": "string",
+    "target_elements": ["string"]
+  }},
+  "operations": [
+    {{
+      "target_item_id": "string or null",
+      "operation_type": "trim|split|delete|move|add",
+      "parameters": {{}}
+    }}
+  ],
+  "json_patch": [
+    {{
+      "op": "add|remove|replace",
+      "path": "/tracks/0/clips/0/properties/speed",
+      "value": ...
+    }}
+  ],
+  "message": "Human readable summary of changes made"
+}}"""
+        return system_prompt
 
 
 _nlp_editor_service: Optional[NLPEditorService] = None
