@@ -216,9 +216,23 @@ export const renderingApi = {
   getRenderPreset: (presetId: string) =>
     api.get(`/rendering/render-presets/${presetId}`),
 
-  // Phase 32B — progress polling
+  // Phase 32B — progress polling & SSE
   getJobProgress: (jobId: string) =>
     api.get(`/rendering/jobs/${jobId}/progress`),
+  createJob: (timelineId: string, presetName: string) =>
+    apiCall('/api/v1/rendering/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ timeline_id: timelineId, preset_name: presetName }),
+    }),
+  cancelJob: (jobId: string) =>
+    apiCall(`/api/v1/rendering/jobs/${jobId}/cancel`, { method: 'POST' }),
+  getProgress: (jobId: string) =>
+    apiCall(`/api/v1/rendering/jobs/${jobId}/progress`),
+  // SSE stream URL (not a fetch - used with EventSource directly):
+  progressStreamUrl: (jobId: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, '') || '';
+    return `${base}/api/v1/rendering/jobs/${jobId}/progress-stream`;
+  },
 };
 
 // Template-first editing API. The project-scoped endpoint keeps both the

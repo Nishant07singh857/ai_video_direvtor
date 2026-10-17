@@ -4,11 +4,14 @@ Handles preview/export job creation, status, download, and management.
 """
 
 import os
+import asyncio
+import json
 from uuid import UUID
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, status, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -587,3 +590,100 @@ async def get_render_job_progress(
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,
         "error_message": job.error_message,
     }
+
+
+class CreateJobRequest(BaseModel):
+    timeline_id: str
+    preset_name: str
+
+
+@router.post("/jobs", status_code=status.HTTP_201_CREATED)
+async def create_rendering_job(
+    body: CreateJobRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        t_uuid = UUID(body.timeline_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid timeline_id format")
+
+    timeline_res = await db.execute(select(Timeline).where(Timeline.id == t_uuid))
+    timeline = timeline_res.scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+
+    # Find preset matching body.preset_name or default
+    preset_res = await db.execute(select(RenderPreset).where(RenderPreset.name.ilike(f"%{body.preset_name}%")))
+    preset = preset_res.scalars().first()
+    preset_id = preset.id if preset else None
+
+    export_service = get_export_service()
+    result = await export_service.create_export_job(
+        project_id=timeline.project_id,
+        timeline_id=timeline.id,
+        user_id=current_user.id,
+        preset_id=preset_id,
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.error)
+
+    job_id = str(result.render_job.id)
+    return {
+        "job_id": job_id,
+        "render_job_id": job_id,
+        "status": "queued",
+        "preset_name": body.preset_name,
+    }
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job_endpoint(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(RenderJob).where(RenderJob.id == job_id))
+    job = result.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Render job not found")
+
+    render_job_service = get_render_job_service()
+    await render_job_service.cancel_job(job_id, job.project_id)
+    return {"status": "cancelled", "job_id": str(job_id)}
+
+
+@router.get("/jobs/{job_id}/progress-stream")
+async def stream_render_job_progress(
+    job_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    async def event_generator():
+        while True:
+            if await request.is_disconnected():
+                break
+            result = await db.execute(select(RenderJob).where(RenderJob.id == job_id))
+            job = result.scalar_one_or_none()
+            if not job:
+                yield f"data: {json.dumps({'error': 'Job not found', 'status': 'failed'})}\n\n"
+                break
+
+            progress_frac = max(0.0, min(1.0, (job.progress or 0) / 100.0))
+            payload = {
+                "job_id": str(job.id),
+                "status": job.status.value,
+                "progress": round(progress_frac, 4),
+                "progress_pct": job.progress,
+                "current_frame": int(job.progress * 30 / 100) if job.progress else 0,
+                "estimated_remaining": max(0, int(10 * (1.0 - progress_frac))) if job.status == RenderJobStatus.RUNNING else None,
+                "output_url": f"/api/v1/rendering/projects/{job.project_id}/renders/{job.id}/download" if job.status == RenderJobStatus.COMPLETED else None,
+                "error_message": job.error_message,
+            }
+            yield f"data: {json.dumps(payload)}\n\n"
+            if job.status in (RenderJobStatus.COMPLETED, RenderJobStatus.FAILED, RenderJobStatus.CANCELLED):
+                break
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+

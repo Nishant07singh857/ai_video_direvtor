@@ -1,398 +1,516 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Check, Download, Youtube, Instagram, Twitter, Music, Film, Smartphone } from 'lucide-react';
-import { Button } from '@/components/Button';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { X, Check, Download, AlertCircle, Loader2, Ban } from 'lucide-react';
 import { renderingApi } from '@/lib/api';
-import { RenderPreset, RenderPresetPlatform } from '@/types';
-import { cn } from '@/lib/utils';
-import { useFocusTrap } from '@/lib/useFocusTrap';
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface ProgressData {
-  job_id: string;
-  status: string;
-  progress: number;       // 0.0–1.0
-  progress_pct: number;   // 0–100
-  current_frame: number | null;
-  fps: number;
-  estimated_remaining: number | null;
-  error_message: string | null;
+export interface ExportPresetConfig {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  badge: string;
+  aspect: string;
 }
 
-interface ExportModalProps {
+export const EXPORT_PRESETS: ExportPresetConfig[] = [
+  {
+    id: 'youtube_1080p',
+    name: 'YouTube 1080p',
+    icon: '🎬',
+    description: '1920×1080 Full HD • 16:9 • High Quality H.264',
+    badge: '1080p',
+    aspect: '16:9',
+  },
+  {
+    id: 'youtube_4k',
+    name: 'YouTube 4K',
+    icon: '4K',
+    description: '3840×2160 Ultra HD • 16:9 • Master Render',
+    badge: 'UHD 4K',
+    aspect: '16:9',
+  },
+  {
+    id: 'instagram_reels',
+    name: 'Instagram Reels',
+    icon: '📱',
+    description: '1080×1920 Vertical • 9:16 • Mobile Feed Optimized',
+    badge: 'Reels',
+    aspect: '9:16',
+  },
+  {
+    id: 'tiktok',
+    name: 'TikTok',
+    icon: '🎵',
+    description: '1080×1920 Vertical • 9:16 • Fast Bitrate & Audio',
+    badge: 'TikTok',
+    aspect: '9:16',
+  },
+  {
+    id: 'twitter',
+    name: 'Twitter / X',
+    icon: '🐦',
+    description: '1280×720 Streamlined • Web & Feed Friendly',
+    badge: 'X / Twitter',
+    aspect: '16:9',
+  },
+  {
+    id: 'podcast_audio',
+    name: 'Podcast Audio',
+    icon: '🎙',
+    description: 'Stereo Audio Mixdown • 320 kbps MP3 / AAC',
+    badge: 'Audio Only',
+    aspect: 'Audio',
+  },
+];
+
+export interface ProgressStreamPayload {
+  job_id?: string;
+  status?: string;
+  progress?: number;
+  progress_pct?: number;
+  current_frame?: number | null;
+  estimated_remaining?: number | null;
+  output_url?: string | null;
+  error_message?: string | null;
+}
+
+export interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  /** Called when user clicks Start Export — receives the selected presetId */
-  onExport: (presetId: string) => Promise<string | void>;
+  timelineId?: string;
   projectId?: string;
+  onExport?: (presetId: string) => Promise<string | void>;
   isLoading?: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const PLATFORM_ICONS: Record<string, React.ReactNode> = {
-  youtube: <Youtube className="h-5 w-5 text-red-500" />,
-  instagram: <Instagram className="h-5 w-5 text-pink-500" />,
-  shorts: <Smartphone className="h-5 w-5 text-green-500" />,
-  reels: <Smartphone className="h-5 w-5 text-purple-500" />,
-  generic: <Film className="h-5 w-5 text-blue-400" />,
-  custom: <Film className="h-5 w-5 text-gray-400" />,
-  tiktok: <Music className="h-5 w-5 text-teal-400" />,
-  twitter: <Twitter className="h-5 w-5 text-sky-400" />,
-};
-
-function getPlatformLabel(platform: RenderPresetPlatform | string): string {
-  switch (platform) {
-    case 'youtube':   return 'YouTube';
-    case 'instagram': return 'Instagram';
-    case 'shorts':    return 'Shorts/Reels';
-    case 'reels':     return 'Reels';
-    case 'generic':   return 'Generic';
-    case 'custom':    return 'Custom';
-    default:          return platform;
-  }
-}
-
-function getPlatformColor(platform: RenderPresetPlatform | string): string {
-  switch (platform) {
-    case 'youtube':   return 'bg-red-100 text-red-700';
-    case 'instagram': return 'bg-pink-100 text-pink-700';
-    case 'shorts':    return 'bg-green-100 text-green-700';
-    case 'reels':     return 'bg-purple-100 text-purple-700';
-    case 'generic':   return 'bg-blue-100 text-blue-700';
-    case 'custom':    return 'bg-gray-100 text-gray-700';
-    default:          return 'bg-gray-100 text-gray-700';
-  }
-}
-
-function formatSeconds(secs: number): string {
-  if (secs < 60) return `${Math.round(secs)}s`;
-  const m = Math.floor(secs / 60);
-  const s = Math.round(secs % 60);
-  return `${m}m ${s}s`;
-}
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
-export function ExportModal({ isOpen, onClose, onExport, projectId, isLoading }: ExportModalProps) {
-  const [presets, setPresets] = useState<RenderPreset[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-
-  // Progress state
+export const ExportModal: React.FC<ExportModalProps> = ({
+  isOpen,
+  onClose,
+  timelineId = '',
+  projectId = '',
+  onExport,
+  isLoading: propLoading = false,
+}) => {
+  const [selectedPreset, setSelectedPreset] = useState<string>('youtube_1080p');
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [progress, setProgress] = useState<ProgressData | null>(null);
-  const pollRef = useRef<NodeJS.Timeout | null>(null);
+  const [status, setStatus] = useState<'idle' | 'starting' | 'rendering' | 'completed' | 'failed' | 'cancelled'>('idle');
+  const [progress, setProgress] = useState<number>(0);
+  const [currentFrame, setCurrentFrame] = useState<number | null>(null);
+  const [estimatedRemaining, setEstimatedRemaining] = useState<number | null>(null);
+  const [outputUrl, setOutputUrl] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
 
-  const modalRef = useFocusTrap(isOpen);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // ------------------------------------------------------------------
-  // Load presets
-  // ------------------------------------------------------------------
-  useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !exporting) onClose();
-    };
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      loadPresets().catch(console.error);
+  // 7. Cleanup EventSource & poll timers on modal close or unmount
+  const cleanupStream = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
     }
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose, exporting]);
-
-  const loadPresets = async () => {
-    try {
-      const response = await renderingApi.listRenderPresets();
-      setPresets(response.data.presets);
-      const defaultPreset = response.data.presets.find((p: RenderPreset) => p.is_default);
-      if (defaultPreset) {
-        setSelectedPresetId(defaultPreset.id);
-      } else if (response.data.presets.length > 0) {
-        setSelectedPresetId(response.data.presets[0].id);
-      }
-    } catch (err) {
-      console.error('Failed to load presets:', err);
-      setError('Failed to load export presets');
-    }
-  };
-
-  // ------------------------------------------------------------------
-  // Progress polling (every 2 seconds while running)
-  // ------------------------------------------------------------------
-  const stopPolling = useCallback(() => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
   }, []);
 
-  const startPolling = useCallback((jobId: string) => {
-    stopPolling();
-    pollRef.current = setInterval(async () => {
-      try {
-        const res = await renderingApi.getJobProgress(jobId);
-        const data: ProgressData = res.data;
-        setProgress(data);
-
-        // Stop polling when job finishes
-        if (['completed', 'failed', 'cancelled'].includes(data.status)) {
-          stopPolling();
-        }
-      } catch (err) {
-        console.error('Progress poll failed:', err);
-      }
-    }, 2000);
-  }, [stopPolling]);
-
-  // Clean up on unmount
-  useEffect(() => () => stopPolling(), [stopPolling]);
-
-  // ------------------------------------------------------------------
-  // Download helper
-  // ------------------------------------------------------------------
-  const handleDownload = useCallback(async () => {
-    if (!activeJobId || !projectId) return;
-    try {
-      const res = await renderingApi.downloadRender(projectId, activeJobId);
-      const url = URL.createObjectURL(new Blob([res.data as BlobPart]));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `export_${activeJobId}.mp4`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError('Download failed. Please try again.');
-    }
-  }, [activeJobId, projectId]);
-
-  // ------------------------------------------------------------------
-  // Start export
-  // ------------------------------------------------------------------
-  const handleExport = useCallback(async () => {
-    if (!selectedPresetId) return;
-    setError(null);
-    setExporting(true);
-    setProgress(null);
-
-    try {
-      const result = await onExport(selectedPresetId);
-      // If onExport returns a job_id string, start polling
-      if (typeof result === 'string' && result) {
-        setActiveJobId(result);
-        startPolling(result);
-      }
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Export failed. Please try again.');
-      setExporting(false);
-    }
-  }, [selectedPresetId, onExport, startPolling]);
-
-  // Stop "exporting" spinner once job completes/fails
   useEffect(() => {
-    if (progress && ['completed', 'failed', 'cancelled'].includes(progress.status)) {
-      setExporting(false);
+    if (!isOpen) {
+      cleanupStream();
+      setStatus('idle');
+      setProgress(0);
+      setCurrentFrame(null);
+      setEstimatedRemaining(null);
+      setOutputUrl(null);
+      setErrorMessage(null);
+      setActiveJobId(null);
+      setIsCancelling(false);
     }
-  }, [progress]);
+    return () => cleanupStream();
+  }, [isOpen, cleanupStream]);
+
+  // Fallback poller if EventSource is unavailable or errors
+  const startFallbackPolling = useCallback((jobId: string) => {
+    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    pollTimerRef.current = setInterval(async () => {
+      try {
+        const res = await renderingApi.getProgress(jobId);
+        const data: ProgressStreamPayload = res.data || res;
+        handleProgressUpdate(data);
+      } catch (e) {
+        console.error('Fallback poll error:', e);
+      }
+    }, 1500);
+  }, []);
+
+  const handleProgressUpdate = useCallback((data: ProgressStreamPayload) => {
+    const rawStatus = (data.status || '').toLowerCase();
+    const frac = data.progress != null
+      ? data.progress
+      : (data.progress_pct != null ? data.progress_pct / 100 : 0);
+
+    setProgress(Math.min(1, Math.max(0, frac)));
+
+    if (data.current_frame !== undefined) {
+      setCurrentFrame(data.current_frame);
+    }
+    if (data.estimated_remaining !== undefined) {
+      setEstimatedRemaining(data.estimated_remaining);
+    }
+    if (data.output_url) {
+      setOutputUrl(data.output_url);
+    }
+    if (data.error_message) {
+      setErrorMessage(data.error_message);
+    }
+
+    if (rawStatus === 'completed') {
+      setStatus('completed');
+      setProgress(1.0);
+      cleanupStream();
+    } else if (rawStatus === 'failed') {
+      setStatus('failed');
+      setErrorMessage(data.error_message || 'Rendering failed during processing.');
+      cleanupStream();
+    } else if (rawStatus === 'cancelled') {
+      setStatus('cancelled');
+      cleanupStream();
+    } else {
+      setStatus('rendering');
+    }
+  }, [cleanupStream]);
+
+  // 3. Connect SSE stream: new EventSource(`/api/v1/rendering/jobs/${jobId}/progress-stream`)
+  const connectSSE = useCallback((jobId: string) => {
+    cleanupStream();
+    const streamUrl = renderingApi.progressStreamUrl(jobId);
+
+    try {
+      const es = new EventSource(streamUrl);
+      eventSourceRef.current = es;
+
+      es.onmessage = (event) => {
+        try {
+          const data: ProgressStreamPayload = JSON.parse(event.data);
+          handleProgressUpdate(data);
+        } catch (err) {
+          console.error('Failed to parse SSE payload:', err);
+        }
+      };
+
+      es.onerror = (err) => {
+        console.warn('SSE encountered an error, falling back to HTTP polling:', err);
+        cleanupStream();
+        startFallbackPolling(jobId);
+      };
+    } catch (err) {
+      console.warn('Could not initialize EventSource, using fallback polling:', err);
+      startFallbackPolling(jobId);
+    }
+  }, [cleanupStream, handleProgressUpdate, startFallbackPolling]);
+
+  // 2. On Export click: POST /api/v1/rendering/jobs {timeline_id, preset_name}
+  const handleStartExport = async () => {
+    setStatus('starting');
+    setErrorMessage(null);
+    setProgress(0);
+    setCurrentFrame(null);
+    setEstimatedRemaining(null);
+
+    try {
+      let jobId: string | null = null;
+      if (timelineId) {
+        const res = await renderingApi.createJob(timelineId, selectedPreset);
+        const data = res.data || res;
+        jobId = data.job_id || data.render_job_id || (typeof data === 'string' ? data : null);
+      }
+
+      if (!jobId && onExport) {
+        const customResult = await onExport(selectedPreset);
+        if (typeof customResult === 'string' && customResult) {
+          jobId = customResult;
+        }
+      }
+
+      if (!jobId) {
+        throw new Error('No job ID returned from render service.');
+      }
+
+      setActiveJobId(jobId);
+      setStatus('rendering');
+      connectSSE(jobId);
+    } catch (err: any) {
+      console.error('Export job creation failed:', err);
+      setStatus('failed');
+      setErrorMessage(err?.response?.data?.detail || err?.message || 'Failed to start export job');
+    }
+  };
+
+  // 4. Cancel button during render -> POST /api/v1/rendering/jobs/{jobId}/cancel
+  const handleCancelRender = async () => {
+    if (!activeJobId) return;
+    setIsCancelling(true);
+    cleanupStream();
+    try {
+      await renderingApi.cancelJob(activeJobId);
+      setStatus('cancelled');
+    } catch (err: any) {
+      console.error('Failed to cancel render job:', err);
+      setErrorMessage(err?.response?.data?.detail || 'Failed to cancel job');
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
+  const handleRetry = () => {
+    cleanupStream();
+    setStatus('idle');
+    setErrorMessage(null);
+    setProgress(0);
+    setActiveJobId(null);
+  };
 
   if (!isOpen) return null;
 
-  const isComplete = progress?.status === 'completed';
-  const isFailed = progress?.status === 'failed';
-  const isRunning = exporting || progress?.status === 'running';
+  const isBusy = status === 'starting' || status === 'rendering' || propLoading;
+  const progressPercent = Math.round(progress * 100);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      onClick={!isRunning ? onClose : undefined}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div
-        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-modal-title"
-        className="bg-white rounded-lg shadow-xl max-w-lg w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col"
-        onClick={(e) => e.stopPropagation()}
+        className="bg-neutral-900 border border-neutral-800 rounded-xl max-w-xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b">
-          <h3 id="export-modal-title" className="text-lg font-semibold">
-            Export Settings
-          </h3>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close modal" disabled={isRunning}>
-            <X className="h-5 w-5" aria-hidden="true" />
-          </Button>
+        <div className="px-5 py-4 bg-neutral-950 border-b border-neutral-800 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <span className="text-xl">🎬</span>
+            <div>
+              <h2 id="export-modal-title" className="text-sm font-semibold text-neutral-100">
+                Export Timeline
+              </h2>
+              <p className="text-[11px] text-neutral-400">
+                Select an optimized preset to encode and download your final cut.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            disabled={isBusy}
+            aria-label="Close export modal"
+            className="p-1 text-neutral-400 hover:text-neutral-200 disabled:opacity-40 rounded hover:bg-neutral-800"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        {/* Preset List — only when not exporting */}
-        {!isRunning && !isComplete && !isFailed && (
-          <div className="p-4 space-y-2 overflow-y-auto flex-1">
-            {error && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
-                {error}
+        {/* Modal Body */}
+        <div className="p-5 overflow-y-auto flex-1 space-y-4">
+          {/* Error Message */}
+          {errorMessage && (
+            <div className="p-3 bg-red-950/40 border border-red-800 rounded-lg text-red-300 text-xs flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <span className="font-semibold block">Export Error</span>
+                <span>{errorMessage}</span>
               </div>
-            )}
+            </div>
+          )}
 
-            <div className="space-y-2">
-              {presets.map((preset) => (
-                <label
-                  key={preset.id}
-                  className={cn(
-                    'flex items-center gap-3 p-3 border rounded-lg cursor-pointer transition-colors',
-                    selectedPresetId === preset.id
-                      ? 'border-primary-500 bg-primary-50'
-                      : 'border-gray-200 hover:border-gray-300'
-                  )}
-                >
-                  <input
-                    type="radio"
-                    name="export-preset"
-                    value={preset.id}
-                    checked={selectedPresetId === preset.id}
-                    onChange={() => setSelectedPresetId(preset.id)}
-                    className="text-primary-600 focus:ring-primary-500"
-                  />
-
-                  {/* Platform icon */}
-                  <span className="flex-shrink-0">
-                    {PLATFORM_ICONS[preset.platform] ?? PLATFORM_ICONS['generic']}
-                  </span>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium truncate">{preset.name}</span>
-                      <span className={cn('px-1.5 py-0.5 text-xs rounded', getPlatformColor(preset.platform))}>
-                        {getPlatformLabel(preset.platform)}
-                      </span>
-                      {preset.is_default && (
-                        <span className="px-1.5 py-0.5 text-xs bg-primary-100 text-primary-700 rounded">
-                          Default
+          {/* 1. Preset Selector Cards (when idle / failed / cancelled) */}
+          {(status === 'idle' || status === 'failed' || status === 'cancelled') && (
+            <div className="space-y-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-neutral-400 block">
+                Choose Preset
+              </span>
+              <div className="grid grid-cols-2 gap-2.5">
+                {EXPORT_PRESETS.map((preset) => {
+                  const isSelected = selectedPreset === preset.id;
+                  return (
+                    <div
+                      key={preset.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedPreset(preset.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedPreset(preset.id);
+                        }
+                      }}
+                      className={`
+                        flex flex-col p-3 rounded-lg border text-left cursor-pointer transition-all select-none
+                        ${isSelected
+                          ? 'bg-blue-950/40 border-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.25)] ring-1 ring-blue-500'
+                          : 'bg-neutral-850 hover:bg-neutral-800 border-neutral-800 hover:border-neutral-700'}
+                      `}
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base font-bold text-neutral-200" title={preset.name}>
+                            {preset.icon}
+                          </span>
+                          <span className="text-xs font-semibold text-neutral-100 truncate">
+                            {preset.name}
+                          </span>
+                        </div>
+                        {isSelected && (
+                          <div className="w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-neutral-400 leading-tight mb-2 flex-1">
+                        {preset.description}
+                      </p>
+                      <div className="flex items-center gap-2 mt-auto">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-neutral-800 text-neutral-300">
+                          {preset.aspect}
                         </span>
-                      )}
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-neutral-800 text-blue-400">
+                          {preset.badge}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-sm text-gray-500 mt-1">
-                      {preset.width && preset.height
-                        ? `${preset.width}×${preset.height} @ ${preset.fps}fps • CRF ${preset.crf} • ${preset.video_codec} / ${preset.audio_codec}`
-                        : `Audio only • ${preset.audio_codec} ${preset.audio_bitrate}`}
-                    </div>
-                  </div>
-                  {selectedPresetId === preset.id && (
-                    <Check className="h-5 w-5 text-primary-600" />
-                  )}
-                </label>
-              ))}
-            </div>
-
-            {presets.length === 0 && (
-              <div className="text-center py-8 text-gray-500">No export presets available</div>
-            )}
-          </div>
-        )}
-
-        {/* Progress section — shown during + after export */}
-        {(isRunning || isComplete || isFailed) && (
-          <div className="p-6 flex-1 flex flex-col items-center justify-center gap-4">
-            {/* Status icon */}
-            <div className="text-4xl">
-              {isComplete ? '✅' : isFailed ? '❌' : '⏳'}
-            </div>
-
-            <p className="font-semibold text-lg text-gray-800">
-              {isComplete
-                ? 'Export Complete!'
-                : isFailed
-                ? 'Export Failed'
-                : 'Exporting…'}
-            </p>
-
-            {/* Progress bar */}
-            <div className="w-full">
-              <div className="flex justify-between text-sm text-gray-500 mb-1">
-                <span>{progress ? `${progress.progress_pct}%` : '0%'}</span>
-                {progress?.estimated_remaining != null && !isComplete && !isFailed && (
-                  <span>~{formatSeconds(progress.estimated_remaining)} remaining</span>
-                )}
-              </div>
-              <div className="w-full bg-gray-200 rounded-full h-3 overflow-hidden">
-                <div
-                  className={cn(
-                    'h-3 rounded-full transition-all duration-500',
-                    isComplete ? 'bg-green-500' : isFailed ? 'bg-red-500' : 'bg-blue-500'
-                  )}
-                  style={{ width: `${progress?.progress_pct ?? (isRunning ? 5 : 0)}%` }}
-                />
+                  );
+                })}
               </div>
             </div>
+          )}
 
-            {/* Detailed stats */}
-            {progress && !isComplete && !isFailed && (
-              <div className="grid grid-cols-2 gap-3 text-sm text-gray-600 w-full">
-                {progress.current_frame != null && (
-                  <div className="bg-gray-50 rounded p-2">
-                    <div className="text-xs text-gray-400 uppercase">Frame</div>
-                    <div className="font-mono font-semibold">{progress.current_frame}</div>
-                  </div>
+          {/* 3. Progress Section with SSE Stream & Progress Bar */}
+          {(status === 'starting' || status === 'rendering' || status === 'completed') && (
+            <div className="p-6 bg-neutral-950/80 border border-neutral-800 rounded-xl flex flex-col items-center justify-center gap-4 text-center">
+              {/* Header Icon / Status */}
+              <div className="w-12 h-12 rounded-full flex items-center justify-center bg-neutral-800 border border-neutral-700">
+                {status === 'completed' ? (
+                  <Check className="w-6 h-6 text-emerald-400" />
+                ) : (
+                  <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
                 )}
-                <div className="bg-gray-50 rounded p-2">
-                  <div className="text-xs text-gray-400 uppercase">FPS</div>
-                  <div className="font-mono font-semibold">{progress.fps}</div>
+              </div>
+
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-100">
+                  {status === 'completed'
+                    ? 'Export Complete!'
+                    : status === 'starting'
+                    ? 'Initializing Render Job…'
+                    : 'Rendering In Progress…'}
+                </h3>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  {status === 'completed'
+                    ? 'Your timeline has been fully rendered and is ready for download.'
+                    : `Encoding with ${EXPORT_PRESETS.find(p => p.id === selectedPreset)?.name || selectedPreset}`}
+                </p>
+              </div>
+
+              {/* Progress Bar Container */}
+              <div className="w-full space-y-2 mt-2">
+                <div className="flex items-center justify-between text-xs font-mono text-neutral-300">
+                  <span className="font-semibold text-blue-400">{progressPercent}%</span>
+                  <span>{progressPercent === 100 ? 'Finalized' : 'Encoding frames'}</span>
+                </div>
+
+                <div className="w-full bg-neutral-800 rounded-full h-3 overflow-hidden border border-neutral-700/60 p-0.5">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ease-out ${
+                      status === 'completed'
+                        ? 'bg-emerald-500'
+                        : 'bg-gradient-to-r from-blue-500 via-indigo-500 to-emerald-400'
+                    }`}
+                    style={{ width: `${Math.max(5, progressPercent)}%` }}
+                  />
+                </div>
+
+                {/* Sub-bar metrics: Frame & Est. remaining */}
+                <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400 pt-1">
+                  <span>
+                    Frame: <strong className="text-neutral-200">{currentFrame ?? '0'}</strong>
+                  </span>
+                  <span>
+                    Est. remaining:{' '}
+                    <strong className="text-neutral-200">
+                      {estimatedRemaining != null ? `${estimatedRemaining}s` : (status === 'completed' ? '0s' : 'Calculating…')}
+                    </strong>
+                  </span>
                 </div>
               </div>
-            )}
 
-            {isFailed && progress?.error_message && (
-              <div className="w-full p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm">
-                {progress.error_message}
-              </div>
-            )}
-
-            {/* Download button — appears on completion */}
-            {isComplete && (
-              <Button
-                onClick={handleDownload}
-                className="flex items-center gap-2"
-              >
-                <Download className="h-4 w-4" />
-                Download Video
-              </Button>
-            )}
-          </div>
-        )}
+              {/* 5. Download Button on Completed */}
+              {status === 'completed' && (
+                <div className="pt-2 w-full flex justify-center">
+                  <a
+                    href={outputUrl || `/api/v1/rendering/projects/${projectId}/renders/${activeJobId}/download`}
+                    download={`render_${selectedPreset}_${Date.now()}.mp4`}
+                    className="flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs rounded-lg transition-colors shadow-lg shadow-emerald-950"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Rendered Video</span>
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Footer */}
-        <div className="p-4 border-t flex gap-2 justify-end">
-          <Button
-            variant="outline"
-            onClick={onClose}
-            disabled={isRunning}
-          >
-            {isComplete || isFailed ? 'Close' : 'Cancel'}
-          </Button>
+        <div className="px-5 py-3.5 bg-neutral-950 border-t border-neutral-800 flex items-center justify-between">
+          <div className="text-[11px] font-mono text-neutral-500">
+            {activeJobId ? `Job ID: ${activeJobId.slice(0, 8)}` : 'Preset selected'}
+          </div>
 
-          {!isRunning && !isComplete && !isFailed && (
-            <Button
-              onClick={handleExport}
-              disabled={isLoading || !selectedPresetId}
-            >
-              {isLoading ? (
-                <>
-                  <span className="animate-spin mr-1">⏳</span> Exporting…
-                </>
-              ) : (
-                'Start Export'
-              )}
-            </Button>
-          )}
+          <div className="flex items-center gap-2">
+            {/* Cancel Button during Render */}
+            {(status === 'starting' || status === 'rendering') && (
+              <button
+                onClick={handleCancelRender}
+                disabled={isCancelling}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-800 hover:bg-red-950/40 hover:text-red-400 hover:border-red-800 border border-neutral-700 text-neutral-300 rounded text-xs font-medium transition-colors"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>{isCancelling ? 'Cancelling…' : 'Cancel Render'}</span>
+              </button>
+            )}
+
+            {/* Retry Button on Failed / Cancelled */}
+            {(status === 'failed' || status === 'cancelled') && (
+              <button
+                onClick={handleRetry}
+                className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 rounded text-xs font-medium transition-colors"
+              >
+                Choose Another Preset
+              </button>
+            )}
+
+            {/* Close Button */}
+            {!isBusy && (
+              <button
+                onClick={onClose}
+                className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded text-xs font-medium transition-colors"
+              >
+                {status === 'completed' ? 'Done' : 'Close'}
+              </button>
+            )}
+
+            {/* Start Export Button (when idle) */}
+            {status === 'idle' && (
+              <button
+                onClick={handleStartExport}
+                disabled={!selectedPreset}
+                className="flex items-center gap-1.5 px-4 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded text-xs font-medium transition-colors shadow-sm"
+              >
+                <span>Start Export</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
   );
-}
+};
