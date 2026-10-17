@@ -513,8 +513,20 @@ export const multicamApi = {
 };
 
 // Project Versions API (Phase 21)
+export const versionsApi = {
+  list: (projectId: string) => apiCall(`/api/v1/projects/${projectId}/versions`),
+  create: (projectId: string, label: string, timelineId: string) =>
+    apiCall(`/api/v1/projects/${projectId}/versions`, {
+      method: 'POST',
+      body: JSON.stringify({ label, timeline_id: timelineId }),
+    }),
+  restore: (projectId: string, versionId: string) =>
+    apiCall(`/api/v1/projects/${projectId}/versions/${versionId}/restore`, { method: 'POST' }),
+};
+
 export const projectVersionsApi = {
-  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string }) =>
+  ...versionsApi,
+  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string; label?: string; timeline_id?: string }) =>
     api.post(`/projects/${projectId}/versions`, data || {}),
   listVersions: (projectId: string) =>
     api.get(`/projects/${projectId}/versions`),
