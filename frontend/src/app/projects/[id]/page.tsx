@@ -8,7 +8,7 @@ import {
   Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Sparkles, Upload,
   Wand2, X,
 } from 'lucide-react';
-import { aiDirectorApi, mediaApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
+import { aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
 import { Timeline } from '@/components/timeline';
 import { RenderJobList } from '@/components/rendering/RenderJobList';
 import { useProjectStore } from '@/lib/store';
@@ -20,10 +20,13 @@ import {
 
 import { SemanticSearchPanel } from '@/components/search/SemanticSearchPanel';
 import { NLCommandBar } from '@/components/editor/NLCommandBar';
+import { AngleViewer } from '@/components/multicam/AngleViewer';
+import { HistoryPanel } from '@/components/project/HistoryPanel';
+import { ExportModal } from '@/components/rendering/ExportModal';
 
 type Monitor = 'program' | 'source';
-type BinMode = 'media' | 'reference' | 'search';
-type InspectorTab = 'timeline' | 'color' | 'audio' | 'render';
+type BinMode = 'media' | 'reference' | 'search' | 'multicam';
+type InspectorTab = 'timeline' | 'history' | 'color' | 'audio' | 'render';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
   return <div className="director-notice error" role="alert"><AlertCircle size={15} /><span className="flex-1">{children}</span>{onRetry && <button className="director-btn" onClick={onRetry}>Retry</button>}</div>;
@@ -51,6 +54,7 @@ export default function ProjectDetailPage() {
   const [binMode, setBinMode] = useState<BinMode>('media');
   const [monitor, setMonitor] = useState<Monitor>('program');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('timeline');
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [mediaLoading, setMediaLoading] = useState(false);
   const [pageError, setPageError] = useState('');
@@ -245,7 +249,7 @@ export default function ProjectDetailPage() {
       <div className="hidden items-center gap-3 lg:flex"><span className="director-muted text-[11px]">{media.length} media · {timelines.length} versions</span><Badge status={project.status} /></div>
       <button className="director-btn" onClick={() => void fetchTimelines()} disabled={isLoading}><RefreshCw size={14} /> Refresh</button>
       <button className="director-btn" onClick={() => void runDirector()} disabled={aiRunning || media.length === 0}>{aiRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} {aiRunning ? 'Analysing…' : 'AI auto edit'}</button>
-      <button className="director-btn primary" onClick={() => void queueExport()} disabled={!selectedTimeline || !selectedPresetId || renderingExport}>{renderingExport ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Export</button>
+      <button className="director-btn primary" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}><MonitorPlay size={14} /> Export</button>
     </header>
     {pageError && <ErrorNotice onRetry={() => void loadProject()}>{pageError}</ErrorNotice>}
     {aiMessage && <div className={`director-notice ${aiMessage.includes('failed') || aiMessage.includes('could not') ? 'error' : ''}`}><Sparkles size={15} />{aiMessage}</div>}
@@ -263,6 +267,7 @@ export default function ProjectDetailPage() {
           <button aria-pressed={binMode === 'media'} onClick={() => setBinMode('media')}>All media</button>
           <button aria-pressed={binMode === 'reference'} onClick={() => setBinMode('reference')}>Reference edit</button>
           <button aria-pressed={binMode === 'search'} onClick={() => setBinMode('search')}>Search</button>
+          <button aria-pressed={binMode === 'multicam'} onClick={() => setBinMode('multicam')}>Multicam</button>
         </div>
         {binMode === 'media' ? (
           <div className="director-media">
@@ -274,9 +279,17 @@ export default function ProjectDetailPage() {
           </div>
         ) : binMode === 'reference' ? (
           <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />
-        ) : (
+        ) : binMode === 'search' ? (
           <div className="p-2 h-[calc(100%-80px)]">
             <SemanticSearchPanel projectId={projectId} onSeek={handleSeek} className="h-full border-0 shadow-none bg-transparent" />
+          </div>
+        ) : (
+          <div className="p-2 h-[calc(100%-80px)] overflow-y-auto">
+            <AngleViewer
+              projectId={projectId}
+              timelineId={selectedTimeline?.id}
+              onFlattenToTimeline={() => void fetchTimelines()}
+            />
           </div>
         )}
       </aside>
@@ -293,11 +306,42 @@ export default function ProjectDetailPage() {
       <aside className="director-panel director-inspector">
         <div className="director-panel-title"><h2>Inspector</h2><span className="director-muted text-[10px]">canonical fields only</span></div>
         <div className="director-panel-body">
-          <div className="director-tabs mb-4"><button aria-pressed={inspectorTab === 'timeline'} onClick={() => setInspectorTab('timeline')}>Timeline</button><button aria-pressed={inspectorTab === 'color'} onClick={() => setInspectorTab('color')}>Color</button><button aria-pressed={inspectorTab === 'audio'} onClick={() => setInspectorTab('audio')}>Audio</button><button aria-pressed={inspectorTab === 'render'} onClick={() => setInspectorTab('render')}>Jobs</button></div>
+          <div className="director-tabs mb-4">
+            <button aria-pressed={inspectorTab === 'timeline'} onClick={() => setInspectorTab('timeline')}>Timeline</button>
+            <button aria-pressed={inspectorTab === 'history'} onClick={() => setInspectorTab('history')}>History</button>
+            <button aria-pressed={inspectorTab === 'color'} onClick={() => setInspectorTab('color')}>Color</button>
+            <button aria-pressed={inspectorTab === 'audio'} onClick={() => setInspectorTab('audio')}>Audio</button>
+            <button aria-pressed={inspectorTab === 'render'} onClick={() => setInspectorTab('render')}>Jobs</button>
+          </div>
           {inspectorTab === 'timeline' && <TimelineInspector timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
+          {inspectorTab === 'history' && (
+            <HistoryPanel
+              projectId={projectId}
+              timelineId={selectedTimeline?.id}
+              onTimelineRefresh={() => void fetchTimelines()}
+            />
+          )}
           {inspectorTab === 'color' && <SettingsInspector title="Color settings" hint="Saved to timeline_json.color_settings" saving={settingsSaving} fields={[['brightness', color.brightness ?? 0, -100, 100], ['contrast', color.contrast ?? 0, -100, 100], ['saturation', color.saturation ?? 0, -100, 100]].map(([key, value, min, max]) => ({ key: key as string, value: Number(value), min: Number(min), max: Number(max) }))} onChange={(key, value) => void saveSettings({ color_settings: { ...color, [key]: value } })} />}
           {inspectorTab === 'audio' && <AudioInspector settings={audio} saving={settingsSaving} onChange={(key, value) => void saveSettings({ audio_settings: { ...audio, [key]: value } })} />}
-          {inspectorTab === 'render' && <div className="space-y-5"><div><label className="director-label" htmlFor="preset">Export preset</label><select id="preset" className="director-input" value={selectedPresetId} onChange={event => setSelectedPresetId(event.target.value)}><option value="">Select a preset…</option>{presets.map(preset => <option key={preset.id} value={preset.id}>{preset.name} · {preset.width}×{preset.height} · {preset.fps}fps</option>)}</select>{presets.length === 0 && <p className="mt-2 text-[11px] director-muted">No render presets are available.</p>}</div><button className="director-btn primary w-full" onClick={() => void queueExport()} disabled={!selectedTimeline || !selectedPresetId || renderingExport}>{renderingExport ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Queue export</button><RenderJobList projectId={projectId} timelineId={selectedTimeline?.id} refreshKey={refreshJobs} onPreviewReady={url => { if (programUrl) URL.revokeObjectURL(programUrl); setProgramUrl(url); setMonitor('program'); }} /></div>}
+          {inspectorTab === 'render' && (
+            <div className="space-y-5">
+              <button className="director-btn primary w-full" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}>
+                <MonitorPlay size={14} /> Open Export Modal
+              </button>
+              <div>
+                <label className="director-label" htmlFor="preset">Export preset</label>
+                <select id="preset" className="director-input" value={selectedPresetId} onChange={event => setSelectedPresetId(event.target.value)}>
+                  <option value="">Select a preset…</option>
+                  {presets.map(preset => <option key={preset.id} value={preset.id}>{preset.name} · {preset.width}×{preset.height} · {preset.fps}fps</option>)}
+                </select>
+                {presets.length === 0 && <p className="mt-2 text-[11px] director-muted">No render presets are available.</p>}
+              </div>
+              <button className="director-btn w-full" onClick={() => void queueExport()} disabled={!selectedTimeline || !selectedPresetId || renderingExport}>
+                {renderingExport ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Quick Queue preset
+              </button>
+              <RenderJobList projectId={projectId} timelineId={selectedTimeline?.id} refreshKey={refreshJobs} onPreviewReady={url => { if (programUrl) URL.revokeObjectURL(programUrl); setProgramUrl(url); setMonitor('program'); }} />
+            </div>
+          )}
           <div className="mt-6 border-t border-[#29313b] pt-4"><button className="director-btn w-full text-rose-300" onClick={() => void deleteProject()} disabled={deleting}>{deleting ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Delete project</button></div>
         </div>
       </aside>
@@ -311,6 +355,15 @@ export default function ProjectDetailPage() {
       projectId={projectId}
       timelineId={selectedTimelineId || ''}
       onTimelineRefresh={fetchTimelines}
+    />
+    <ExportModal
+      isOpen={isExportModalOpen}
+      onClose={() => {
+        setIsExportModalOpen(false);
+        setRefreshJobs(v => v + 1);
+      }}
+      projectId={projectId}
+      timelineId={selectedTimeline?.id}
     />
   </div>;
 }

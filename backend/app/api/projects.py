@@ -213,6 +213,8 @@ from sqlalchemy import select as _select
 class VersionCreateRequest(_BaseModel):
     user_instruction: _Optional[str] = None
     ai_decision: _Optional[str] = None
+    label: _Optional[str] = None
+    timeline_id: _Optional[str] = None
 
 
 @router.post("/projects/{project_id}/versions")
@@ -234,12 +236,15 @@ async def create_project_version(
     settings: dict = project.settings or {}
     versions: list = settings.get("versions", [])
     version_number = len(versions) + 1
+    label_val = body.label or body.user_instruction
     snapshot = {
         "version_id": str(__import__("uuid").uuid4()),
         "version_number": version_number,
         "created_at": datetime.datetime.utcnow().isoformat(),
-        "user_instruction": body.user_instruction,
+        "label": label_val,
+        "user_instruction": label_val,
         "ai_decision": body.ai_decision,
+        "timeline_id": body.timeline_id,
         # Store the raw timeline_json as a snapshot
         "timeline_snapshot": project.settings.get("timeline_json") if project.settings else None,
     }

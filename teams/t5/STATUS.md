@@ -48,3 +48,77 @@
   - Implemented error alert with interactive Retry button.
   - Mounted `<NLCommandBar />` into the project editor workspace (`frontend/src/app/projects/[id]/page.tsx`).
   - Verified with `npx tsc --noEmit` (0 errors).
+
+---
+
+## Team 5b Tasks Progress
+
+### Task 1: AngleViewer — Multicam Grid UI (Phase 17)
+- **Status:** COMPLETED
+- **Details:**
+  - Added `apiCall` helper and `multicamApi` methods (`listSequences`, `getDetail`, `cutToAngle`, `flatten`) to `frontend/src/lib/api.ts`.
+  - Added route alias `/sequences/{sequence_id}/detail` to `backend/app/api/multicam.py`.
+  - Rebuilt `AngleViewer.tsx` with real multicam grid UI:
+    - 2x2 grid of camera thumbnails with fallback black placeholders.
+    - Angle cards display label, truncated media ID, and sync offset.
+    - Active angle highlighted with green border and LIVE badge based on current playhead time vs cuts.
+    - Clicking angle card triggers `POST /api/v1/multicam/sequences/{sequenceId}/cut` with active time.
+    - "Flatten to Timeline" button triggers `POST /api/v1/multicam/sequences/{sequenceId}/flatten` and calls `onFlattenToTimeline`.
+    - Loading states with spinner and error state with interactive retry button.
+  - Verified with `npx tsc --noEmit` (0 errors).
+  - Committed with message `T5b: Phase 17 AngleViewer multicam grid wired to API`.
+
+### Task 2: HistoryPanel — Project Version Snapshots (Phase 21)
+- **Status:** COMPLETED
+- **Details:**
+  - Added `versionsApi` with `list`, `create`, `restore` to `frontend/src/lib/api.ts`.
+  - Updated `backend/app/api/projects.py` to support `label` and `timeline_id` on version creation.
+  - Implemented full `HistoryPanel.tsx` component:
+    - Loads versions from `/api/v1/projects/{projectId}/versions` sorted newest first.
+    - Version cards with version number, inline editable label, timestamp, and ID.
+    - "Save Snapshot" header form with custom/auto label triggering `POST /api/v1/projects/{projectId}/versions`.
+    - "Restore" button with confirm modal dialog ("Restore to version {N}? This will overwrite current timeline.").
+    - Triggers timeline refresh on successful restore.
+    - Loading skeletons, empty state with guidance, and error alert with interactive retry.
+  - Verified with `npx tsc --noEmit` (0 errors).
+  - Committed with message `T5b: Phase 21 HistoryPanel - version snapshots, restore, save`.
+
+### Task 3: ExportModal — SSE Progress Bar + Cancel (Phase 32)
+- **Status:** COMPLETED
+- **Details:**
+  - Added `createJob`, `cancelJob`, `getProgress`, and `progressStreamUrl` to `renderingApi` in `frontend/src/lib/api.ts`.
+  - Added `POST /jobs`, `POST /jobs/{job_id}/cancel`, and `GET /jobs/{job_id}/progress-stream` (SSE) endpoints in `backend/app/api/rendering.py`.
+  - Upgraded `ExportModal.tsx`:
+    - Displays all 6 presets as interactive cards: `youtube_1080p` (🎬), `youtube_4k` (4K), `instagram_reels` (📱), `tiktok` (🎵), `twitter` (🐦), `podcast_audio` (🎙).
+    - On Export click, calls `POST /api/v1/rendering/jobs {timeline_id, preset_name}` and saves `job_id`.
+    - Establishes SSE stream with `new EventSource('/api/v1/rendering/jobs/${jobId}/progress-stream')` with HTTP polling fallback.
+    - Displays smooth animated progress bar (0-100%) and updates `Frame: X | Est. remaining: Xs` in real time.
+    - Provides real-time "Cancel Render" button triggering `POST /api/v1/rendering/jobs/{jobId}/cancel`.
+    - Shows "Download Rendered Video" button linking to `output_url` upon completion.
+    - Error message handling with retry option.
+    - Closes and cleans up EventSource stream on unmount or modal close.
+  - Verified with `npx tsc --noEmit` (0 errors).
+  - Committed with message `T5b: Phase 32 ExportModal SSE progress bar + cancel + download`.
+
+### Task 4: Layout Wiring & Production Verification
+- **Status:** COMPLETED
+- **Details:**
+  - Integrated `AngleViewer` into media bin tabs with a dedicated "Multicam" tab (`binMode === 'multicam'`).
+  - Integrated `HistoryPanel` into inspector tabs with a dedicated "History" tab (`inspectorTab === 'history'`), passing `onTimelineRefresh` to refresh timeline when snapshots are restored.
+  - Wired `ExportModal` to the primary header "Export" button and inspector "Open Export Modal" button.
+  - Cleaned up React hook dependencies across all new components.
+  - Verified TypeScript compilation: `npx tsc --noEmit` (0 errors).
+  - Verified Next.js production build: `npm run build` (0 errors, 7/7 pages generated).
+  - Committed with message `T5b: wire HistoryPanel + AngleViewer into editor layout`.
+
+---
+
+## Final Verification Summary
+- **TypeScript:** `npx tsc --noEmit` passed with 0 errors.
+- **Production Build:** `npm run build` completed successfully with exit code 0.
+- **Git Branch:** `team/t5-frontend` in `d:\wt-t5`
+- **Commits:**
+  - `265e930`: `T5b: Phase 17 AngleViewer multicam grid wired to API`
+  - `dc90877`: `T5b: Phase 21 HistoryPanel - version snapshots, restore, save`
+  - `572317c`: `T5b: Phase 32 ExportModal SSE progress bar + cancel + download`
+  - `286f53d`: `T5b: wire HistoryPanel + AngleViewer into editor layout`

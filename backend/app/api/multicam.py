@@ -153,6 +153,7 @@ async def flatten_multicam_sequence(
         )
 
 
+@router.get("/sequences/{sequence_id}/detail")
 @router.get("/sequences/detail/{sequence_id}")
 async def get_multicam_sequence_detail(
     sequence_id: str,

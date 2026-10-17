@@ -44,6 +44,34 @@ api.interceptors.response.use(
   }
 );
 
+// Generic API caller returning AxiosResponse
+export async function apiCall<T = any>(
+  path: string,
+  options?: { method?: string; body?: string | any; headers?: Record<string, string> }
+): Promise<any> {
+  const cleanPath = path.replace(/^\/api\/v1/, '');
+  const method = (options?.method || 'GET').toUpperCase();
+  let data: any = undefined;
+  if (options?.body) {
+    if (typeof options.body === 'string') {
+      try {
+        data = JSON.parse(options.body);
+      } catch {
+        data = options.body;
+      }
+    } else {
+      data = options.body;
+    }
+  }
+
+  return api.request<T>({
+    url: cleanPath,
+    method: method as any,
+    data,
+    headers: options?.headers,
+  });
+}
+
 // Auth API
 export const authApi = {
   register: (data: { email: string; password: string; full_name?: string }) =>
@@ -188,9 +216,23 @@ export const renderingApi = {
   getRenderPreset: (presetId: string) =>
     api.get(`/rendering/render-presets/${presetId}`),
 
-  // Phase 32B — progress polling
+  // Phase 32B — progress polling & SSE
   getJobProgress: (jobId: string) =>
     api.get(`/rendering/jobs/${jobId}/progress`),
+  createJob: (timelineId: string, presetName: string) =>
+    apiCall('/api/v1/rendering/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ timeline_id: timelineId, preset_name: presetName }),
+    }),
+  cancelJob: (jobId: string) =>
+    apiCall(`/api/v1/rendering/jobs/${jobId}/cancel`, { method: 'POST' }),
+  getProgress: (jobId: string) =>
+    apiCall(`/api/v1/rendering/jobs/${jobId}/progress`),
+  // SSE stream URL (not a fetch - used with EventSource directly):
+  progressStreamUrl: (jobId: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, '') || '';
+    return `${base}/api/v1/rendering/jobs/${jobId}/progress-stream`;
+  },
 };
 
 // Template-first editing API. The project-scoped endpoint keeps both the
@@ -464,21 +506,41 @@ export const nlCommand = async (projectId: string, timelineId: string, command: 
 
 // Multicam API (Phase 17)
 export const multicamApi = {
+  listSequences: (projectId: string) => apiCall(`/api/v1/multicam/sequences/${projectId}`),
+  getDetail: (sequenceId: string) => apiCall(`/api/v1/multicam/sequences/${sequenceId}/detail`),
+  cutToAngle: (sequenceId: string, angleId: string, atTime: number) =>
+    apiCall(`/api/v1/multicam/sequences/${sequenceId}/cut`, {
+      method: 'POST',
+      body: JSON.stringify({ angle_id: angleId, at_time: atTime }),
+    }),
+  flatten: (sequenceId: string, timelineId: string) =>
+    apiCall(`/api/v1/multicam/sequences/${sequenceId}/flatten`, {
+      method: 'POST',
+      body: JSON.stringify({ timeline_id: timelineId }),
+    }),
   createSequence: (data: { project_id: string; name: string; angles: any[]; sync_method?: string }) =>
     api.post('/multicam/sequences', data),
-  cutToAngle: (sequenceId: string, angleId: string, atTime: number) =>
-    api.post(`/multicam/sequences/${sequenceId}/cut`, { angle_id: angleId, at_time: atTime }),
   flattenSequence: (sequenceId: string, timelineId?: string) =>
     api.post(`/multicam/sequences/${sequenceId}/flatten`, { timeline_id: timelineId }),
-  listSequences: (projectId: string) =>
-    api.get(`/multicam/sequences/${projectId}`),
   getSequence: (sequenceId: string) =>
-    api.get(`/multicam/sequences/detail/${sequenceId}`),
+    apiCall(`/api/v1/multicam/sequences/${sequenceId}/detail`),
 };
 
 // Project Versions API (Phase 21)
+export const versionsApi = {
+  list: (projectId: string) => apiCall(`/api/v1/projects/${projectId}/versions`),
+  create: (projectId: string, label: string, timelineId: string) =>
+    apiCall(`/api/v1/projects/${projectId}/versions`, {
+      method: 'POST',
+      body: JSON.stringify({ label, timeline_id: timelineId }),
+    }),
+  restore: (projectId: string, versionId: string) =>
+    apiCall(`/api/v1/projects/${projectId}/versions/${versionId}/restore`, { method: 'POST' }),
+};
+
 export const projectVersionsApi = {
-  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string }) =>
+  ...versionsApi,
+  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string; label?: string; timeline_id?: string }) =>
     api.post(`/projects/${projectId}/versions`, data || {}),
   listVersions: (projectId: string) =>
     api.get(`/projects/${projectId}/versions`),
