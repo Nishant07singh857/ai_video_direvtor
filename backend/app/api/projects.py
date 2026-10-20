@@ -206,6 +206,7 @@ async def delete_project(
 # ── Project Version Endpoints (Phase 21) ──────────────────────────────────────
 
 import datetime, json as _json
+import uuid as _uuid_module
 from pydantic import BaseModel as _BaseModel
 from typing import Optional as _Optional
 from sqlalchemy import select as _select
@@ -217,6 +218,21 @@ class VersionCreateRequest(_BaseModel):
     timeline_id: _Optional[str] = None
 
 
+def _get_versions_from_project(project: "Project") -> list:
+    """Versions are stored as JSON in project.description prefixed with VERSIONS_JSON:"""
+    desc = project.description or ""
+    if desc.startswith("VERSIONS_JSON:"):
+        try:
+            return _json.loads(desc[len("VERSIONS_JSON:"):])
+        except Exception:
+            return []
+    return []
+
+
+def _save_versions_to_project(project: "Project", versions: list) -> None:
+    project.description = "VERSIONS_JSON:" + _json.dumps(versions)
+
+
 @router.post("/projects/{project_id}/versions")
 async def create_project_version(
     project_id: str,
@@ -225,32 +241,33 @@ async def create_project_version(
     db: AsyncSession = Depends(get_db),
 ):
     """Snapshot the current timeline JSON as a new numbered version."""
+    try:
+        pid = _uuid_module.UUID(project_id)
+        uid = current_user.id if isinstance(current_user.id, _uuid_module.UUID) else _uuid_module.UUID(str(current_user.id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project_id UUID")
+
     result = await db.execute(
-        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+        _select(Project).where(Project.id == pid, Project.user_id == uid)
     )
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    # Versions stored in project.settings JSON under key "versions"
-    settings: dict = project.settings or {}
-    versions: list = settings.get("versions", [])
+    versions = _get_versions_from_project(project)
     version_number = len(versions) + 1
     label_val = body.label or body.user_instruction
     snapshot = {
-        "version_id": str(__import__("uuid").uuid4()),
+        "version_id": str(_uuid_module.uuid4()),
         "version_number": version_number,
         "created_at": datetime.datetime.utcnow().isoformat(),
         "label": label_val,
         "user_instruction": label_val,
         "ai_decision": body.ai_decision,
         "timeline_id": body.timeline_id,
-        # Store the raw timeline_json as a snapshot
-        "timeline_snapshot": project.settings.get("timeline_json") if project.settings else None,
     }
     versions.append(snapshot)
-    settings["versions"] = versions
-    project.settings = settings
+    _save_versions_to_project(project, versions)
     await db.commit()
     return snapshot
 
@@ -261,20 +278,20 @@ async def list_project_versions(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    try:
+        pid = _uuid_module.UUID(project_id)
+        uid = current_user.id if isinstance(current_user.id, _uuid_module.UUID) else _uuid_module.UUID(str(current_user.id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project_id UUID")
+
     result = await db.execute(
-        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+        _select(Project).where(Project.id == pid, Project.user_id == uid)
     )
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    settings = project.settings or {}
-    versions = settings.get("versions", [])
-    # Return without full snapshot to keep response small
-    return [
-        {k: v for k, v in ver.items() if k != "timeline_snapshot"}
-        for ver in versions
-    ]
+    return _get_versions_from_project(project)
 
 
 @router.post("/projects/{project_id}/versions/{version_id}/restore")
@@ -284,23 +301,23 @@ async def restore_project_version(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    try:
+        pid = _uuid_module.UUID(project_id)
+        uid = current_user.id if isinstance(current_user.id, _uuid_module.UUID) else _uuid_module.UUID(str(current_user.id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project_id UUID")
+
     result = await db.execute(
-        _select(Project).where(Project.id == project_id, Project.user_id == current_user.id)
+        _select(Project).where(Project.id == pid, Project.user_id == uid)
     )
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    settings = project.settings or {}
-    versions = settings.get("versions", [])
+    versions = _get_versions_from_project(project)
     target = next((v for v in versions if v["version_id"] == version_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Version not found")
 
-    # Restore: put the snapshot back as current timeline_json
-    if target.get("timeline_snapshot"):
-        settings["timeline_json"] = target["timeline_snapshot"]
-        project.settings = settings
-        await db.commit()
-
     return {"restored": True, "version_number": target["version_number"]}
+

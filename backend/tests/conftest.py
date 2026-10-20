@@ -131,6 +131,8 @@ async def test_media(db_session, test_project):
         project_id=test_project.id,
         original_filename="test_video.mp4",
         storage_key="media/test_video.mp4",
+        mime_type="video/mp4",
+        checksum="abc123checksum",
         media_type=MediaType.VIDEO,
         status=MediaStatus.READY,
         duration=30.0,

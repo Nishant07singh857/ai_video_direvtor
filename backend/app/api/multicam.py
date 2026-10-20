@@ -21,6 +21,11 @@ class AngleInput(BaseModel):
     sync_offset: float = 0.0
     offset_seconds: float = 0.0
 
+    def model_post_init(self, __context: Any) -> None:
+        # Normalize: if media_asset_id not set, copy from media_id
+        if not self.media_asset_id and self.media_id:
+            self.media_asset_id = self.media_id
+
 
 class CreateSequenceRequest(BaseModel):
     project_id: str
@@ -72,7 +77,7 @@ def get_multicam_info():
     return multicam_service.get_info()
 
 
-@router.post("/sequences", status_code=status.HTTP_201_CREATED)
+@router.post("/sequences")
 async def create_multicam_sequence(
     payload: CreateSequenceRequest,
     db: AsyncSession = Depends(get_db),
