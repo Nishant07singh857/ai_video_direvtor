@@ -73,9 +73,20 @@ EXTENSION_MEDIA_TYPES = {
 }
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
+
+
 def validate_media_file(filename: str, content_type: str) -> tuple[MediaType, str]:
-    """Validate media file and return media type and MIME type."""
-    ext = Path(filename).suffix.lower()
+    """Validate media file: extension, MIME type, path traversal, filename safety."""
+    # --- Path traversal protection ---
+    safe_name = Path(filename).name  # strips any directory components
+    if not safe_name or safe_name != safe_name.replace("..", "").lstrip("/\\"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid filename: path traversal detected",
+        )
+
+    ext = Path(safe_name).suffix.lower()
     media_type = EXTENSION_MEDIA_TYPES.get(ext)
     if media_type is None:
         raise HTTPException(
@@ -97,6 +108,7 @@ def validate_media_file(filename: str, content_type: str) -> tuple[MediaType, st
         MediaType.IMAGE: "image/jpeg",
     }[media_type]
     return media_type, content_type or fallback_mime
+
 
 
 async def calculate_checksum(file_obj, chunk_size: int = 8192) -> str:

@@ -105,3 +105,57 @@ async def auth_headers(client, test_user):
     )
     token = response.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def test_project(db_session, test_user):
+    from app.models.project import Project
+    import uuid
+    project = Project(
+        id=uuid.uuid4(),
+        name="Test Project",
+        user_id=test_user.id,
+        settings={},
+    )
+    db_session.add(project)
+    await db_session.commit()
+    await db_session.refresh(project)
+    return project
+
+
+@pytest.fixture
+async def test_media(db_session, test_project):
+    from app.models.media import MediaAsset, MediaStatus, MediaType
+    import uuid
+    asset = MediaAsset(
+        id=uuid.uuid4(),
+        project_id=test_project.id,
+        filename="test_video.mp4",
+        original_filename="test_video.mp4",
+        file_path="media/test_video.mp4",
+        storage_path="media/test_video.mp4",
+        media_type=MediaType.VIDEO,
+        status=MediaStatus.READY,
+        duration=30.0,
+        file_size=1024 * 1024,
+    )
+    db_session.add(asset)
+    await db_session.commit()
+    await db_session.refresh(asset)
+    return asset
+
+
+@pytest.fixture
+async def test_timeline(db_session, test_project):
+    from app.models.phase4 import Timeline
+    import uuid
+    tl = Timeline(
+        id=uuid.uuid4(),
+        project_id=test_project.id,
+        name="Test Timeline",
+        timeline_json={"tracks": [], "total_duration": 0},
+    )
+    db_session.add(tl)
+    await db_session.commit()
+    await db_session.refresh(tl)
+    return tl

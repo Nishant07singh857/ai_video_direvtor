@@ -24,10 +24,24 @@ async def lifespan(_app: FastAPI):
         from app.services.render_presets import ensure_default_render_presets
         await ensure_default_render_presets()
     except Exception as exc:
-        # Migrations may run after the API container starts.  Do not hide the
-        # failure; keep health endpoints available and let the operator see it.
         logger.warning("render preset seeding skipped: %s", exc)
+
+    # Start autosave background service
+    try:
+        from app.services.autosave_service import get_autosave_service
+        get_autosave_service().start()
+    except Exception as exc:
+        logger.warning("Autosave service failed to start: %s", exc)
+
     yield
+
+    # Shutdown autosave
+    try:
+        from app.services.autosave_service import get_autosave_service
+        get_autosave_service().stop()
+    except Exception:
+        pass
+
 
 
 app = FastAPI(title="AI Video Director API", version="1.0.0", lifespan=lifespan)
