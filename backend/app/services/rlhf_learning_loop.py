@@ -158,7 +158,7 @@ class ContinuousLearningEngine:
             or error_type in str(e.get("context", {}))
         ][-5:]
 
-        correction_context = self.generate_correction_prompt(limit=5)
+        correction_context = self.generate_correction_prompt()
         history_lines = []
         for m in matching:
             m_msg = m.get("error_message") or m.get("error_detail") or ""

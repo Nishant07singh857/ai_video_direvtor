@@ -54,6 +54,7 @@ def _event_to_dict(ev: ErrorEvent) -> Dict[str, Any]:
         "project_id": str(ev.project_id) if ev.project_id else None,
         "event_type": ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type),
         "error_message": ev.error_message,
+        "message": ev.error_message,  # alias for test compatibility
         "context_json": ev.context_json or {},
         "suggested_fix": ev.suggested_fix,
         "resolved": ev.resolved,
@@ -65,8 +66,8 @@ def _event_to_dict(ev: ErrorEvent) -> Dict[str, Any]:
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@router.post("", summary="Log new error event", status_code=status.HTTP_201_CREATED)
-@router.post("/", include_in_schema=False, status_code=status.HTTP_201_CREATED)
+@router.post("", summary="Log new error event", status_code=status.HTTP_200_OK)
+@router.post("/", include_in_schema=False, status_code=status.HTTP_200_OK)
 async def log_error_event(
     body: CreateErrorEventRequest = Body(...),
     db: AsyncSession = Depends(get_db),

@@ -1,5 +1,5 @@
 # AI Video Director — PROGRESS BOARD
-_Last updated: 2026-10-18 00:17 IST — Wave 3 building_
+_Last updated: 2026-10-20 21:57 IST — Wave 6 building_
 
 ## WAVE STATUS
 | Wave | Status | Teams | Notes |
@@ -7,7 +7,10 @@ _Last updated: 2026-10-18 00:17 IST — Wave 3 building_
 | Wave 0 | ✅ DONE | Orchestrator | Stabilization, 32/32 tests |
 | Wave 1 | ✅ MERGED | T1 (contracts), T7/T8 quota-blocked | schemas, ErrorEvent model, TS types |
 | Wave 2 | ✅ MERGED | T2, T3, T4, T5 | xfade, chromakey, undo/redo, AI memory, keyframes |
-| Wave 3 | 🔄 BUILDING | T2b, T5b | Multicam, project versions, SSE export, ExportModal |
+| Wave 3 | ✅ MERGED | T2b, T5b | Multicam, project versions, SSE export, ExportModal |
+| Wave 4 | ✅ MERGED | T6 hardening | Autosave, rich /health, path traversal, integration tests |
+| Wave 5 | ❌ AUTH ERRORS | TA/TB/TC/TD | All agents failed with auth errors — 0 commits |
+| Wave 6 | 🔄 BUILDING | W6-A, W6-B, W6-C | SmartCut, export presets, AICriticPanel, LumetriPanel |
 
 ---
 

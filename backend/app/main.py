@@ -117,5 +117,43 @@ def root():
     return {"status": "ok", "message": "AI Video Director Engine Running"}
 
 @app.get("/health")
-def health_check():
-    return {"status": "healthy"}
+async def health_check():
+    """Root health check with db, disk, and ffmpeg checks."""
+    import os, shutil, time
+    from sqlalchemy import text
+    from app.core.database import async_session_maker
+
+    t0 = time.monotonic()
+    db_ok = False
+    db_latency_ms = None
+    try:
+        async with async_session_maker() as session:
+            await session.execute(text("SELECT 1"))
+            db_ok = True
+            db_latency_ms = round((time.monotonic() - t0) * 1000, 1)
+    except Exception:
+        pass
+
+    try:
+        disk = shutil.disk_usage(".")
+        disk_free_gb = round(disk.free / (1024 ** 3), 2)
+        disk_total_gb = round(disk.total / (1024 ** 3), 2)
+        disk_ok = disk_free_gb > 0.5
+    except Exception:
+        disk_free_gb = disk_total_gb = None
+        disk_ok = False
+
+    ffmpeg_path = shutil.which("ffmpeg")
+    ffmpeg_ok = ffmpeg_path is not None and os.path.isfile(ffmpeg_path)
+
+    overall = "healthy" if (db_ok and disk_ok) else "degraded"
+    return {
+        "status": overall,
+        "app": settings.APP_NAME,
+        "version": "0.1.0",
+        "checks": {
+            "database": {"ok": db_ok, "latency_ms": db_latency_ms},
+            "disk": {"free_gb": disk_free_gb, "total_gb": disk_total_gb, "ok": disk_ok},
+            "ffmpeg": {"ok": ffmpeg_ok, "path": ffmpeg_path},
+        },
+    }
