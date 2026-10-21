@@ -23,10 +23,14 @@ import { NLCommandBar } from '@/components/editor/NLCommandBar';
 import { AngleViewer } from '@/components/multicam/AngleViewer';
 import { HistoryPanel } from '@/components/project/HistoryPanel';
 import { ExportModal } from '@/components/rendering/ExportModal';
+import { AICriticPanel } from '@/components/ai/AICriticPanel';
+import { SmartCutPanel } from '@/components/editing/SmartCutPanel';
+import { LumetriPanel } from '@/components/color/LumetriPanel';
+import { useTimelineStore } from '@/store/timelineStore';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'reference' | 'search' | 'multicam';
-type InspectorTab = 'timeline' | 'history' | 'color' | 'audio' | 'render';
+type InspectorTab = 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
   return <div className="director-notice error" role="alert"><AlertCircle size={15} /><span className="flex-1">{children}</span>{onRetry && <button className="director-btn" onClick={onRetry}>Retry</button>}</div>;
@@ -79,6 +83,7 @@ export default function ProjectDetailPage() {
   const programVideoRef = useRef<HTMLVideoElement>(null);
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
 
+  const selectedClipId = useTimelineStore((state) => state.selectedClipId);
   const handleSeek = (timestamp: number) => {
     if (monitor === 'program' && programVideoRef.current) {
       programVideoRef.current.currentTime = timestamp;
@@ -306,14 +311,45 @@ export default function ProjectDetailPage() {
       <aside className="director-panel director-inspector">
         <div className="director-panel-title"><h2>Inspector</h2><span className="director-muted text-[10px]">canonical fields only</span></div>
         <div className="director-panel-body">
-          <div className="director-tabs mb-4">
+          <div className="director-tabs mb-4 flex flex-wrap gap-1">
             <button aria-pressed={inspectorTab === 'timeline'} onClick={() => setInspectorTab('timeline')}>Timeline</button>
-            <button aria-pressed={inspectorTab === 'history'} onClick={() => setInspectorTab('history')}>History</button>
+            <button aria-pressed={inspectorTab === 'critic'} onClick={() => setInspectorTab('critic')}>AI Critic</button>
+            <button aria-pressed={inspectorTab === 'smartcut'} onClick={() => setInspectorTab('smartcut')}>Smart Cut</button>
             <button aria-pressed={inspectorTab === 'color'} onClick={() => setInspectorTab('color')}>Color</button>
+            <button aria-pressed={inspectorTab === 'history'} onClick={() => setInspectorTab('history')}>History</button>
             <button aria-pressed={inspectorTab === 'audio'} onClick={() => setInspectorTab('audio')}>Audio</button>
             <button aria-pressed={inspectorTab === 'render'} onClick={() => setInspectorTab('render')}>Jobs</button>
           </div>
           {inspectorTab === 'timeline' && <TimelineInspector timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
+          {inspectorTab === 'critic' && (
+            <AICriticPanel
+              projectId={projectId}
+              timelineId={selectedTimeline?.id}
+              timelineData={selectedTimeline?.timeline_json}
+              selectedClipId={selectedClipId}
+              onTimelineRefresh={() => void fetchTimelines()}
+              onSeek={handleSeek}
+            />
+          )}
+          {inspectorTab === 'smartcut' && (
+            <SmartCutPanel
+              projectId={projectId}
+              timelineId={selectedTimeline?.id}
+              selectedMediaId={selectedMediaId}
+              selectedClipId={selectedClipId}
+              onSeek={handleSeek}
+              onTimelineRefresh={() => void fetchTimelines()}
+            />
+          )}
+          {inspectorTab === 'color' && (
+            <div className="space-y-4">
+              <LumetriPanel
+                projectId={projectId}
+                activeTimelineId={selectedTimeline?.id}
+              />
+              <SettingsInspector title="Color settings" hint="Saved to timeline_json.color_settings" saving={settingsSaving} fields={[['brightness', color.brightness ?? 0, -100, 100], ['contrast', color.contrast ?? 0, -100, 100], ['saturation', color.saturation ?? 0, -100, 100]].map(([key, value, min, max]) => ({ key: key as string, value: Number(value), min: Number(min), max: Number(max) }))} onChange={(key, value) => void saveSettings({ color_settings: { ...color, [key]: value } })} />
+            </div>
+          )}
           {inspectorTab === 'history' && (
             <HistoryPanel
               projectId={projectId}
@@ -321,7 +357,6 @@ export default function ProjectDetailPage() {
               onTimelineRefresh={() => void fetchTimelines()}
             />
           )}
-          {inspectorTab === 'color' && <SettingsInspector title="Color settings" hint="Saved to timeline_json.color_settings" saving={settingsSaving} fields={[['brightness', color.brightness ?? 0, -100, 100], ['contrast', color.contrast ?? 0, -100, 100], ['saturation', color.saturation ?? 0, -100, 100]].map(([key, value, min, max]) => ({ key: key as string, value: Number(value), min: Number(min), max: Number(max) }))} onChange={(key, value) => void saveSettings({ color_settings: { ...color, [key]: value } })} />}
           {inspectorTab === 'audio' && <AudioInspector settings={audio} saving={settingsSaving} onChange={(key, value) => void saveSettings({ audio_settings: { ...audio, [key]: value } })} />}
           {inspectorTab === 'render' && (
             <div className="space-y-5">

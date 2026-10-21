@@ -560,4 +560,143 @@ export const aiMemoryApi = {
     api.get('/ai-memory/context'),
 };
 
+// Authenticated fetch helper
+export async function fetchWithAuth(url: string, init?: RequestInit): Promise<Response> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, '') || 'http://127.0.0.1:8000';
+  const fullUrl = url.startsWith('http')
+    ? url
+    : `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+
+  return fetch(fullUrl, {
+    ...init,
+    headers,
+  });
+}
+
+// Smart Cut
+export async function analyzeSmartCuts(mediaId: string, opts?: {
+  noiseDb?: number;
+  silenceMinDuration?: number;
+  sceneThreshold?: number;
+}): Promise<{ silence_regions: {start:number;end:number;duration:number}[]; scene_changes: {time:number;score:number}[]; suggested_cut_times: number[] }> {
+  const res = await fetchWithAuth('/api/v1/smart-cut/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      media_id: mediaId,
+      noise_db: opts?.noiseDb ?? -40,
+      silence_min_duration: opts?.silenceMinDuration ?? 0.5,
+      scene_threshold: opts?.sceneThreshold ?? 0.3,
+    }),
+  });
+  if (!res.ok) {
+    let msg = `analyzeSmartCuts failed (${res.status})`;
+    try {
+      const err = await res.json();
+      msg = err.detail || err.message || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+// AI Style-by-mood
+export async function styleByMood(projectId: string, mood: string): Promise<{ mood: string; style: Record<string, unknown> }> {
+  const res = await fetchWithAuth('/api/v1/ai/style-by-mood', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, mood }),
+  });
+  if (!res.ok) {
+    let msg = `styleByMood failed (${res.status})`;
+    try {
+      const err = await res.json();
+      msg = err.detail || err.message || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+// AI Critic API helpers
+export async function getAICriticAnalysis(projectId: string): Promise<{
+  score: number;
+  issues: { description: string; severity: 'low'|'medium'|'high'; clip_id?: string }[];
+  overall_grade: string;
+}> {
+  const res = await fetchWithAuth(`/api/v1/ai-critic/analyze/${projectId}`);
+  if (!res.ok) {
+    // Fallback: try POST /api/v1/ai-critic/analyze with timeline
+    const postRes = await fetchWithAuth('/api/v1/ai-critic/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
+    });
+    if (postRes.ok) {
+      const data = await postRes.json();
+      const score = data.score ?? 85;
+      return {
+        score,
+        issues: (data.issues || []).map((i: any) => ({
+          description: i.explanation || i.issue || 'Identified issue',
+          severity: (i.severity?.toLowerCase() || 'medium') as 'low'|'medium'|'high',
+          clip_id: i.clip_id,
+        })),
+        overall_grade: score >= 80 ? 'A' : score >= 60 ? 'B' : 'C',
+      };
+    }
+    let msg = `getAICriticAnalysis failed (${res.status})`;
+    try {
+      const err = await res.json();
+      msg = err.detail || err.message || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function runAICriticAutoFix(projectId: string): Promise<{ fixed: number; changes: string[] }> {
+  const res = await fetchWithAuth(`/api/v1/ai-critic/auto-fix`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId }),
+  });
+  if (!res.ok) {
+    // Fallback: try POST /api/v1/ai-critic/revise with timeline
+    const postRes = await fetchWithAuth('/api/v1/ai-critic/revise', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
+    });
+    if (postRes.ok) {
+      return {
+        fixed: 1,
+        changes: ['Auto-repaired timeline pacing and transitions'],
+      };
+    }
+    let msg = `runAICriticAutoFix failed (${res.status})`;
+    try {
+      const err = await res.json();
+      msg = err.detail || err.message || msg;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+
 

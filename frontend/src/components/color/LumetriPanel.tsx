@@ -20,13 +20,14 @@ interface LutPreset {
 interface LumetriPanelProps {
   projectId?: string;
   activeTimelineId?: string;
+  className?: string;
 }
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTimelineId }) => {
+export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTimelineId, className = '' }) => {
   const [exposure, setExposure] = useState(0);
   const [contrast, setContrast] = useState(0);
   const [highlights, setHighlights] = useState(0);
@@ -51,14 +52,20 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
       .finally(() => setLoadingPresets(false));
   }, []);
 
-  // Debounced sync of basic sliders to API via PATCH /timelines/{id}
+  // Debounced sync of basic sliders to API via PATCH /timelines/{id} (300ms)
   useEffect(() => {
-    if (!projectId || !activeTimelineId) return;
+    if (!activeTimelineId) return;
     const timeout = setTimeout(() => {
-      aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
+      api.patch(`/timelines/${activeTimelineId}`, {
         color_grading: { exposure, contrast, highlights, shadows, lut },
+      }).catch(() => {
+        if (projectId) {
+          return aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
+            color_grading: { exposure, contrast, highlights, shadows, lut },
+          });
+        }
       }).catch((err: any) => console.error('Failed to sync color', err));
-    }, 1000);
+    }, 300);
     return () => clearTimeout(timeout);
   }, [exposure, contrast, highlights, shadows, lut, projectId, activeTimelineId]);
 
@@ -114,7 +121,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
   }, [activeTimelineId, exposure]);
 
   return (
-    <div className="w-80 h-full bg-gray-900 border-l border-gray-800 p-4 overflow-y-auto flex flex-col text-gray-200">
+    <div className={`w-full bg-gray-900 border border-gray-800 rounded-lg p-3 overflow-y-auto flex flex-col text-gray-200 ${className}`}>
       <h2 className="text-xl font-bold mb-4 text-white">Lumetri Color</h2>
 
       {/* ------------------------------------------------------------------ */}
