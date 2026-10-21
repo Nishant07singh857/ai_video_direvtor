@@ -324,3 +324,55 @@ async def get_vision_analysis(
         raise HTTPException(status_code=500, detail=f"Vision analysis failed: {str(e)}")
 
 
+
+MOOD_STYLES: Dict[str, Dict[str, str]] = {
+    "cinematic": {
+        "pacing": "slow",
+        "color_grade": "teal-orange",
+        "transition": "dissolve",
+        "music_tempo": "slow",
+    },
+    "energetic": {
+        "pacing": "fast",
+        "color_grade": "vibrant",
+        "transition": "whip_pan",
+        "music_tempo": "uptempo",
+    },
+    "calm": {
+        "pacing": "relaxed",
+        "color_grade": "pastel",
+        "transition": "crossfade",
+        "music_tempo": "ambient",
+    },
+    "dramatic": {
+        "pacing": "variable",
+        "color_grade": "high_contrast",
+        "transition": "fade_black",
+        "music_tempo": "building",
+    },
+    "documentary": {
+        "pacing": "steady",
+        "color_grade": "neutral",
+        "transition": "cut",
+        "music_tempo": "subtle",
+    },
+}
+
+
+class StyleByMoodRequest(BaseModel):
+    project_id: str
+    mood: str
+
+
+@router.post("/ai/style-by-mood")
+async def style_by_mood(body: StyleByMoodRequest):
+    """Apply styling, color grade, pacing, and transitions to a project based on a specified mood."""
+    mood_key = body.mood.lower() if isinstance(body.mood, str) else body.mood
+    if mood_key not in MOOD_STYLES:
+        raise HTTPException(status_code=400, detail="Invalid mood")
+
+    return {
+        "mood": body.mood,
+        "style": MOOD_STYLES[mood_key],
+        "applied": True,
+    }

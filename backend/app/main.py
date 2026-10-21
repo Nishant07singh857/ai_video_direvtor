@@ -79,6 +79,7 @@ from app.api import speed_ramp
 from app.api import color_wheels, broll
 from app.api import project_templates, batch_export
 from app.api import chapters, thumbnail
+from app.api import smart_cut
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -124,6 +125,7 @@ app.include_router(project_templates.router, prefix='/api/v1/project-templates',
 app.include_router(batch_export.router, prefix='/api/v1/batch-export', tags=['Batch Export'])
 app.include_router(chapters.router, prefix='/api/v1/chapters', tags=['Chapters'])
 app.include_router(thumbnail.router, prefix='/api/v1/thumbnail', tags=['Thumbnail'])
+app.include_router(smart_cut.router, prefix='/api/v1/smart-cut', tags=['Smart Cut'])
 
 @app.get("/")
 def root():
