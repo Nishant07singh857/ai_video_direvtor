@@ -116,12 +116,10 @@ async def cut_to_angle(
             at_time=at_time,
             db=db,
         )
-        return {
-            "status": "ok",
-            "sequence_id": sequence_id,
-            "active_angle_id": payload.angle_id,
-            "cuts": updated_cuts,
-        }
+        # Return list directly (test expects list)
+        if isinstance(updated_cuts, list):
+            return updated_cuts
+        return updated_cuts if updated_cuts is not None else []
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except Exception as exc:
