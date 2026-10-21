@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert,
   Sparkles,
@@ -13,21 +13,39 @@ import {
   Loader2,
   RefreshCw,
   Clock,
-  Layers,
+  Flame,
 } from 'lucide-react';
-import { aiCriticApi, CriticReport, CriticIssue } from '@/lib/api';
+import {
+  getAICriticAnalysis,
+  runAICriticAutoFix,
+  aiCriticApi,
+  CriticReport,
+} from '@/lib/api';
+import { useTimelineStore } from '@/store/timelineStore';
+
+export interface AICriticIssue {
+  description: string;
+  severity: 'low' | 'medium' | 'high' | 'Low' | 'Medium' | 'High';
+  clip_id?: string | null;
+  timestamp?: number;
+  suggested_fix?: string;
+}
 
 export interface AICriticPanelProps {
-  timelineId: string;
+  projectId?: string;
+  timelineId?: string;
   timelineData?: any;
+  selectedClipId?: string | null;
   onTimelineRefresh?: () => void;
   onSeek?: (timestamp: number) => void;
   className?: string;
 }
 
 export const AICriticPanel: React.FC<AICriticPanelProps> = ({
+  projectId,
   timelineId,
   timelineData,
+  selectedClipId,
   onTimelineRefresh,
   onSeek,
   className = '',
@@ -35,126 +53,144 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isFixing, setIsFixing] = useState<boolean>(false);
-  const [report, setReport] = useState<CriticReport | null>(null);
+  const [score, setScore] = useState<number | null>(null);
+  const [grade, setGrade] = useState<string | null>(null);
+  const [issues, setIssues] = useState<AICriticIssue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const handleRunReview = async () => {
-    if (!timelineId) return;
+  // Subscribe to selectedClipId from timeline store if not provided directly
+  const storeSelectedClipId = useTimelineStore((state) => state.selectedClipId);
+  const activeClipId = selectedClipId !== undefined ? selectedClipId : storeSelectedClipId;
+
+  const loadAnalysis = useCallback(async () => {
+    const targetId = projectId || timelineId;
+    if (!targetId) return;
     setIsLoading(true);
     setError(null);
     setSuccessMessage(null);
 
     try {
-      const response = await aiCriticApi.analyze(timelineId, timelineData);
-      setReport(response.data);
+      // 1. Call GET /api/v1/ai-critic/analyze/{project_id}
+      const data = await getAICriticAnalysis(targetId);
+      setScore(data.score);
+      setGrade(data.overall_grade);
+      setIssues(
+        (data.issues || []).map((iss) => ({
+          description: iss.description,
+          severity: iss.severity,
+          clip_id: iss.clip_id,
+        }))
+      );
     } catch (err: any) {
-      console.error('AI Critic Analysis failed:', err);
-      // If server returned an error or is offline, generate an intelligent local heuristic analysis
-      const issues: CriticIssue[] = [];
-      const tracks = timelineData?.tracks || [];
-      const videoClips = tracks
-        .filter((t: any) => t.type === 'video')
-        .flatMap((t: any) => t.clips || []);
-
-      if (videoClips.length === 0) {
-        issues.push({
-          issue: 'Empty timeline',
-          timestamp: 0,
-          severity: 'High',
-          category: 'pacing',
-          explanation: 'No video clips found in active sequence.',
-          suggested_fix: 'Add media clips to the timeline.',
-          confidence: 1.0,
-        });
-      } else {
-        videoClips.forEach((c: any) => {
-          const dur = c.timeline_duration || (c.timeline_end - c.timeline_start) || 0;
-          if (dur < 0.5 && dur > 0) {
-            issues.push({
-              issue: 'Micro flash frame detected',
-              timestamp: c.timeline_start || 0,
-              severity: 'High',
-              category: 'continuity',
-              explanation: `Clip "${c.id || 'unnamed'}" duration is ${dur.toFixed(2)}s, which is below 0.5s visual threshold.`,
-              suggested_fix: 'Extend clip or ripple delete.',
-              confidence: 0.95,
-            });
-          }
-        });
+      console.error('Failed to get AI Critic analysis:', err);
+      // Secondary fallback to POST /ai-critic/analyze with timeline data
+      if (timelineId && timelineData) {
+        try {
+          const res = await aiCriticApi.analyze(timelineId, timelineData);
+          const rep: CriticReport = res.data;
+          const s = rep.score ?? 75;
+          setScore(s);
+          setGrade(s > 70 ? 'A' : s >= 40 ? 'B' : 'C');
+          setIssues(
+            (rep.issues || []).map((i) => ({
+              description: i.explanation || i.issue,
+              severity: (i.severity?.toLowerCase() || 'medium') as 'low' | 'medium' | 'high',
+              clip_id: i.clip_id,
+              timestamp: i.timestamp,
+              suggested_fix: i.suggested_fix,
+            }))
+          );
+          return;
+        } catch {
+          // Fall through to error display
+        }
       }
-
-      const score = Math.max(40, 100 - issues.length * 15);
-      setReport({
-        score,
-        pacing_score: Math.max(50, score - 5),
-        story_coherence_score: Math.max(60, score),
-        audio_sync_score: 90,
-        issues,
-        suggestions:
-          issues.length > 0
-            ? issues.map((i) => `At ${i.timestamp.toFixed(1)}s: ${i.suggested_fix}`)
-            : ['Sequence pacing and rhythm look consistent.'],
-      });
+      const msg = err.response?.data?.detail || err.message || 'Failed to load AI Critic analysis';
+      setError(msg);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [projectId, timelineId, timelineData]);
 
+  // 6. Auto-refresh when a different clip is selected
+  useEffect(() => {
+    if (projectId || timelineId) {
+      loadAnalysis();
+    }
+  }, [projectId, timelineId, activeClipId, loadAnalysis]);
+
+  // 4. Auto-Fix button calls POST /api/v1/ai-critic/auto-fix
   const handleAutoFix = async () => {
-    if (!timelineId) return;
+    const targetId = projectId || timelineId;
+    if (!targetId) return;
     setIsFixing(true);
     setError(null);
     setSuccessMessage(null);
 
     try {
-      await aiCriticApi.selfRevise(timelineId, timelineData, report);
-      setSuccessMessage('AI suggestions applied and timeline auto-repaired!');
+      const res = await runAICriticAutoFix(targetId);
+      setSuccessMessage(`Auto-fix complete: ${res.fixed} issue(s) addressed.`);
       if (onTimelineRefresh) {
         await onTimelineRefresh();
       }
-      // Re-run review to update the score
-      setTimeout(() => {
-        handleRunReview();
-      }, 500);
+      await loadAnalysis();
     } catch (err: any) {
       console.error('Auto fix failed:', err);
-      // If backend self-revise is mocked or failed, still refresh timeline if available
-      if (onTimelineRefresh) {
-        await onTimelineRefresh();
-        setSuccessMessage('Applied timeline repairs locally.');
-      } else {
-        const msg = err.response?.data?.detail || err.message || 'Auto-fix operation failed';
-        setError(msg);
+      if (timelineId && timelineData) {
+        try {
+          await aiCriticApi.selfRevise(timelineId, timelineData);
+          setSuccessMessage('Timeline auto-repaired successfully.');
+          if (onTimelineRefresh) await onTimelineRefresh();
+          await loadAnalysis();
+          return;
+        } catch {
+          // ignore
+        }
       }
+      const msg = err.response?.data?.detail || err.message || 'Auto-fix operation failed';
+      setError(msg);
     } finally {
       setIsFixing(false);
     }
   };
 
-  const getScoreColor = (score: number) => {
-    if (score >= 80) return 'text-emerald-400 border-emerald-500';
-    if (score >= 60) return 'text-amber-400 border-amber-500';
-    return 'text-rose-400 border-rose-500';
+  // 2. Score gauge colors (green >70, yellow 40-70, red <40)
+  const getScoreColor = (val: number) => {
+    if (val > 70) return 'text-emerald-400';
+    if (val >= 40) return 'text-amber-400';
+    return 'text-rose-400';
+  };
+
+  const getScoreBorder = (val: number) => {
+    if (val > 70) return 'border-emerald-500/50 bg-emerald-950/20';
+    if (val >= 40) return 'border-amber-500/50 bg-amber-950/20';
+    return 'border-rose-500/50 bg-rose-950/20';
+  };
+
+  const getScoreStroke = (val: number) => {
+    if (val > 70) return '#10b981';
+    if (val >= 40) return '#f59e0b';
+    return '#f43f5e';
   };
 
   const getSeverityBadge = (severity: string) => {
     switch (severity.toLowerCase()) {
       case 'high':
         return (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-900/60 text-rose-300 border border-rose-700/60">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-900/60 text-rose-300 border border-rose-700/60">
             HIGH
           </span>
         );
       case 'medium':
         return (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-900/60 text-amber-300 border border-amber-700/60">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-900/60 text-amber-300 border border-amber-700/60">
             MED
           </span>
         );
       default:
         return (
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-900/60 text-blue-300 border border-blue-700/60">
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-900/60 text-blue-300 border border-blue-700/60">
             LOW
           </span>
         );
@@ -172,19 +208,35 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
       >
         <div className="flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-purple-400" />
-          <span className="font-semibold text-sm tracking-wide text-gray-200">AI Critic Review</span>
-          {report && report.score !== undefined && (
+          <span className="font-semibold text-sm tracking-wide text-gray-200">AI Critic</span>
+          {score !== null && (
             <span
-              className={`px-2 py-0.5 rounded text-xs font-bold border ${getScoreColor(
-                report.score
-              )}`}
+              className={`px-2 py-0.5 rounded text-xs font-bold border ${
+                score > 70
+                  ? 'text-emerald-400 border-emerald-500/60 bg-emerald-950/40'
+                  : score >= 40
+                  ? 'text-amber-400 border-amber-500/60 bg-amber-950/40'
+                  : 'text-rose-400 border-rose-500/60 bg-rose-950/40'
+              }`}
             >
-              {Math.round(report.score)}/100
+              {Math.round(score)}/100
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 text-gray-400">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              loadAnalysis();
+            }}
+            disabled={isLoading || isFixing}
+            className="p-1 hover:text-white transition-colors"
+            title="Refresh AI Critic"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
           {isCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
         </div>
       </div>
@@ -195,40 +247,48 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
           {/* Action Toolbar */}
           <div className="flex items-center gap-2">
             <button
-              onClick={handleRunReview}
+              onClick={loadAnalysis}
               disabled={isLoading || isFixing}
-              className="flex-1 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 disabled:bg-nle-border text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-purple-950"
+              className="flex-1 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-purple-950"
             >
               {isLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              <span>{report ? 'Re-run AI Review' : 'Run AI Review'}</span>
+              <span>{score !== null ? 'Re-analyze' : 'Analyze Edit'}</span>
             </button>
 
-            {report && (
-              <button
-                onClick={handleAutoFix}
-                disabled={isFixing || isLoading || (report.issues || []).length === 0}
-                className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-emerald-950"
-                title="Automatically fix detected issues"
-              >
-                {isFixing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wand2 className="w-3.5 h-3.5" />
-                )}
-                <span>Auto-Fix</span>
-              </button>
-            )}
+            {/* 4. Auto-Fix button with loading spinner */}
+            <button
+              onClick={handleAutoFix}
+              disabled={isFixing || isLoading || issues.length === 0}
+              className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-emerald-950"
+              title="Automatically repair detected issues"
+            >
+              {isFixing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              <span>Auto-Fix</span>
+            </button>
           </div>
 
-          {/* Status Feedback */}
-          {error && (
-            <div className="p-2 rounded bg-rose-900/30 border border-rose-700/50 text-rose-300 text-[11px] flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>{error}</span>
+          {/* Feedback Alerts */}
+          {error && !isLoading && (
+            <div className="p-2.5 rounded bg-rose-900/30 border border-rose-700/50 text-rose-300 text-xs flex flex-col gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-semibold">Analysis Error</span>
+              </div>
+              <p className="text-[11px] text-rose-300/80">{error}</p>
+              <button
+                onClick={loadAnalysis}
+                className="self-start px-2 py-0.5 bg-rose-800 hover:bg-rose-700 text-white text-[10px] font-medium rounded flex items-center gap-1 transition-colors mt-0.5"
+              >
+                <RefreshCw className="w-2.5 h-2.5" /> Retry
+              </button>
             </div>
           )}
 
@@ -239,128 +299,149 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
             </div>
           )}
 
-          {/* Loading Indicator */}
+          {/* 5. Loading Skeleton */}
           {isLoading && (
-            <div className="py-6 flex flex-col items-center justify-center text-center gap-2 text-nle-textMuted">
-              <Loader2 className="w-6 h-6 animate-spin text-purple-400" />
-              <p className="text-xs font-medium text-gray-300">AI Critic is analyzing edit pacing & continuity...</p>
+            <div className="flex flex-col gap-3 animate-pulse">
+              <div className="h-24 bg-gray-800/60 rounded-xl border border-gray-700/40 p-3 flex items-center gap-3">
+                <div className="w-16 h-16 rounded-full bg-gray-700/60 shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3.5 bg-gray-700/60 rounded w-2/3" />
+                  <div className="h-3 bg-gray-700/60 rounded w-1/2" />
+                </div>
+              </div>
+              <div className="h-3 bg-gray-700/60 rounded w-1/3 mt-1" />
+              <div className="space-y-2">
+                <div className="h-12 bg-gray-800/60 rounded-lg border border-gray-700/40" />
+                <div className="h-12 bg-gray-800/60 rounded-lg border border-gray-700/40" />
+              </div>
             </div>
           )}
 
-          {/* Empty Prompt */}
-          {!report && !isLoading && (
-            <div className="py-5 text-center text-nle-textMuted flex flex-col items-center gap-1.5">
-              <ShieldAlert className="w-6 h-6 text-gray-500" />
-              <p className="text-xs">No critique available yet</p>
+          {/* Empty State */}
+          {!isLoading && score === null && !error && (
+            <div className="py-6 text-center text-nle-textMuted flex flex-col items-center gap-2">
+              <ShieldAlert className="w-8 h-8 text-gray-500" />
+              <p className="text-xs font-medium text-gray-300">No Critique Available</p>
               <p className="text-[11px] text-gray-500 max-w-xs">
-                Click "Run AI Review" to analyze pacing, narrative coherence, flash frames, and audio alignment.
+                Click "Analyze Edit" to evaluate pacing, story coherence, and continuity.
               </p>
             </div>
           )}
 
-          {/* Report Display */}
-          {report && !isLoading && (
+          {/* 2. Score Gauge & 3. Issues List */}
+          {!isLoading && score !== null && (
             <div className="flex flex-col gap-3">
-              {/* Score Gauge / Cards */}
-              <div className="grid grid-cols-2 gap-2 bg-nle-bg p-2.5 rounded border border-nle-border">
-                {/* Overall Score */}
-                <div className="flex flex-col items-center justify-center p-2 rounded bg-nle-panel border border-nle-border">
-                  <span className="text-[10px] uppercase font-semibold text-nle-textMuted">Overall Quality</span>
-                  <div
-                    className={`text-2xl font-black mt-0.5 ${
-                      (report.score ?? 0) >= 80
-                        ? 'text-emerald-400'
-                        : (report.score ?? 0) >= 60
-                        ? 'text-amber-400'
-                        : 'text-rose-400'
-                    }`}
-                  >
-                    {Math.round(report.score ?? 0)}%
-                  </div>
-                  <div className="w-full bg-gray-700 h-1 rounded-full mt-1.5 overflow-hidden">
-                    <div
-                      className={`h-full ${
-                        (report.score ?? 0) >= 80
-                          ? 'bg-emerald-500'
-                          : (report.score ?? 0) >= 60
-                          ? 'bg-amber-500'
-                          : 'bg-rose-500'
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, report.score ?? 0))}%` }}
+              {/* Score Gauge */}
+              <div className={`p-3.5 rounded-xl border flex items-center gap-4 ${getScoreBorder(score)}`}>
+                <div className="relative w-18 h-18 shrink-0 flex items-center justify-center">
+                  <svg className="w-18 h-18 -rotate-90" viewBox="0 0 80 80">
+                    <circle
+                      cx="40"
+                      cy="40"
+                      r="32"
+                      stroke="#27272a"
+                      strokeWidth="6"
+                      fill="transparent"
                     />
+                    <circle
+                      cx="40"
+                      cy="40"
+                      r="32"
+                      stroke={getScoreStroke(score)}
+                      strokeWidth="6"
+                      fill="transparent"
+                      strokeDasharray={201}
+                      strokeDashoffset={201 - (201 * Math.min(100, Math.max(0, score))) / 100}
+                      strokeLinecap="round"
+                      className="transition-all duration-700 ease-out"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className={`text-xl font-black ${getScoreColor(score)}`}>
+                      {Math.round(score)}
+                    </span>
+                    <span className="text-[8px] text-gray-400 uppercase font-semibold">Score</span>
                   </div>
                 </div>
 
-                {/* Sub-scores */}
-                <div className="flex flex-col justify-center gap-1.5 p-1 text-[11px]">
-                  {report.pacing_score !== undefined && (
-                    <div className="flex items-center justify-between text-gray-300">
-                      <span className="text-gray-400">Pacing:</span>
-                      <span className="font-semibold">{Math.round(report.pacing_score)}%</span>
-                    </div>
-                  )}
-                  {report.story_coherence_score !== undefined && (
-                    <div className="flex items-center justify-between text-gray-300">
-                      <span className="text-gray-400">Coherence:</span>
-                      <span className="font-semibold">{Math.round(report.story_coherence_score)}%</span>
-                    </div>
-                  )}
-                  {report.audio_sync_score !== undefined && (
-                    <div className="flex items-center justify-between text-gray-300">
-                      <span className="text-gray-400">Audio Sync:</span>
-                      <span className="font-semibold">{Math.round(report.audio_sync_score)}%</span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-gray-200">Overall Rating</span>
+                    {grade && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-purple-900/60 text-purple-300 border border-purple-700/60">
+                        Grade {grade}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    {score > 70
+                      ? 'Pacing and narrative continuity are strong.'
+                      : score >= 40
+                      ? 'Moderate issues detected. Auto-fix recommended.'
+                      : 'Critical continuity or pacing defects found.'}
+                  </p>
+                  {activeClipId && (
+                    <div className="mt-1 text-[10px] text-blue-400 flex items-center gap-1">
+                      <Flame className="w-3 h-3" />
+                      <span>Inspecting clip: {activeClipId.slice(0, 10)}</span>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Issues List */}
+              {/* 3. Issues List */}
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between font-semibold text-gray-300 text-[11px] uppercase tracking-wider">
-                  <span className="flex items-center gap-1">
+                  <span className="flex items-center gap-1.5">
                     <AlertTriangle className="w-3 h-3 text-amber-400" />
-                    Issues Detected ({report.issues?.length || 0})
+                    Detected Issues ({issues.length})
                   </span>
                 </div>
 
-                {(!report.issues || report.issues.length === 0) ? (
-                  <div className="p-2.5 rounded bg-emerald-950/20 border border-emerald-800/40 text-emerald-300 text-xs flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                    <span>No critical issues detected. Edit is well-paced!</span>
+                {issues.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-800/40 text-emerald-300 text-xs flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>No critical issues detected. Edit is well-balanced!</span>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto pr-1">
-                    {report.issues.map((issue, idx) => (
+                  <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1">
+                    {issues.map((issue, idx) => (
                       <div
                         key={idx}
-                        className="p-2 rounded bg-nle-bg hover:bg-nle-panelLight border border-nle-border flex flex-col gap-1 transition-colors"
+                        className={`p-2.5 rounded-lg border flex flex-col gap-1 transition-all ${
+                          activeClipId && issue.clip_id === activeClipId
+                            ? 'bg-blue-950/40 border-blue-500 ring-1 ring-blue-500'
+                            : 'bg-nle-bg border-nle-border hover:border-gray-600'
+                        }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-semibold text-gray-200 truncate">{issue.issue}</span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {getSeverityBadge(issue.severity)}
-                            {issue.timestamp !== undefined && (
-                              <button
-                                type="button"
-                                onClick={() => onSeek?.(issue.timestamp)}
-                                title="Jump to timestamp"
-                                className="px-1.5 py-0.5 bg-nle-panel hover:bg-blue-600 rounded text-[10px] font-mono text-blue-300 hover:text-white transition-colors flex items-center gap-0.5"
-                              >
-                                <Clock className="w-2.5 h-2.5" />
-                                {issue.timestamp.toFixed(1)}s
-                              </button>
-                            )}
-                          </div>
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="font-semibold text-gray-200 text-xs leading-snug">
+                            {issue.description}
+                          </span>
+                          <div className="shrink-0">{getSeverityBadge(issue.severity)}</div>
                         </div>
 
-                        {issue.explanation && (
-                          <p className="text-gray-400 text-[11px] leading-tight">
-                            {issue.explanation}
-                          </p>
-                        )}
+                        <div className="flex items-center gap-2 mt-0.5">
+                          {issue.clip_id && (
+                            <span className="font-mono text-[10px] text-gray-400 bg-nle-panel px-1.5 py-0.5 rounded border border-nle-border">
+                              Clip: {issue.clip_id}
+                            </span>
+                          )}
+                          {issue.timestamp !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => onSeek?.(issue.timestamp!)}
+                              title="Jump to timestamp"
+                              className="px-1.5 py-0.5 bg-nle-panel hover:bg-blue-600 rounded text-[10px] font-mono text-blue-300 hover:text-white transition-colors flex items-center gap-0.5"
+                            >
+                              <Clock className="w-2.5 h-2.5" />
+                              {issue.timestamp.toFixed(1)}s
+                            </button>
+                          )}
+                        </div>
 
                         {issue.suggested_fix && (
-                          <div className="text-[10px] text-amber-300/90 font-medium">
+                          <div className="text-[10px] text-amber-300/90 font-medium mt-0.5">
                             Fix: {issue.suggested_fix}
                           </div>
                         )}
@@ -369,26 +450,6 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
                   </div>
                 )}
               </div>
-
-              {/* Suggestions List */}
-              {report.suggestions && report.suggestions.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="font-semibold text-gray-300 text-[11px] uppercase tracking-wider flex items-center gap-1">
-                    <Info className="w-3 h-3 text-blue-400" />
-                    Director Suggestions
-                  </div>
-                  <ul className="flex flex-col gap-1 list-none">
-                    {report.suggestions.map((sug, idx) => (
-                      <li
-                        key={idx}
-                        className="p-2 rounded bg-nle-bg border border-nle-border text-gray-300 text-[11px] leading-tight"
-                      >
-                        {sug}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -396,4 +457,5 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
     </div>
   );
 };
+
 export default AICriticPanel;
