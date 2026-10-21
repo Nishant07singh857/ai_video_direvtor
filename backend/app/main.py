@@ -80,6 +80,8 @@ from app.api import color_wheels, broll
 from app.api import project_templates, batch_export
 from app.api import chapters, thumbnail
 from app.api import smart_cut
+from app.api import voice_dubbing, content_calendar
+from app.api import title_cards, script_to_video
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -126,6 +128,10 @@ app.include_router(batch_export.router, prefix='/api/v1/batch-export', tags=['Ba
 app.include_router(chapters.router, prefix='/api/v1/chapters', tags=['Chapters'])
 app.include_router(thumbnail.router, prefix='/api/v1/thumbnail', tags=['Thumbnail'])
 app.include_router(smart_cut.router, prefix='/api/v1/smart-cut', tags=['Smart Cut'])
+app.include_router(voice_dubbing.router, prefix='/api/v1/voice-dubbing', tags=['Voice Dubbing'])
+app.include_router(content_calendar.router, prefix='/api/v1/content-calendar', tags=['Content Calendar'])
+app.include_router(title_cards.router, prefix='/api/v1/title-cards', tags=['Title Cards'])
+app.include_router(script_to_video.router, prefix='/api/v1/script-to-video', tags=['Script to Video'])
 
 @app.get("/")
 def root():
