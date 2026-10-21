@@ -1,0 +1,71 @@
+"""
+SpeedRampService — apply speed changes and freeze frames using FFmpeg setpts/atempo.
+"""
+import asyncio, logging, os, uuid
+from pathlib import Path
+from typing import List, Tuple
+logger = logging.getLogger(__name__)
+
+class SpeedRampService:
+    def build_speed_filter(self, speed: float) -> Tuple[str, str]:
+        """
+        Build FFmpeg video + audio speed filters.
+        speed=2.0 → 2x fast, speed=0.5 → half speed (slow mo)
+        Returns: (video_filter, audio_filter)
+        """
+        speed = max(0.1, min(10.0, speed))  # clamp
+        vf = f'setpts={1.0/speed:.4f}*PTS'
+        # atempo accepts 0.5-2.0 only, chain for extremes
+        if speed <= 0.5:
+            af = f'atempo=0.5,atempo={speed*2:.4f}'
+        elif speed >= 2.0:
+            af = f'atempo=2.0,atempo={speed/2:.4f}'
+        else:
+            af = f'atempo={speed:.4f}'
+        return vf, af
+
+    def build_freeze_filter(self, freeze_start: float, freeze_duration: float) -> str:
+        """
+        Build a freeze frame filter using FFmpeg trim+setpts.
+        Freezes at freeze_start for freeze_duration seconds.
+        """
+        return (
+            f'split=2[body][freeze]'
+            f';[freeze]trim=start={freeze_start}:end={freeze_start+0.04},'
+            f'setpts=PTS-STARTPTS,loop={int(freeze_duration/0.04)}:1,'
+            f'setpts=PTS-STARTPTS[frozen]'
+            f';[body]trim=end={freeze_start},setpts=PTS-STARTPTS[before]'
+            f';[before][frozen]concat=n=2:v=1:a=0'
+        )
+
+    async def apply_speed_to_clip(
+        self,
+        input_path: str,
+        output_path: str,
+        speed: float,
+    ) -> str:
+        """
+        Apply speed change to a clip. Returns output_path.
+        Speed < 1.0 = slow motion, > 1.0 = fast forward.
+        """
+        vf, af = self.build_speed_filter(speed)
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        cmd = [
+            'ffmpeg', '-y', '-i', input_path,
+            '-vf', vf, '-af', af,
+            '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
+            '-c:a', 'aac', output_path
+        ]
+        proc = await asyncio.create_subprocess_exec(*cmd,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+        if proc.returncode != 0:
+            raise RuntimeError(f'FFmpeg speed ramp failed: {stderr.decode()[-500:]}')
+        return output_path
+
+_svc = None
+def get_speed_ramp_service() -> SpeedRampService:
+    global _svc
+    if _svc is None:
+        _svc = SpeedRampService()
+    return _svc
