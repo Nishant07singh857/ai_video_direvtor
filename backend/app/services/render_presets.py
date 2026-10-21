@@ -135,6 +135,53 @@ def build_ffmpeg_output_options(preset_name: str) -> list[str]:
     return opts
 
 
+def build_export_ffmpeg_cmd(
+    input_file: str,
+    output_file: str,
+    preset_name: str,
+    watermark_text: str | None = None,
+    burn_subtitles_path: str | None = None,
+) -> list[str]:
+    """
+    Build complete FFmpeg command for export with preset + optional watermark/subtitles.
+    Returns a list of strings suitable for subprocess.
+    """
+    PRESETS = {
+        "youtube_1080p":  {"vf": "scale=1920:1080", "crf": "18", "preset": "slow",   "acodec": "aac", "ab": "192k"},
+        "youtube_4k":     {"vf": "scale=3840:2160", "crf": "15", "preset": "slow",   "acodec": "aac", "ab": "320k"},
+        "instagram_reels":{"vf": "scale=1080:1920", "crf": "20", "preset": "medium", "acodec": "aac", "ab": "128k"},
+        "tiktok":         {"vf": "scale=1080:1920", "crf": "22", "preset": "medium", "acodec": "aac", "ab": "128k"},
+        "twitter":        {"vf": "scale=1280:720",  "crf": "23", "preset": "medium", "acodec": "aac", "ab": "128k"},
+        "podcast_audio":  {"audio_only": True, "acodec": "libmp3lame", "ab": "192k"},
+    }
+    p = PRESETS.get(preset_name, PRESETS["youtube_1080p"])
+
+    cmd = ["ffmpeg", "-y", "-i", input_file]
+
+    if p.get("audio_only"):
+        cmd += ["-vn", "-c:a", p["acodec"], "-b:a", p["ab"], output_file]
+        return cmd
+
+    # Build video filter chain
+    vf_parts = [p["vf"]]
+    if burn_subtitles_path:
+        vf_parts.append(f"subtitles='{burn_subtitles_path}'")
+    if watermark_text:
+        safe = watermark_text.replace("'", "")
+        vf_parts.append(
+            f"drawtext=text='{safe}':fontsize=24:fontcolor=white@0.7:"
+            f"x=w-tw-10:y=h-th-10"
+        )
+
+    cmd += [
+        "-vf", ",".join(vf_parts),
+        "-c:v", "libx264", "-crf", p["crf"], "-preset", p["preset"],
+        "-c:a", p["acodec"], "-b:a", p["ab"],
+        output_file,
+    ]
+    return cmd
+
+
 # ---------------------------------------------------------------------------
 # DB seed data (existing + extended)
 # ---------------------------------------------------------------------------

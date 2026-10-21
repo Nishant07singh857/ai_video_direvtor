@@ -218,6 +218,9 @@ class PreviewService:
                     output_path=output_path,
                     total_duration=compile_result.total_duration,
                     progress_callback=progress_wrapper,
+                    db=db,
+                    job_id=render_job.id,
+                    render_job=render_job,
                 )
 
                 if result.success:
