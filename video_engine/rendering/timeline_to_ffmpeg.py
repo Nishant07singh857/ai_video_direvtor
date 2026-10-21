@@ -481,6 +481,8 @@ class TimelineCompiler:
 
         Returns the path if found, or None to let FFmpeg use fontconfig fallback.
         """
+        if not font_family:
+            font_family = "Arial"
         filename = cls._FONT_FILE_MAP.get(font_family.lower())
         if not filename:
             # Try "<family>.ttf" as a guess
@@ -490,6 +492,13 @@ class TimelineCompiler:
             candidate = os.path.join(font_dir, filename)
             if os.path.isfile(candidate):
                 return candidate
+
+        # Windows fallback: Arial.ttf to avoid Fontconfig error crash
+        if platform.system() == "Windows":
+            windir = os.environ.get("WINDIR", r"C:\Windows")
+            arial_candidate = os.path.join(windir, "Fonts", "arial.ttf")
+            if os.path.isfile(arial_candidate):
+                return arial_candidate
 
         # Not found — return None so caller can use `font` param instead
         return None
@@ -526,6 +535,7 @@ class TimelineCompiler:
         timeline_json: Dict[str, Any],
         resolved_clips: List[ResolvedClip],
         output_settings: Dict[str, Any],
+        graphics_layers: Optional[List[Any]] = None,
     ) -> CompileResult:
         """
         Compile timeline to FFmpeg arguments.
@@ -534,6 +544,7 @@ class TimelineCompiler:
             timeline_json: The timeline JSON from Phase 4
             resolved_clips: List of clips with resolved source paths
             output_settings: Dict with width, height, fps, codec, crf, preset, etc.
+            graphics_layers: Optional list of GraphicsLayer model instances or dicts
 
         Returns:
             CompileResult with FFmpeg inputs, filter_complex, and output options
@@ -596,12 +607,22 @@ class TimelineCompiler:
         video_meta = metadata.get("video", {})
         global_color_meta = video_meta.get("color_correction", video_meta.get("color", timeline_json.get("color_settings", {})))
 
-        # Extract graphics layers for text overlays (Phase 14)
-        graphics_layers = timeline_json.get("graphics_layers", [])
+        # Extract graphics layers for text overlays (Phase 14 & Task 3)
+        if graphics_layers is None:
+            graphics_layers = timeline_json.get("graphics_layers") or timeline_json.get("layers") or []
 
         clips_max = max([c.timeline_end for c in resolved_clips] + [0.0])
-        graphics_max = max([g.get("start_time", 0.0) + g.get("duration", 5.0)
-                            for g in graphics_layers] + [0.0])
+
+        def _get_gl_end(g):
+            if isinstance(g, dict):
+                st = float(g.get("start_time", 0.0) or 0.0)
+                dur = float(g.get("duration", 5.0) or 5.0)
+            else:
+                st = float(getattr(g, "start_time", 0.0) or 0.0)
+                dur = float(getattr(g, "duration", 5.0) or 5.0)
+            return st + dur
+
+        graphics_max = max([_get_gl_end(g) for g in graphics_layers] + [0.0]) if graphics_layers else 0.0
         total_duration = max(clips_max, graphics_max, float(timeline_json.get("total_duration", 0)))
         if not math.isfinite(total_duration) or total_duration <= 0:
             raise ValueError("Timeline must have a finite positive duration")
@@ -786,7 +807,17 @@ class TimelineCompiler:
         if has_video:
             all_clips = video_clips + audio_clips
             clips_max = max([c.timeline_end for c in all_clips] + [0.0]) if all_clips else 0.0
-            graphics_max = max([(g.get("start_time", 0.0) + g.get("duration", 5.0)) for g in graphics_layers] + [0.0]) if graphics_layers else 0.0
+
+            def _get_gl_end(g):
+                if isinstance(g, dict):
+                    st = float(g.get("start_time", 0.0) or 0.0)
+                    dur = float(g.get("duration", 5.0) or 5.0)
+                else:
+                    st = float(getattr(g, "start_time", 0.0) or 0.0)
+                    dur = float(getattr(g, "duration", 5.0) or 5.0)
+                return st + dur
+
+            graphics_max = max([_get_gl_end(g) for g in graphics_layers] + [0.0]) if graphics_layers else 0.0
             total_duration = max(total_duration, clips_max, graphics_max) or 1.0
 
             for i, clip in enumerate(sorted_video_clips):
@@ -1027,28 +1058,51 @@ class TimelineCompiler:
                     current_bg = next_bg
 
             # --- Phase 14: Text overlay drawtext filters ---
-            text_layers = [
-                layer for layer in graphics_layers
-                if layer.get("layer_type") in ("text", "subtitle", "lower_third")
-                and layer.get("content")
-            ]
+            def _get_val(obj, key, default=None):
+                if isinstance(obj, dict):
+                    return obj.get(key, default)
+                return getattr(obj, key, default)
+
+            text_layers = []
+            for layer in graphics_layers:
+                ltype = _get_val(layer, "layer_type") or "text"
+                content = _get_val(layer, "content") or _get_val(layer, "text_content") or _get_val(layer, "text")
+                if ltype in ("text", "subtitle", "lower_third") and content:
+                    text_layers.append(layer)
 
             for t_idx, layer in enumerate(text_layers):
-                escaped_text = self._escape_drawtext(layer["content"])
-                font_size = layer.get("font_size", 48)
-                font_color = layer.get("font_color", "#FFFFFF")
-                start_time = layer.get("start_time", 0.0)
-                duration = layer.get("duration", 5.0)
+                content = _get_val(layer, "content") or _get_val(layer, "text_content") or _get_val(layer, "text") or ""
+                escaped_text = self._escape_drawtext(str(content))
+                font_size = _get_val(layer, "font_size", 48)
+                font_color = _get_val(layer, "font_color", "#FFFFFF")
+                start_time = float(_get_val(layer, "start_time", 0.0) or 0.0)
+                duration = float(_get_val(layer, "duration", 5.0) or 5.0)
                 end_time = start_time + duration
 
-                # Position: model stores 0-1 normalized, convert to pixels
-                pos_x = layer.get("position_x", 0.5)
-                pos_y = layer.get("position_y", 0.9)
-                x_expr = f"(w*{pos_x})-(tw/2)"
-                y_expr = f"(h*{pos_y})-(th/2)"
+                # Position: model stores 0-1 normalized, convert to pixels, or absolute
+                raw_x = _get_val(layer, "position_x", 0.5)
+                raw_y = _get_val(layer, "position_y", 0.9)
+                try:
+                    pos_x = float(raw_x if raw_x is not None else 0.5)
+                except (ValueError, TypeError):
+                    pos_x = 0.5
+                try:
+                    pos_y = float(raw_y if raw_y is not None else 0.9)
+                except (ValueError, TypeError):
+                    pos_y = 0.9
+
+                if 0.0 <= pos_x <= 1.0:
+                    x_expr = f"(w*{pos_x})-(tw/2)"
+                else:
+                    x_expr = f"{pos_x}"
+
+                if 0.0 <= pos_y <= 1.0:
+                    y_expr = f"(h*{pos_y})-(th/2)"
+                else:
+                    y_expr = f"{pos_y}"
 
                 # Font: resolve to absolute path or fall back to font= param
-                font_family = layer.get("font_family", "Arial")
+                font_family = _get_val(layer, "font_family", "Arial") or "Arial"
                 font_path = self._resolve_font_path(font_family)
                 if font_path:
                     font_param = f"fontfile='{self._escape_filter_path(font_path)}'"
@@ -1058,9 +1112,20 @@ class TimelineCompiler:
 
                 # Background box (optional)
                 box_params = ""
-                bg_color = layer.get("background_color")
+                bg_color = _get_val(layer, "background_color")
                 if bg_color:
                     box_params = f":box=1:boxcolor={bg_color}:boxborderw=5"
+
+                # Opacity / alpha (optional)
+                alpha_param = ""
+                opacity = _get_val(layer, "opacity")
+                if opacity is not None:
+                    try:
+                        alpha_val = float(opacity)
+                        if 0.0 <= alpha_val <= 1.0:
+                            alpha_param = f":alpha={alpha_val}"
+                    except (ValueError, TypeError):
+                        pass
 
                 drawtext = (
                     f"drawtext={font_param}"
@@ -1070,6 +1135,7 @@ class TimelineCompiler:
                     f":x={x_expr}:y={y_expr}"
                     f":enable='between(t,{start_time},{end_time})'"
                     f"{box_params}"
+                    f"{alpha_param}"
                 )
 
                 next_label = f"txt_{t_idx}"

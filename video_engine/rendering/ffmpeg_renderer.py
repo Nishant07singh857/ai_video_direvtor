@@ -14,10 +14,30 @@ import collections
 import inspect
 import json
 import math
+import re
 from fractions import Fraction
 from typing import List, Optional, Dict, Any, Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+
+# Parse FFmpeg progress from stderr
+_FRAME_RE = re.compile(r"frame=\s*(\d+)")
+_TIME_RE = re.compile(r"time=(\d+):(\d+):([\d.]+)")
+
+
+async def _parse_progress(line: str) -> tuple[int | None, float | None]:
+    """Parse frame and elapsed time in seconds from an FFmpeg stderr line."""
+    frame = None
+    t = None
+    m_f = _FRAME_RE.search(line)
+    if m_f:
+        frame = int(m_f.group(1))
+    m_t = _TIME_RE.search(line)
+    if m_t:
+        h, m, s = int(m_t.group(1)), int(m_t.group(2)), float(m_t.group(3))
+        t = h * 3600 + m * 60 + s
+    return frame, t
 
 
 @dataclass
@@ -139,6 +159,9 @@ class FFmpegRenderer:
         output_path: str,
         total_duration: float,
         progress_callback: Optional[Callable[[RenderProgress], None]] = None,
+        db: Optional[Any] = None,
+        job_id: Optional[Any] = None,
+        render_job: Optional[Any] = None,
     ) -> RenderResult:
         """
         Execute FFmpeg render.
@@ -152,6 +175,9 @@ class FFmpegRenderer:
             output_path: Output file path
             total_duration: Expected total duration for progress calculation
             progress_callback: Optional callback for progress updates
+            db: Optional database session to persist progress
+            job_id: Optional RenderJob UUID
+            render_job: Optional RenderJob model instance
 
         Returns:
             RenderResult with success status and output info
@@ -189,8 +215,8 @@ class FFmpegRenderer:
         # Add output options
         cmd.extend(output_options)
 
-        # Add progress output
-        cmd.extend(["-progress", "pipe:1", "-nostats"])
+        # Add progress output (omit -nostats so standard progress is written to stderr)
+        cmd.extend(["-progress", "pipe:1"])
 
         # Add output file
         cmd.append(output_path)
@@ -201,6 +227,51 @@ class FFmpegRenderer:
         # Execute
         start_time = time.time()
         stderr_lines = collections.deque(maxlen=100)
+        last_db_update = 0.0
+
+        async def _update_db_progress(frame_val: Optional[int], elapsed_val: float):
+            nonlocal last_db_update
+            now = time.time()
+            if now - last_db_update >= 2.0:
+                last_db_update = now
+                progress = min(elapsed_val / total_duration, 0.99)
+                progress_pct = int(progress * 100)
+                if db is not None:
+                    try:
+                        if job_id is not None:
+                            from sqlalchemy import update
+                            from app.models import RenderJob
+                            await db.execute(
+                                update(RenderJob).where(RenderJob.id == job_id).values(progress=progress_pct)
+                            )
+                            await db.commit()
+                        elif render_job is not None:
+                            render_job.progress = progress_pct
+                            await db.commit()
+                    except Exception:
+                        pass
+                elif job_id is not None:
+                    try:
+                        from app.core.database import async_session_maker
+                        from sqlalchemy import update
+                        from app.models import RenderJob
+                        async with async_session_maker() as session:
+                            await session.execute(
+                                update(RenderJob).where(RenderJob.id == job_id).values(progress=progress_pct)
+                            )
+                            await session.commit()
+                    except Exception:
+                        pass
+
+                if progress_callback:
+                    prog = RenderProgress(
+                        frame=frame_val or 0,
+                        out_time=elapsed_val,
+                        progress_percent=progress * 100,
+                    )
+                    callback_result = progress_callback(prog)
+                    if inspect.isawaitable(callback_result):
+                        await callback_result
 
         try:
             self._process = await asyncio.create_subprocess_exec(
@@ -235,13 +306,18 @@ class FFmpegRenderer:
             async def read_stderr():
                 if not self._process.stderr:
                     return
-                while True:
-                    line = await self._process.stderr.readline()
-                    if not line:
-                        break
+                async for line in self._process.stderr:
                     line_str = line.decode('utf-8', errors='replace').strip()
-                    if line_str:
-                        stderr_lines.append(line_str)
+                    if not line_str:
+                        continue
+                    stderr_lines.append(line_str)
+                    for subline in line_str.replace('\r', '\n').split('\n'):
+                        sub = subline.strip()
+                        if not sub:
+                            continue
+                        frame, elapsed = await _parse_progress(sub)
+                        if elapsed is not None and total_duration > 0:
+                            await _update_db_progress(frame, elapsed)
 
             # Concurrently read stdout (for progress) and stderr (for errors/logs)
             # Wait for completion with timeout
@@ -452,3 +528,140 @@ def create_ffmpeg_renderer(
 ) -> FFmpegRenderer:
     """Factory function."""
     return FFmpegRenderer(ffmpeg_path, ffprobe_path, timeout)
+
+
+async def run_ffmpeg(
+    cmd: List[str],
+    total_duration: float = 0.0,
+    job_id: Optional[Any] = None,
+    db: Optional[Any] = None,
+    render_job: Optional[Any] = None,
+    timeout: int = 3600,
+) -> RenderResult:
+    """
+    Run an arbitrary FFmpeg command, reading stderr line by line,
+    parsing progress, and updating DB every 2 seconds.
+    """
+    last_db_update = 0.0
+    stderr_lines = collections.deque(maxlen=100)
+
+    process = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def _update_db(frame: Optional[int], elapsed: float):
+        nonlocal last_db_update
+        now = time.time()
+        if now - last_db_update >= 2.0:
+            last_db_update = now
+            progress = min(elapsed / total_duration, 0.99) if total_duration > 0 else 0.0
+            progress_pct = int(progress * 100)
+            if db is not None:
+                try:
+                    if job_id is not None:
+                        from sqlalchemy import update
+                        from app.models import RenderJob
+                        await db.execute(
+                            update(RenderJob).where(RenderJob.id == job_id).values(progress=progress_pct)
+                        )
+                        await db.commit()
+                    elif render_job is not None:
+                        render_job.progress = progress_pct
+                        await db.commit()
+                except Exception:
+                    pass
+            elif job_id is not None:
+                try:
+                    from app.core.database import async_session_maker
+                    from sqlalchemy import update
+                    from app.models import RenderJob
+                    async with async_session_maker() as session:
+                        await session.execute(
+                            update(RenderJob).where(RenderJob.id == job_id).values(progress=progress_pct)
+                        )
+                        await session.commit()
+                except Exception:
+                    pass
+
+    async def read_stderr():
+        if not process.stderr:
+            return
+        async for line in process.stderr:
+            line_str = line.decode('utf-8', errors='replace').strip()
+            if not line_str:
+                continue
+            stderr_lines.append(line_str)
+            for subline in line_str.replace('\r', '\n').split('\n'):
+                sub = subline.strip()
+                if not sub:
+                    continue
+                frame, elapsed = await _parse_progress(sub)
+                if elapsed is not None and total_duration > 0:
+                    await _update_db(frame, elapsed)
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(read_stderr(), process.wait()),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+        return RenderResult(
+            success=False,
+            output_path=cmd[-1] if cmd else "",
+            duration=0,
+            file_size=0,
+            error_message=f"FFmpeg timed out after {timeout}s",
+            ffmpeg_cmd=" ".join(cmd),
+            stderr="\n".join(stderr_lines),
+        )
+
+    out_file = cmd[-1] if cmd else ""
+    file_size = os.path.getsize(out_file) if (process.returncode == 0 and os.path.exists(out_file)) else 0
+    return RenderResult(
+        success=(process.returncode == 0),
+        output_path=out_file,
+        duration=total_duration,
+        file_size=file_size,
+        ffmpeg_cmd=" ".join(cmd),
+        stderr="\n".join(stderr_lines),
+    )
+
+
+async def render_timeline(
+    inputs: List[str],
+    input_options: List[List[str]],
+    filter_complex: str,
+    output_mapping: List[str],
+    output_options: List[str],
+    output_path: str,
+    total_duration: float,
+    job_id: Optional[Any] = None,
+    db: Optional[Any] = None,
+    render_job: Optional[Any] = None,
+    progress_callback: Optional[Callable[[RenderProgress], None]] = None,
+    timeout: int = 3600,
+    ffmpeg_path: str = "ffmpeg",
+    ffprobe_path: str = "ffprobe",
+) -> RenderResult:
+    """Convenience function running timeline render with progress tracking."""
+    renderer = FFmpegRenderer(ffmpeg_path, ffprobe_path, timeout=timeout)
+    return await renderer.render(
+        inputs=inputs,
+        input_options=input_options,
+        filter_complex=filter_complex,
+        output_mapping=output_mapping,
+        output_options=output_options,
+        output_path=output_path,
+        total_duration=total_duration,
+        progress_callback=progress_callback,
+        db=db,
+        job_id=job_id,
+        render_job=render_job,
+    )
