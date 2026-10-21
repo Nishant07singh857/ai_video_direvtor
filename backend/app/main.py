@@ -74,6 +74,11 @@ from app.api import screenplay
 from app.api import admin, ai_director, analysis, editing, health, media, projects, rendering, search, styles, templates, rlhf, ai_critic, ai_memory, dataset_builder, ai_provider, audio_engine, auto_director, link_extractor, model_training, social_ai
 from app.api import errors
 from app.api import color_grading as color_grading_api
+from app.api import audio_mixer
+from app.api import speed_ramp
+from app.api import color_wheels, broll
+from app.api import project_templates, batch_export
+from app.api import chapters, thumbnail
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -111,6 +116,14 @@ app.include_router(multicam.router, prefix="/api/v1/multicam", tags=["Multicam"]
 app.include_router(project_management.router, prefix="/api/v1/project-management", tags=["Project Management"])
 app.include_router(screenplay.router, prefix="/api/v1/screenplay", tags=["Screenplay"])
 app.include_router(errors.router, prefix="/api/v1/errors", tags=["Errors"])
+app.include_router(audio_mixer.router, prefix='/api/v1/audio-mixer', tags=['Audio Mixer'])
+app.include_router(speed_ramp.router, prefix='/api/v1/speed-ramp', tags=['Speed Ramp'])
+app.include_router(color_wheels.router, prefix='/api/v1/color-wheels', tags=['Color Wheels'])
+app.include_router(broll.router, prefix='/api/v1/broll', tags=['B-Roll'])
+app.include_router(project_templates.router, prefix='/api/v1/project-templates', tags=['Project Templates'])
+app.include_router(batch_export.router, prefix='/api/v1/batch-export', tags=['Batch Export'])
+app.include_router(chapters.router, prefix='/api/v1/chapters', tags=['Chapters'])
+app.include_router(thumbnail.router, prefix='/api/v1/thumbnail', tags=['Thumbnail'])
 
 @app.get("/")
 def root():
