@@ -82,6 +82,7 @@ from app.api import chapters, thumbnail
 from app.api import smart_cut
 from app.api import voice_dubbing, content_calendar
 from app.api import title_cards, script_to_video
+from app.api import plugins, motion_tracking
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -132,6 +133,8 @@ app.include_router(voice_dubbing.router, prefix='/api/v1/voice-dubbing', tags=['
 app.include_router(content_calendar.router, prefix='/api/v1/content-calendar', tags=['Content Calendar'])
 app.include_router(title_cards.router, prefix='/api/v1/title-cards', tags=['Title Cards'])
 app.include_router(script_to_video.router, prefix='/api/v1/script-to-video', tags=['Script to Video'])
+app.include_router(plugins.router, prefix='/api/v1/plugins', tags=['Plugins'])
+app.include_router(motion_tracking.router, prefix='/api/v1/motion-tracking', tags=['Motion Tracking'])
 
 @app.get("/")
 def root():
