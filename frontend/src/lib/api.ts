@@ -667,6 +667,52 @@ export async function getAICriticAnalysis(projectId: string): Promise<{
   return res.json();
 }
 
+// Speed Ramp API (Phase 19)
+export const speedRampApi = {
+  getFilter: (speed: number) =>
+    apiCall('/api/v1/speed-ramp/filter', { method: 'POST', body: JSON.stringify({ speed }) }),
+  apply: (input_path: string, output_path: string, speed: number) =>
+    apiCall('/api/v1/speed-ramp/apply', { method: 'POST', body: JSON.stringify({ input_path, output_path, speed }) }),
+  getFreezeFilter: (freeze_start: number, freeze_duration: number) =>
+    apiCall('/api/v1/speed-ramp/freeze-filter', { method: 'POST', body: JSON.stringify({ freeze_start, freeze_duration }) }),
+};
+
+// Batch Export API (Phase 23)
+export const batchExportApi = {
+  getPresets: () => apiCall('/api/v1/batch-export/presets'),
+  start: (project_id: string, presets: string[]) =>
+    apiCall('/api/v1/batch-export/start', { method: 'POST', body: JSON.stringify({ project_id, presets }) }),
+};
+
+// Chapters API (Phase 35)
+export const chaptersApi = {
+  fromTranscript: (segments: any[], min_duration?: number) =>
+    apiCall('/api/v1/chapters/from-transcript', { method: 'POST', body: JSON.stringify({ segments, min_duration }) }),
+  fromScenes: (file_path: string, min_chapter_duration?: number) =>
+    apiCall('/api/v1/chapters/from-scenes', { method: 'POST', body: JSON.stringify({ file_path, min_chapter_duration }) }),
+  formatDescription: (chapters: any[]) =>
+    apiCall('/api/v1/chapters/format-description', { method: 'POST', body: JSON.stringify({ chapters }) }),
+};
+
+// Thumbnail API (Phase 36)
+export const thumbnailApi = {
+  extractFrame: (file_path: string, timestamp: number) =>
+    apiCall('/api/v1/thumbnail/extract-frame', { method: 'POST', body: JSON.stringify({ file_path, timestamp }) }),
+  bestFrames: (file_path: string, count?: number) =>
+    apiCall('/api/v1/thumbnail/best-frames', { method: 'POST', body: JSON.stringify({ file_path, count }) }),
+  addTextOverlay: (image_path: string, text: string) =>
+    apiCall('/api/v1/thumbnail/add-text-overlay', { method: 'POST', body: JSON.stringify({ image_path, text }) }),
+};
+
+// Title Cards API (Phase 29)
+export const titleCardsApi = {
+  listStyles: () => apiCall('/api/v1/title-cards/styles'),
+  generate: (text: string, style: string, width?: number, height?: number, duration?: number) =>
+    apiCall('/api/v1/title-cards/generate', { method: 'POST', body: JSON.stringify({ text, style, width, height, duration }) }),
+  getDrawtextFilter: (text: string, style: string, x?: string, y?: string, start_time?: number, duration?: number) =>
+    apiCall('/api/v1/title-cards/drawtext-filter', { method: 'POST', body: JSON.stringify({ text, style, x, y, start_time, duration }) }),
+};
+
 export async function runAICriticAutoFix(projectId: string): Promise<{ fixed: number; changes: string[] }> {
   const res = await fetchWithAuth(`/api/v1/ai-critic/auto-fix`, {
     method: 'POST',
@@ -700,3 +746,104 @@ export async function runAICriticAutoFix(projectId: string): Promise<{ fixed: nu
 
 
 
+
+// ─── Phase 19: Speed Ramp ─────────────────────────────────────────────────
+
+
+// Phase 32: Error Learning / RLHF
+export const errorLearningApi = {
+  list: () => apiCall<{ events: any[] }>('/api/v1/errors'),
+  log: (data: { error_type: string; message: string; context?: Record<string, unknown> }) =>
+    apiCall('/api/v1/errors', { method: 'POST', body: JSON.stringify(data) }),
+  resolve: (id: string) => apiCall(`/api/v1/errors/${id}/resolve`, { method: 'POST' }),
+  suggestFix: (error_type: string, message: string) =>
+    apiCall<{ suggestion: string }>('/api/v1/rlhf/suggest-fix', { method: 'POST', body: JSON.stringify({ error_type, message }) }),
+};
+
+// Phase 26: Plugin Manager
+export const pluginsApi = {
+  list: () => apiCall<{ plugins: any[]; available: string[] }>('/api/v1/plugins/list'),
+  load: (name: string) => apiCall('/api/v1/plugins/load/' + name, { method: 'POST' }),
+  unload: (name: string) => apiCall('/api/v1/plugins/unload/' + name, { method: 'POST' }),
+  enable: (name: string) => apiCall('/api/v1/plugins/enable/' + name, { method: 'POST' }),
+  disable: (name: string) => apiCall('/api/v1/plugins/disable/' + name, { method: 'POST' }),
+  executeHook: (hookName: string) => apiCall('/api/v1/plugins/hook/' + hookName, { method: 'POST' }),
+};
+
+// Phase 28: Motion Tracking
+export const motionTrackingApi = {
+  detect: (file_path: string, sensitivity?: number) =>
+    apiCall<{ motion_regions: any[]; count: number }>(
+      '/api/v1/motion-tracking/detect', { method: 'POST', body: JSON.stringify({ file_path, sensitivity }) }),
+  cropTrack: (file_path: string, start_time?: number, duration?: number) =>
+    apiCall<{ crop: { w: number; h: number; x: number; y: number } }>(
+      '/api/v1/motion-tracking/crop-track', { method: 'POST', body: JSON.stringify({ file_path, start_time, duration }) }),
+  stabilizeFilter: (shakiness?: number, accuracy?: number, smoothing?: number) =>
+    apiCall<{ analysis_filter: string; transform_filter: string }>(
+      '/api/v1/motion-tracking/stabilize-filter', { method: 'POST', body: JSON.stringify({ shakiness, accuracy, smoothing }) }),
+  intensity: (file_path: string) =>
+    apiCall<{ motion_ratio: number; classification: string; total_frames: number }>(
+      '/api/v1/motion-tracking/intensity', { method: 'POST', body: JSON.stringify({ file_path }) }),
+};
+
+// Phase 31: Social AI
+export const socialAiApiExt = {
+  generateCaption: (description: string, platform: string) =>
+    apiCall<{ caption: string }>('/api/v1/social-ai/generate-caption', { method: 'POST', body: JSON.stringify({ description, platform }) }),
+  hashtags: (description: string, platform: string) =>
+    apiCall<{ hashtags: string[] }>('/api/v1/social-ai/hashtags', { method: 'POST', body: JSON.stringify({ description, platform }) }),
+  platformOptimize: (description: string, platform: string) =>
+    apiCall<{ tips: string[] }>('/api/v1/social-ai/platform-optimize', { method: 'POST', body: JSON.stringify({ description, platform }) }),
+};
+
+// Phase 37: Script-to-Video
+export const scriptToVideoApi = {
+  parse: (script_text: string, fps?: number) =>
+    apiCall<{ segments: any[]; timeline: any }>('/api/v1/script-to-video/parse', { method: 'POST', body: JSON.stringify({ script_text, fps }) }),
+  suggestBroll: (script_text: string) =>
+    apiCall<{ suggestions: any[] }>('/api/v1/script-to-video/suggest-broll', { method: 'POST', body: JSON.stringify({ script_text }) }),
+};
+
+// Phase 38: Voice Dubbing
+export const voiceDubbingApi = {
+  replace: (video_path: string, audio_path: string, keep_original_volume?: number, new_audio_volume?: number) =>
+    apiCall<{ output_path: string; status: string }>('/api/v1/voice-dubbing/replace', {
+      method: 'POST', body: JSON.stringify({ video_path, audio_path, keep_original_volume, new_audio_volume }),
+    }),
+  extract: (video_path: string) =>
+    apiCall<{ output_path: string; status: string }>('/api/v1/voice-dubbing/extract', { method: 'POST', body: JSON.stringify({ video_path }) }),
+  mute: (video_path: string) =>
+    apiCall<{ output_path: string; status: string }>('/api/v1/voice-dubbing/mute', { method: 'POST', body: JSON.stringify({ video_path }) }),
+};
+
+// Phase 39: Content Calendar
+export const contentCalendarApi = {
+  listEntries: (project_id?: string, platform?: string, status?: string) =>
+    apiCall<{ entries: any[] }>('/api/v1/content-calendar/entries?' + new URLSearchParams(
+      Object.fromEntries(Object.entries({ project_id, platform, status }).filter(([,v]) => v != null) as [string,string][])
+    ).toString()),
+  createEntry: (data: { project_id: string; title: string; platform: string; scheduled_date: string; description?: string; tags?: string[] }) =>
+    apiCall('/api/v1/content-calendar/entries', { method: 'POST', body: JSON.stringify(data) }),
+  updateEntry: (id: string, data: Record<string, unknown>) =>
+    apiCall('/api/v1/content-calendar/entries/' + id, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteEntry: (id: string) =>
+    apiCall('/api/v1/content-calendar/entries/' + id, { method: 'DELETE' }),
+  upcoming: (days?: number) =>
+    apiCall<{ entries: any[] }>('/api/v1/content-calendar/upcoming' + (days != null ? '?days=' + days : '')),
+  platforms: () => apiCall<{ platforms: string[] }>('/api/v1/content-calendar/platforms'),
+};
+
+// B-Roll Suggester
+export const brollApi = {
+  suggest: (script_text: string) =>
+    apiCall<{ suggestions: string[] }>('/api/v1/broll/suggest', { method: 'POST', body: JSON.stringify({ script_text }) }),
+  searchQueries: (script_text: string) =>
+    apiCall<{ queries: string[] }>('/api/v1/broll/search-queries', { method: 'POST', body: JSON.stringify({ script_text }) }),
+};
+
+// Phase 40: Billing
+export const billingApi = {
+  usage: () => apiCall<any>('/api/v1/billing/usage'),
+  plans: () => apiCall<{ plans: any[] }>('/api/v1/billing/plans'),
+  subscribe: (plan: string) => apiCall('/api/v1/billing/subscribe', { method: 'POST', body: JSON.stringify({ plan }) }),
+};

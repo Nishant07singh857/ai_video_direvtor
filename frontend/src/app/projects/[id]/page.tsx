@@ -27,10 +27,28 @@ import { AICriticPanel } from '@/components/ai/AICriticPanel';
 import { SmartCutPanel } from '@/components/editing/SmartCutPanel';
 import { LumetriPanel } from '@/components/color/LumetriPanel';
 import { useTimelineStore } from '@/store/timelineStore';
+import { SpeedRampPanel } from '@/components/editing/SpeedRampPanel';
+import { BatchExportPanel } from '@/components/rendering/BatchExportPanel';
+import { ChaptersPanel } from '@/components/editing/ChaptersPanel';
+import { ThumbnailPanel } from '@/components/rendering/ThumbnailPanel';
+import { TitleCardsPanel } from '@/components/graphics/TitleCardsPanel';
+import { MotionTrackingPanel } from '@/components/effects/MotionTrackingPanel';
+import { ScriptToVideoPanel } from '@/components/editing/ScriptToVideoPanel';
+import { VoiceDubbingPanel } from '@/components/audio/VoiceDubbingPanel';
+import { ContentCalendarPanel } from '@/components/project/ContentCalendarPanel';
+import { PluginManagerPanel } from '@/components/project/PluginManagerPanel';
+import { BRollSuggesterPanel } from '@/components/ai/BRollSuggesterPanel';
+import { AIMemoryPanel } from '@/components/ai/AIMemoryPanel';
+import { ErrorLearningPanel } from '@/components/ai/ErrorLearningPanel';
+import { SocialAIPanel } from '@/components/ai/SocialAIPanel';
+import { BillingPanel } from '@/components/project/BillingPanel';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'reference' | 'search' | 'multicam';
-type InspectorTab = 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render';
+type InspectorTab =
+  | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
+  | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
+  | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
   return <div className="director-notice error" role="alert"><AlertCircle size={15} /><span className="flex-1">{children}</span>{onRetry && <button className="director-btn" onClick={onRetry}>Retry</button>}</div>;
@@ -319,6 +337,21 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'history'} onClick={() => setInspectorTab('history')}>History</button>
             <button aria-pressed={inspectorTab === 'audio'} onClick={() => setInspectorTab('audio')}>Audio</button>
             <button aria-pressed={inspectorTab === 'render'} onClick={() => setInspectorTab('render')}>Jobs</button>
+            <button aria-pressed={inspectorTab === 'speed'} onClick={() => setInspectorTab('speed')}>Speed</button>
+            <button aria-pressed={inspectorTab === 'batch'} onClick={() => setInspectorTab('batch')}>Batch</button>
+            <button aria-pressed={inspectorTab === 'chapters'} onClick={() => setInspectorTab('chapters')}>Chapters</button>
+            <button aria-pressed={inspectorTab === 'thumbnail'} onClick={() => setInspectorTab('thumbnail')}>Thumbnail</button>
+            <button aria-pressed={inspectorTab === 'titles'} onClick={() => setInspectorTab('titles')}>Titles</button>
+            <button aria-pressed={inspectorTab === 'motion'} onClick={() => setInspectorTab('motion')}>Motion</button>
+            <button aria-pressed={inspectorTab === 'script'} onClick={() => setInspectorTab('script')}>Script</button>
+            <button aria-pressed={inspectorTab === 'dub'} onClick={() => setInspectorTab('dub')}>Dub</button>
+            <button aria-pressed={inspectorTab === 'calendar'} onClick={() => setInspectorTab('calendar')}>Calendar</button>
+            <button aria-pressed={inspectorTab === 'plugins'} onClick={() => setInspectorTab('plugins')}>Plugins</button>
+            <button aria-pressed={inspectorTab === 'broll'} onClick={() => setInspectorTab('broll')}>B-Roll</button>
+            <button aria-pressed={inspectorTab === 'memory'} onClick={() => setInspectorTab('memory')}>Memory</button>
+            <button aria-pressed={inspectorTab === 'errors'} onClick={() => setInspectorTab('errors')}>Errors</button>
+            <button aria-pressed={inspectorTab === 'social'} onClick={() => setInspectorTab('social')}>Social</button>
+            <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
           </div>
           {inspectorTab === 'timeline' && <TimelineInspector timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
@@ -377,6 +410,21 @@ export default function ProjectDetailPage() {
               <RenderJobList projectId={projectId} timelineId={selectedTimeline?.id} refreshKey={refreshJobs} onPreviewReady={url => { if (programUrl) URL.revokeObjectURL(programUrl); setProgramUrl(url); setMonitor('program'); }} />
             </div>
           )}
+          {inspectorTab === 'speed' && <SpeedRampPanel mediaPath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'batch' && <BatchExportPanel projectId={projectId} />}
+          {inspectorTab === 'chapters' && <ChaptersPanel segments={selectedTimeline?.timeline_json?.tracks?.flatMap((t: any) => t.clips ?? []) ?? []} filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'thumbnail' && <ThumbnailPanel filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'titles' && <TitleCardsPanel />}
+          {inspectorTab === 'motion' && <MotionTrackingPanel filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'script' && <ScriptToVideoPanel />}
+          {inspectorTab === 'dub' && <VoiceDubbingPanel videoPath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'calendar' && <ContentCalendarPanel projectId={projectId} />}
+          {inspectorTab === 'plugins' && <PluginManagerPanel />}
+          {inspectorTab === 'broll' && <BRollSuggesterPanel projectId={projectId} timelineId={selectedTimeline?.id} />}
+          {inspectorTab === 'memory' && <AIMemoryPanel projectId={projectId} />}
+          {inspectorTab === 'errors' && <ErrorLearningPanel projectId={projectId} />}
+          {inspectorTab === 'social' && <SocialAIPanel projectId={projectId} />}
+          {inspectorTab === 'billing' && <BillingPanel projectId={projectId} />}
           <div className="mt-6 border-t border-[#29313b] pt-4"><button className="director-btn w-full text-rose-300" onClick={() => void deleteProject()} disabled={deleting}>{deleting ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Delete project</button></div>
         </div>
       </aside>
