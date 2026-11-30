@@ -1,32 +1,24 @@
-"""Social Media AI API — Phase 34.
+"""Social Media AI API — reframing, platform specs, captions, hashtags, and optimization."""
 
-Provides:
-  POST /social-ai/reframe       — vertical 9:16 reframe metadata from CV data
-  POST /social-ai/clip-for-platform — FFmpeg render preset + crop for a platform
-  GET  /social-ai/platforms     — list supported platforms with specs
-"""
-
-from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models import User
-from app.models.media import MediaAsset
 from app.models.phase4 import Timeline
+from app.services.social_ai import get_social_ai_engine
 
 router = APIRouter()
 
-# Platform specs
 PLATFORMS = {
     "instagram_reels": {"width": 1080, "height": 1920, "fps": 30, "max_seconds": 90, "aspect": "9:16"},
     "tiktok":          {"width": 1080, "height": 1920, "fps": 30, "max_seconds": 180, "aspect": "9:16"},
     "youtube_shorts":  {"width": 1080, "height": 1920, "fps": 60, "max_seconds": 60,  "aspect": "9:16"},
     "twitter":         {"width": 1280, "height": 720,  "fps": 30, "max_seconds": 140, "aspect": "16:9"},
-    "youtube":         {"width": 1920, "height": 1080, "fps": 30, "max_seconds": None,"aspect": "16:9"},
+    "youtube":         {"width": 1920, "height": 1080, "fps": 30, "max_seconds": None, "aspect": "16:9"},
     "linkedin":        {"width": 1920, "height": 1080, "fps": 30, "max_seconds": 600, "aspect": "16:9"},
 }
 
@@ -34,7 +26,7 @@ PLATFORMS = {
 class ReframeRequest(BaseModel):
     timeline_id: str
     platform: str
-    smart_crop: bool = True  # Use CV face-center crop if available
+    smart_crop: bool = True
 
 
 class PlatformClipRequest(BaseModel):
@@ -42,9 +34,44 @@ class PlatformClipRequest(BaseModel):
     platform: str
 
 
+class SocialTextRequest(BaseModel):
+    description: str = Field(..., min_length=1, max_length=5000)
+    platform: str = "youtube"
+
+
 @router.get("/platforms")
 def list_platforms():
     return {"platforms": PLATFORMS}
+
+
+@router.post("/generate-caption")
+async def generate_caption(
+    body: SocialTextRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Generate a platform-specific social caption."""
+    caption = await get_social_ai_engine().generate_caption(body.description, body.platform)
+    return {"caption": caption, "platform": body.platform}
+
+
+@router.post("/hashtags")
+async def generate_hashtags(
+    body: SocialTextRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Generate relevant hashtags for the target social platform."""
+    hashtags = await get_social_ai_engine().generate_hashtags(body.description, body.platform)
+    return {"hashtags": hashtags, "platform": body.platform}
+
+
+@router.post("/platform-optimize")
+async def platform_optimize(
+    body: SocialTextRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Return concrete platform-specific editing and publishing tips."""
+    tips = await get_social_ai_engine().platform_optimize(body.description, body.platform)
+    return {"tips": tips, "platform": body.platform}
 
 
 @router.post("/reframe")
@@ -56,7 +83,10 @@ async def reframe_for_platform(
     """Return crop/scale metadata to reframe a timeline for a given platform."""
     platform = PLATFORMS.get(body.platform)
     if not platform:
-        raise HTTPException(status_code=400, detail=f"Unknown platform: {body.platform}. Choose from: {list(PLATFORMS.keys())}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown platform: {body.platform}. Choose from: {list(PLATFORMS.keys())}",
+        )
 
     result = await db.execute(select(Timeline).where(Timeline.id == body.timeline_id))
     timeline = result.scalar_one_or_none()
@@ -64,8 +94,6 @@ async def reframe_for_platform(
         raise HTTPException(status_code=404, detail="Timeline not found")
 
     target_w, target_h = platform["width"], platform["height"]
-
-    # Read CV smart crop center from timeline JSON if available
     crop_center_x = 0.5
     if body.smart_crop and timeline.timeline_json:
         clips = timeline.timeline_json.get("clips", [])
@@ -77,7 +105,6 @@ async def reframe_for_platform(
         if centers:
             crop_center_x = sum(centers) / len(centers)
 
-    # Build FFmpeg crop filter for 9:16 from 16:9 source (1920x1080 → 608x1080)
     source_w = timeline.timeline_json.get("output_settings", {}).get("width", 1920) if timeline.timeline_json else 1920
     source_h = timeline.timeline_json.get("output_settings", {}).get("height", 1080) if timeline.timeline_json else 1080
 
@@ -114,7 +141,8 @@ async def generate_platform_clip_params(
 
     reframe = await reframe_for_platform(
         ReframeRequest(timeline_id=body.timeline_id, platform=body.platform),
-        current_user, db
+        current_user,
+        db,
     )
 
     return {

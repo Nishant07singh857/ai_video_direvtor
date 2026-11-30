@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { aiDirectorApi, effectsApi } from '@/lib/api';
 import { Sparkles, Sliders, Zap, Film, Gauge, Eye, Check, Trash2, Plus, RefreshCw } from 'lucide-react';
 
@@ -92,7 +92,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
   }, []);
 
   // Load active effects for effectiveClipId
-  const loadActiveEffects = async () => {
+  const loadActiveEffects = useCallback(async () => {
     if (!effectiveClipId) {
       setActiveEffects([]);
       return;
@@ -108,11 +108,11 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     } finally {
       setIsLoadingEffects(false);
     }
-  };
+  }, [effectiveClipId]);
 
   useEffect(() => {
-    loadActiveEffects();
-  }, [effectiveClipId]);
+    void loadActiveEffects();
+  }, [loadActiveEffects]);
 
   // Update default intensity when selected effect type changes
   const handleEffectTypeChange = (typeId: string) => {

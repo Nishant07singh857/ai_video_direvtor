@@ -42,11 +42,18 @@ import { AIMemoryPanel } from '@/components/ai/AIMemoryPanel';
 import { ErrorLearningPanel } from '@/components/ai/ErrorLearningPanel';
 import { SocialAIPanel } from '@/components/ai/SocialAIPanel';
 import { BillingPanel } from '@/components/project/BillingPanel';
+import { TranscriptPanel } from '@/components/transcript/TranscriptPanel';
+import { TransformPanel } from '@/components/compositing/TransformPanel';
+import { EffectsPanel } from '@/components/effects/EffectsPanel';
+import { EssentialGraphicsPanel } from '@/components/graphics/EssentialGraphicsPanel';
+import { AudioMixer } from '@/components/audio/AudioMixer';
+import { CommentPanel } from '@/components/review/CommentPanel';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'reference' | 'search' | 'multicam';
 type InspectorTab =
   | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
+  | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'review'
   | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
   | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing';
 
@@ -351,6 +358,11 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'memory'} onClick={() => setInspectorTab('memory')}>Memory</button>
             <button aria-pressed={inspectorTab === 'errors'} onClick={() => setInspectorTab('errors')}>Errors</button>
             <button aria-pressed={inspectorTab === 'social'} onClick={() => setInspectorTab('social')}>Social</button>
+            <button aria-pressed={inspectorTab === 'transcript'} onClick={() => setInspectorTab('transcript')}>Transcript</button>
+            <button aria-pressed={inspectorTab === 'effects'} onClick={() => setInspectorTab('effects')}>Effects</button>
+            <button aria-pressed={inspectorTab === 'compositing'} onClick={() => setInspectorTab('compositing')}>Transform</button>
+            <button aria-pressed={inspectorTab === 'graphics'} onClick={() => setInspectorTab('graphics')}>Graphics</button>
+            <button aria-pressed={inspectorTab === 'review'} onClick={() => setInspectorTab('review')}>Review</button>
             <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
           </div>
           {inspectorTab === 'timeline' && <TimelineInspector timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
@@ -390,7 +402,12 @@ export default function ProjectDetailPage() {
               onTimelineRefresh={() => void fetchTimelines()}
             />
           )}
-          {inspectorTab === 'audio' && <AudioInspector settings={audio} saving={settingsSaving} onChange={(key, value) => void saveSettings({ audio_settings: { ...audio, [key]: value } })} />}
+          {inspectorTab === 'audio' && (
+            <div className="space-y-4">
+              <AudioMixer projectId={projectId} activeTimelineId={selectedTimeline?.id} />
+              <AudioInspector settings={audio} saving={settingsSaving} onChange={(key, value) => void saveSettings({ audio_settings: { ...audio, [key]: value } })} />
+            </div>
+          )}
           {inspectorTab === 'render' && (
             <div className="space-y-5">
               <button className="director-btn primary w-full" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}>
@@ -410,14 +427,52 @@ export default function ProjectDetailPage() {
               <RenderJobList projectId={projectId} timelineId={selectedTimeline?.id} refreshKey={refreshJobs} onPreviewReady={url => { if (programUrl) URL.revokeObjectURL(programUrl); setProgramUrl(url); setMonitor('program'); }} />
             </div>
           )}
-          {inspectorTab === 'speed' && <SpeedRampPanel mediaPath={selectedMedia?.original_filename ?? ''} />}
-          {inspectorTab === 'batch' && <BatchExportPanel projectId={projectId} />}
-          {inspectorTab === 'chapters' && <ChaptersPanel segments={selectedTimeline?.timeline_json?.tracks?.flatMap((t: any) => t.clips ?? []) ?? []} filePath={selectedMedia?.original_filename ?? ''} />}
-          {inspectorTab === 'thumbnail' && <ThumbnailPanel filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'transcript' && (
+            <TranscriptPanel
+              mediaId={selectedMediaId || undefined}
+              projectId={projectId}
+              timelineId={selectedTimeline?.id}
+              onSeek={handleSeek}
+              onCutSuccess={() => void fetchTimelines()}
+            />
+          )}
+          {inspectorTab === 'effects' && (
+            <EffectsPanel
+              projectId={projectId}
+              activeTimelineId={selectedTimeline?.id}
+              selectedClipId={selectedClipId || undefined}
+            />
+          )}
+          {inspectorTab === 'compositing' && (
+            <TransformPanel
+              projectId={projectId}
+              activeTimelineId={selectedTimeline?.id}
+              selectedClipId={selectedClipId || undefined}
+            />
+          )}
+          {inspectorTab === 'graphics' && (
+            <EssentialGraphicsPanel
+              projectId={projectId}
+              activeTimelineId={selectedTimeline?.id}
+            />
+          )}
+          {inspectorTab === 'review' && (
+            <CommentPanel projectId={projectId} onSeek={handleSeek} />
+          )}
+          {inspectorTab === 'speed' && <SpeedRampPanel mediaId={selectedMediaId || undefined} mediaPath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'batch' && <BatchExportPanel projectId={projectId} selectedMediaId={selectedMediaId || undefined} />}
+          {inspectorTab === 'chapters' && <ChaptersPanel mediaId={selectedMediaId || undefined} segments={selectedTimeline?.timeline_json?.tracks?.flatMap((t: any) => t.clips ?? []) ?? []} filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'thumbnail' && <ThumbnailPanel mediaId={selectedMediaId || undefined} filePath={selectedMedia?.original_filename ?? ''} />}
           {inspectorTab === 'titles' && <TitleCardsPanel />}
-          {inspectorTab === 'motion' && <MotionTrackingPanel filePath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'motion' && <MotionTrackingPanel mediaId={selectedMediaId || undefined} filePath={selectedMedia?.original_filename ?? ''} />}
           {inspectorTab === 'script' && <ScriptToVideoPanel />}
-          {inspectorTab === 'dub' && <VoiceDubbingPanel videoPath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'dub' && (
+            <VoiceDubbingPanel
+              mediaId={selectedMediaId || undefined}
+              videoPath={selectedMedia?.original_filename ?? ''}
+              audioOptions={media.filter(m => m.media_type === 'audio').map(m => ({ id: m.id, label: m.original_filename }))}
+            />
+          )}
           {inspectorTab === 'calendar' && <ContentCalendarPanel projectId={projectId} />}
           {inspectorTab === 'plugins' && <PluginManagerPanel />}
           {inspectorTab === 'broll' && <BRollSuggesterPanel projectId={projectId} timelineId={selectedTimeline?.id} />}

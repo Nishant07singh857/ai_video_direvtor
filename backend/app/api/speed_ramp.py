@@ -1,56 +1,76 @@
-from fastapi import APIRouter, Depends, HTTPException, Body
-from pydantic import BaseModel, Field
+import os
+import tempfile
+import uuid
 from typing import Optional
-try:
-    from app.core.dependencies import get_current_user
-except ImportError:
-    from app.core.dependencies import get_current_user
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.models.user import User
+from app.services.media_resolver import resolve_media_path
 from app.services.speed_ramp_service import get_speed_ramp_service
 
 router = APIRouter()
 
+
 class SpeedFilterRequest(BaseModel):
-    speed: float = Field(1.0, ge=0.1, le=10.0, description='Speed multiplier: 0.5=half, 2.0=2x')
+    speed: float = Field(1.0, ge=0.1, le=10.0, description="Speed multiplier: 0.5=half, 2.0=2x")
+
 
 class SpeedClipRequest(BaseModel):
-    input_path: str
-    output_path: str
+    input_path: Optional[str] = None
+    media_id: Optional[str] = None
+    output_path: Optional[str] = None
     speed: float = Field(1.0, ge=0.1, le=10.0)
+
 
 class FreezeFrameRequest(BaseModel):
     freeze_start: float = Field(..., ge=0)
     freeze_duration: float = Field(1.0, ge=0.1, le=30.0)
 
-@router.post('/filter')
+
+@router.post("/filter")
 async def get_speed_filter(
     body: SpeedFilterRequest = Body(...),
     current_user: User = Depends(get_current_user),
 ):
     svc = get_speed_ramp_service()
     vf, af = svc.build_speed_filter(body.speed)
-    return {'speed': body.speed, 'video_filter': vf, 'audio_filter': af}
+    return {"speed": body.speed, "video_filter": vf, "audio_filter": af}
 
-@router.post('/apply')
+
+@router.post("/apply")
 async def apply_speed(
     body: SpeedClipRequest = Body(...),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    import os
-    if not os.path.exists(body.input_path):
-        raise HTTPException(status_code=404, detail='Input file not found')
+    resolved_input = await resolve_media_path(
+        db=db, current_user=current_user, media_id=body.media_id, file_path=body.input_path
+    )
+    out_dir = os.path.join(tempfile.gettempdir(), "ai_video_director_speed")
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = body.output_path or os.path.join(out_dir, f"speed_{body.speed}x_{uuid.uuid4()}.mp4")
     svc = get_speed_ramp_service()
     try:
-        out = await svc.apply_speed_to_clip(body.input_path, body.output_path, body.speed)
-        return {'output_path': out, 'speed': body.speed, 'status': 'done'}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        out = await svc.apply_speed_to_clip(resolved_input, out_path, body.speed)
+        return {"output_path": out, "speed": body.speed, "status": "done"}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-@router.post('/freeze-filter')
+
+@router.post("/freeze-filter")
 async def get_freeze_filter(
     body: FreezeFrameRequest = Body(...),
     current_user: User = Depends(get_current_user),
 ):
     svc = get_speed_ramp_service()
     filt = svc.build_freeze_filter(body.freeze_start, body.freeze_duration)
-    return {'freeze_filter': filt, 'freeze_start': body.freeze_start, 'freeze_duration': body.freeze_duration}
+    return {
+        "freeze_filter": filt,
+        "freeze_start": body.freeze_start,
+        "freeze_duration": body.freeze_duration,
+    }

@@ -1,7 +1,12 @@
+"""Storage service abstractions and lazy provider factory."""
+
+from __future__ import annotations
+
+import os
 import shutil
+from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import BinaryIO, Optional
-from abc import ABC, abstractmethod
 
 from app.core.config import settings
 
@@ -35,8 +40,8 @@ class StorageService(ABC):
 
     @abstractmethod
     def get_url(self, key: str) -> str:
-        """Get a URL for accessing the file (for local storage, returns file:// URL)."""
-        ...
+        """Get a URL for accessing the file."""
+        raise NotImplementedError
 
 
 class LocalStorageService(StorageService):
@@ -49,13 +54,11 @@ class LocalStorageService(StorageService):
     def _get_full_path(self, key: str) -> Path:
         """Resolve the full path for a storage key, preventing path traversal."""
         full_path = (self.root / key).resolve()
-        # Ensure the path is within the storage root
         try:
             full_path.relative_to(self.root)
         except ValueError:
             raise ValueError(f"Invalid storage key: {key}")
         return full_path
-
 
     def open(self, key: str) -> Optional[BinaryIO]:
         """Open a file for reading."""
@@ -64,11 +67,9 @@ class LocalStorageService(StorageService):
             return None
         return open(full_path, "rb")
 
-
     def exists(self, key: str) -> bool:
         """Check if a file exists."""
-        full_path = self._get_full_path(key)
-        return full_path.exists()
+        return self._get_full_path(key).exists()
 
     def save(self, key: str, content: BinaryIO) -> str:
         full_path = self._get_full_path(key)
@@ -101,33 +102,44 @@ class LocalStorageService(StorageService):
         return str(self._get_full_path(key))
 
 
+class StorageManager:
+    """Lazy wrapper around optional cloud storage backends (S3, Google Drive)."""
 
+    def __init__(self):
+        self._s3 = None
+        self._gdrive = None
 
-# Cloud Storage Imports
-try:
-    from app.services.storage.s3_storage import S3StorageService
-    from app.services.storage.gdrive_storage import GoogleDriveStorageService
+    @property
+    def s3(self):
+        if self._s3 is None:
+            from app.services.storage.s3_storage import S3StorageService
+            self._s3 = S3StorageService()
+        return self._s3
 
-    class StorageManager:
-        """
-        Central storage manager that routes to the correct storage provider based on business logic.
-        Currently defaulting to Google Drive (BYOS) to maintain $0 storage costs.
-        """
-        def __init__(self):
-            self.s3 = S3StorageService()
-            self.gdrive = GoogleDriveStorageService()
-            
+    @property
+    def gdrive(self):
+        if self._gdrive is None:
+            from app.services.storage.gdrive_storage import GoogleDriveStorageService
+            self._gdrive = GoogleDriveStorageService()
+        return self._gdrive
 
-    storage_manager = StorageManager()
-except ImportError:
-    StorageManager = None  # Optional cloud providers are not required for local storage.
 
 _local_storage = LocalStorageService()
+_storage_manager: Optional[StorageManager] = None
+
+
+def get_storage_manager() -> StorageManager:
+    """Return lazily initialized cloud storage manager."""
+    global _storage_manager
+    if _storage_manager is None:
+        _storage_manager = StorageManager()
+    return _storage_manager
+
 
 def get_storage_service() -> StorageService:
-    import os
-    if os.environ.get('STORAGE_PROVIDER') == 'gdrive':
-        from app.services.storage.gdrive_storage import GoogleDriveStorageService
-        return GoogleDriveStorageService()
+    provider = os.environ.get("STORAGE_PROVIDER", settings.STORAGE_PROVIDER).lower()
+    if provider == "gdrive":
+        return get_storage_manager().gdrive
+    if provider == "s3":
+        return get_storage_manager().s3
     return _local_storage
-

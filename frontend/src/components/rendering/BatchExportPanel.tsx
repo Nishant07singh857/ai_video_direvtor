@@ -4,14 +4,19 @@ import { batchExportApi } from '@/lib/api';
 
 const PRESET_LABELS: Record<string, string> = {
   youtube_1080p: 'YouTube 1080p',
-  youtube_4k: 'YouTube 4K',
   instagram_reels: 'Instagram Reels',
   tiktok: 'TikTok',
   twitter: 'Twitter / X',
   podcast_audio: 'Podcast (Audio Only)',
 };
 
-export function BatchExportPanel({ projectId }: { projectId: string }) {
+export function BatchExportPanel({
+  projectId,
+  selectedMediaId,
+}: {
+  projectId: string;
+  selectedMediaId?: string;
+}) {
   const [presets, setPresets] = useState<string[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set(['youtube_1080p']));
   const [jobs, setJobs] = useState<any[]>([]);
@@ -22,8 +27,8 @@ export function BatchExportPanel({ projectId }: { projectId: string }) {
   useEffect(() => {
     setLoading(true);
     batchExportApi.getPresets()
-      .then(r => setPresets(r.presets ?? []))
-      .catch(e => setError(e.message))
+      .then(r => setPresets(r?.presets ?? []))
+      .catch(e => setError(e?.response?.data?.detail ?? e.message))
       .finally(() => setLoading(false));
   }, []);
 
@@ -37,12 +42,16 @@ export function BatchExportPanel({ projectId }: { projectId: string }) {
 
   async function startExport() {
     if (!selected.size) return;
-    setStarting(true); setError(null);
+    setStarting(true);
+    setError(null);
     try {
-      const r = await batchExportApi.start(projectId, Array.from(selected));
-      setJobs(r.jobs ?? []);
-    } catch (e: any) { setError(e.message); }
-    finally { setStarting(false); }
+      const r = await batchExportApi.start(projectId, Array.from(selected), selectedMediaId || undefined);
+      setJobs(r?.results ?? []);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e.message);
+    } finally {
+      setStarting(false);
+    }
   }
 
   if (loading) return <div className="p-4 text-sm text-gray-400">Loading presets…</div>;
@@ -55,32 +64,43 @@ export function BatchExportPanel({ projectId }: { projectId: string }) {
       <div className="space-y-2">
         {(presets.length ? presets : Object.keys(PRESET_LABELS)).map(p => (
           <label key={p} className="flex items-center gap-2 cursor-pointer hover:text-white">
-            <input type="checkbox" checked={selected.has(p)} onChange={() => toggle(p)}
-              className="accent-blue-500 w-4 h-4" />
+            <input
+              type="checkbox"
+              checked={selected.has(p)}
+              onChange={() => toggle(p)}
+              className="accent-blue-500 w-4 h-4"
+            />
             <span className="text-xs">{PRESET_LABELS[p] ?? p}</span>
           </label>
         ))}
       </div>
 
-      <button onClick={startExport} disabled={starting || !selected.size}
-        className="w-full py-2 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold">
+      <button
+        onClick={startExport}
+        disabled={starting || !selected.size}
+        className="w-full py-2 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold"
+      >
         {starting ? 'Starting…' : `Export ${selected.size} Format${selected.size !== 1 ? 's' : ''}`}
       </button>
 
       {jobs.length > 0 && (
         <div className="space-y-2">
-          <p className="text-xs text-gray-400 font-medium">Export Jobs</p>
-          {jobs.map((j, i) => (
-            <div key={i} className="bg-gray-800 rounded p-2 text-xs space-y-1">
-              <div className="flex justify-between">
-                <span>{PRESET_LABELS[j.preset] ?? j.preset}</span>
-                <span className={`px-1.5 rounded text-xs ${j.status === 'done' ? 'bg-green-700' : j.status === 'error' ? 'bg-red-700' : 'bg-yellow-700'}`}>
-                  {j.status}
-                </span>
+          <p className="text-xs text-gray-400 font-medium">Export Results</p>
+          {jobs.map((j, i) => {
+            const ok = j.success ?? j.status === 'done';
+            return (
+              <div key={i} className="bg-gray-800 rounded p-2 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span>{PRESET_LABELS[j.preset] ?? j.preset}</span>
+                  <span className={`px-1.5 rounded text-xs ${ok ? 'bg-green-700' : 'bg-red-700'}`}>
+                    {ok ? 'done' : 'error'}
+                  </span>
+                </div>
+                {j.output_path && <p className="text-green-400 truncate">{j.output_path}</p>}
+                {j.error && <p className="text-red-400 truncate">{j.error}</p>}
               </div>
-              {j.output_path && <p className="text-green-400 truncate">{j.output_path}</p>}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

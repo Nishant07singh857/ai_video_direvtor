@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { contentCalendarApi } from '@/lib/api';
 
 const PLATFORMS = ['youtube', 'instagram', 'tiktok', 'twitter', 'linkedin', 'facebook'];
@@ -15,18 +15,18 @@ export function ContentCalendarPanel({ projectId }: { projectId?: string }) {
   const [filter, setFilter] = useState<'all' | 'upcoming'>('all');
   const [form, setForm] = useState({ title: '', platform: 'youtube', scheduled_date: '', description: '' });
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
       const r = filter === 'upcoming'
         ? await contentCalendarApi.upcoming(30)
         : await contentCalendarApi.listEntries(projectId);
-      setEntries(r.entries ?? []);
-    } catch (e: any) { setError(e.message); }
+      setEntries(r?.entries ?? []);
+    } catch (e: any) { setError(e?.response?.data?.detail ?? e.message); }
     finally { setLoading(false); }
-  }
+  }, [filter, projectId]);
 
-  useEffect(() => { load(); }, [filter]);
+  useEffect(() => { void load(); }, [load]);
 
   async function addEntry() {
     if (!form.title || !form.scheduled_date) return;

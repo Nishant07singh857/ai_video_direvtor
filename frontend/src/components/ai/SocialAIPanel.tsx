@@ -46,10 +46,10 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
     setError('');
     setLoadingCaption(true);
     try {
-      const res = await socialAiApiExt.generateCaption(description.trim(), platform);
-      setCaption(res.data?.caption ?? '');
+      const data = await socialAiApiExt.generateCaption(description.trim(), platform);
+      setCaption(data?.caption ?? '');
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? 'Caption generation failed');
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Caption generation failed');
     } finally {
       setLoadingCaption(false);
     }
@@ -60,10 +60,10 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
     setError('');
     setLoadingHashtags(true);
     try {
-      const res = await socialAiApiExt.hashtags(description.trim(), platform);
-      setHashtags(res.data?.hashtags ?? []);
+      const data = await socialAiApiExt.hashtags(description.trim(), platform);
+      setHashtags(data?.hashtags ?? []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? 'Hashtag generation failed');
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Hashtag generation failed');
     } finally {
       setLoadingHashtags(false);
     }
@@ -74,10 +74,10 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
     setError('');
     setLoadingTips(true);
     try {
-      const res = await socialAiApiExt.platformOptimize(description.trim(), platform);
-      setTips(res.data?.tips ?? []);
+      const data = await socialAiApiExt.platformOptimize(description.trim(), platform);
+      setTips(data?.tips ?? []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? 'Optimization tips failed');
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Optimization tips failed');
     } finally {
       setLoadingTips(false);
     }
@@ -89,7 +89,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
     <div className="space-y-4 text-sm">
       <div className="director-kicker">Social AI</div>
 
-      {/* Platform Selector */}
       <div>
         <label className="director-label">Platform</label>
         <div className="director-tabs flex-wrap mt-1">
@@ -106,7 +105,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
         </div>
       </div>
 
-      {/* Description Input */}
       <div>
         <label className="director-label">Video Description</label>
         <textarea
@@ -119,7 +117,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
 
       {error && <p className="text-[11px] text-rose-400">{error}</p>}
 
-      {/* Action Buttons */}
       <div className="grid grid-cols-3 gap-2">
         <button className="director-btn text-[11px]" onClick={() => void generateCaption()} disabled={loadingCaption}>
           {loadingCaption ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
@@ -135,7 +132,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
         </button>
       </div>
 
-      {/* Caption Result */}
       {caption && (
         <div className="rounded-md border border-[#29313b] bg-[#0f1419] p-3 space-y-2">
           <div className="flex items-center justify-between">
@@ -148,7 +144,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
         </div>
       )}
 
-      {/* Hashtags Result */}
       {hashtags.length > 0 && (
         <div className="rounded-md border border-[#29313b] bg-[#0f1419] p-3 space-y-2">
           <div className="flex items-center justify-between">
@@ -165,7 +160,6 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
         </div>
       )}
 
-      {/* Optimization Tips */}
       {tips.length > 0 && (
         <div className="rounded-md border border-[#29313b] bg-[#0f1419] p-3 space-y-2">
           <span className={`text-[11px] font-semibold ${selectedPlatform.color}`}>

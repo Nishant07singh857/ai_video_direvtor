@@ -1,15 +1,23 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CreditCard, Database, Loader2, RefreshCw, Zap } from 'lucide-react';
+import { Clock, CreditCard, Database, Loader2, RefreshCw, Zap } from 'lucide-react';
 import { billingApi } from '@/lib/api';
 
 interface UsageData {
+  plan?: string;
   storage_gb?: number;
   renders_this_month?: number;
-  api_calls_this_month?: number;
-  plan?: string;
-  [key: string]: unknown;
+  render_minutes_used?: number;
+  usage?: {
+    renders_completed?: number;
+    render_minutes_used?: number;
+    storage_used_gb?: number;
+  };
+  limits?: {
+    render_minutes?: number | null;
+    storage_gb?: number | null;
+  };
 }
 
 interface Plan {
@@ -21,7 +29,7 @@ interface Plan {
 }
 
 const PLAN_COLORS: Record<string, string> = {
-  free: 'border-[#29313b]',
+  'self-hosted': 'border-[#29313b]',
   pro: 'border-blue-500',
   enterprise: 'border-amber-400',
 };
@@ -38,12 +46,12 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
     setLoading(true);
     setError('');
     try {
-      const [usageRes, plansRes] = await Promise.all([
+      const [usageData, plansData] = await Promise.all([
         billingApi.usage(),
         billingApi.plans(),
       ]);
-      setUsage(usageRes.data ?? null);
-      setPlans(plansRes.data?.plans ?? []);
+      setUsage(usageData ?? null);
+      setPlans(plansData?.plans ?? []);
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? e?.message ?? 'Failed to load billing data');
     } finally {
@@ -59,16 +67,19 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
     setSuccessMsg('');
     try {
       await billingApi.subscribe(planName);
-      setSuccessMsg(`Successfully subscribed to ${planName} plan!`);
+      setSuccessMsg(`Switched to ${planName} plan!`);
       await loadData();
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? 'Subscription failed');
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Subscription update failed');
     } finally {
       setSubscribing(null);
     }
   }
 
-  const currentPlan = usage?.plan ?? 'free';
+  const currentPlan = usage?.plan ?? 'self-hosted';
+  const storageGb = usage?.usage?.storage_used_gb ?? usage?.storage_gb ?? 0;
+  const rendersCompleted = usage?.usage?.renders_completed ?? usage?.renders_this_month ?? 0;
+  const renderMinutes = usage?.usage?.render_minutes_used ?? usage?.render_minutes_used ?? 0;
 
   return (
     <div className="space-y-5 text-sm">
@@ -82,7 +93,6 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
       {error && <p className="text-[11px] text-rose-400">{error}</p>}
       {successMsg && <p className="text-[11px] text-emerald-400">{successMsg}</p>}
 
-      {/* Current Plan Badge */}
       {usage && (
         <div className="rounded-md bg-[#10151c] p-3">
           <div className="flex items-center gap-2">
@@ -95,37 +105,35 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
         </div>
       )}
 
-      {/* Usage Stats */}
       {usage && (
         <div>
-          <div className="director-kicker mb-3">This Month's Usage</div>
+          <div className="director-kicker mb-3">Usage Summary</div>
           <div className="space-y-2">
             <UsageStat
               icon={<Database size={13} />}
               label="Storage"
-              value={`${(usage.storage_gb ?? 0).toFixed(2)} GB`}
-              max={100}
-              current={usage.storage_gb ?? 0}
+              value={`${storageGb.toFixed(3)} GB`}
+              max={usage.limits?.storage_gb ?? 100}
+              current={storageGb}
             />
             <UsageStat
               icon={<Zap size={13} />}
-              label="Renders"
-              value={String(usage.renders_this_month ?? 0)}
+              label="Completed Renders"
+              value={String(rendersCompleted)}
               max={50}
-              current={usage.renders_this_month ?? 0}
+              current={rendersCompleted}
             />
             <UsageStat
-              icon={<RefreshCw size={13} />}
-              label="API Calls"
-              value={String(usage.api_calls_this_month ?? 0)}
-              max={10000}
-              current={usage.api_calls_this_month ?? 0}
+              icon={<Clock size={13} />}
+              label="Render Minutes"
+              value={`${renderMinutes.toFixed(2)} min`}
+              max={usage.limits?.render_minutes ?? 600}
+              current={renderMinutes}
             />
           </div>
         </div>
       )}
 
-      {/* Plans */}
       <div>
         <div className="director-kicker mb-3">Plans</div>
         {loading && plans.length === 0 ? (
@@ -133,8 +141,8 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
         ) : (
           <div className="space-y-3">
             {plans.map(plan => {
-              const planKey = plan.name?.toLowerCase() ?? 'free';
-              const isCurrent = planKey === currentPlan.toLowerCase();
+              const planKey = plan.name?.toLowerCase() ?? 'self-hosted';
+              const isCurrent = plan.current ?? (planKey === currentPlan.toLowerCase());
               return (
                 <div
                   key={plan.name}
@@ -149,7 +157,7 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
                         </span>
                       )}
                       <span className="text-[12px] director-muted">
-                        {plan.price_label ?? (plan.price_usd === 0 ? 'Free' : plan.price_usd != null ? `\$${plan.price_usd}/mo` : '—')}
+                        {plan.price_label ?? (plan.price_usd === 0 ? 'Free' : plan.price_usd != null ? `$${plan.price_usd}/mo` : '—')}
                       </span>
                     </div>
                   </div>
@@ -172,8 +180,8 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
                       disabled={subscribing === plan.name}
                     >
                       {subscribing === plan.name
-                        ? <><Loader2 size={12} className="animate-spin" /> Processing…</>
-                        : <><CreditCard size={12} /> Upgrade to {plan.name}</>}
+                        ? <><Loader2 size={12} className="animate-spin" /> Updating…</>
+                        : <><CreditCard size={12} /> Select {plan.name}</>}
                     </button>
                   )}
                 </div>

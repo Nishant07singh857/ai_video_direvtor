@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { aiDirectorApi, graphicsApi } from '@/lib/api';
 import { Type, Subtitles, Wand2, Sparkles, Check, Layers, Trash2, Edit3, Plus, CornerDownRight } from 'lucide-react';
 
@@ -68,7 +68,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
   const [isSynced, setIsSynced] = useState(true);
 
   // Load existing layers when activeTimelineId changes
-  const loadLayers = async () => {
+  const loadLayers = useCallback(async () => {
     if (!activeTimelineId) return;
     setIsLoadingLayers(true);
     try {
@@ -81,11 +81,11 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
     } finally {
       setIsLoadingLayers(false);
     }
-  };
+  }, [activeTimelineId]);
 
   useEffect(() => {
-    loadLayers();
-  }, [activeTimelineId]);
+    void loadLayers();
+  }, [loadLayers]);
 
   // Handle Add Title via API
   const handleAddTitle = async () => {

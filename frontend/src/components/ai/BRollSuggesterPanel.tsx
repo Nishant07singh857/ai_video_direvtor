@@ -3,6 +3,14 @@ import { useState } from 'react';
 import { Film, Loader2, Search } from 'lucide-react';
 import { brollApi } from '@/lib/api';
 
+interface BRollSuggestion {
+  topic?: string;
+  at_time?: number;
+  duration?: number;
+  search_terms?: string[];
+  reason?: string;
+}
+
 export function BRollSuggesterPanel({
   projectId,
   timelineId,
@@ -13,7 +21,7 @@ export function BRollSuggesterPanel({
   initialText?: string;
 }) {
   const [text, setText] = useState(initialText ?? '');
-  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestions, setSuggestions] = useState<(BRollSuggestion | string)[]>([]);
   const [queries, setQueries] = useState<string[]>([]);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +32,7 @@ export function BRollSuggesterPanel({
     setError(null);
     try {
       const r = await brollApi.suggest(text);
-      setSuggestions(r.data?.suggestions ?? []);
+      setSuggestions(r?.suggestions ?? []);
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? e?.message ?? 'Failed to get suggestions');
     } finally {
@@ -38,7 +46,7 @@ export function BRollSuggesterPanel({
     setError(null);
     try {
       const r = await brollApi.searchQueries(text);
-      setQueries(r.data?.queries ?? []);
+      setQueries(r?.queries ?? []);
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? e?.message ?? 'Failed to get queries');
     } finally {
@@ -59,7 +67,10 @@ export function BRollSuggesterPanel({
         <label className="director-label">Script / Scene Description</label>
         <textarea
           value={text}
-          onChange={e => { setText(e.target.value); setError(null); }}
+          onChange={e => {
+            setText(e.target.value);
+            setError(null);
+          }}
           placeholder="Paste transcript or scene description…"
           rows={4}
           className="director-input mt-1 resize-none"
@@ -88,12 +99,33 @@ export function BRollSuggesterPanel({
       {suggestions.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium">B-Roll Suggestions</div>
-          <div className="flex flex-wrap gap-1.5">
-            {suggestions.map((s, i) => (
-              <span key={i} className="rounded-full bg-blue-900/40 border border-blue-700/50 px-2.5 py-0.5 text-[11px] text-blue-200">
-                {s}
-              </span>
-            ))}
+          <div className="space-y-1.5">
+            {suggestions.map((s, i) => {
+              if (typeof s === 'string') {
+                return (
+                  <span key={i} className="inline-block mr-1 rounded-full bg-blue-900/40 border border-blue-700/50 px-2.5 py-0.5 text-[11px] text-blue-200">
+                    {s}
+                  </span>
+                );
+              }
+              return (
+                <div key={i} className="rounded bg-[#10151c] p-2 text-[11px] space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-blue-300 capitalize">{s.topic ?? 'B-Roll'}</span>
+                    {s.at_time !== undefined && <span className="director-muted">@{s.at_time}s</span>}
+                  </div>
+                  {s.search_terms && s.search_terms.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {s.search_terms.map(t => (
+                        <span key={t} className="rounded bg-blue-900/40 px-1.5 py-0.5 text-[10px] text-blue-200">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

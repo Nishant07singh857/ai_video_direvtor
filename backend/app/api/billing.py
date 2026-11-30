@@ -1,29 +1,19 @@
-"""Billing API — Phase 40 (Usage Tracking).
+"""Billing API — usage tracking, plan catalog, and plan selection."""
 
-Lightweight usage-based billing info — tracks render minutes consumed,
-storage used, and AI call counts. No real payment processing (out of scope
-for self-hosted). Provides the data needed to show a usage dashboard.
-"""
-
-from fastapi import APIRouter, Depends
-from sqlalchemy import select, func
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models import User
-from app.models.rendering import RenderJob, RenderJobStatus
-from app.models.media import MediaAsset
+from app.services.billing_service import PLAN_CATALOG, _PLANS_BY_NAME, get_billing_service
 
 router = APIRouter()
 
-# Plan limits (free tier defaults for self-hosted)
-FREE_PLAN = {
-    "plan": "self-hosted",
-    "render_minutes_limit": None,   # unlimited
-    "storage_gb_limit": None,
-    "ai_calls_limit": None,
-}
+
+class SubscribeRequest(BaseModel):
+    plan: str
 
 
 @router.get("/usage")
@@ -31,47 +21,40 @@ async def get_usage(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return current usage stats for the authenticated user."""
-    # Count completed render jobs and sum duration
-    render_res = await db.execute(
-        select(func.count(RenderJob.id), func.coalesce(func.sum(RenderJob.duration), 0))
-        .where(RenderJob.status == RenderJobStatus.COMPLETED)
-    )
-    render_count, render_seconds = render_res.one()
-
-    # Storage used
-    storage_res = await db.execute(
-        select(func.coalesce(func.sum(MediaAsset.file_size), 0))
-    )
-    total_bytes = storage_res.scalar() or 0
-
-    return {
-        "plan": FREE_PLAN["plan"],
-        "usage": {
-            "renders_completed": render_count,
-            "render_minutes_used": round((render_seconds or 0) / 60, 2),
-            "storage_used_gb": round(total_bytes / (1024 ** 3), 3),
-        },
-        "limits": {
-            "render_minutes": FREE_PLAN["render_minutes_limit"],
-            "storage_gb": FREE_PLAN["storage_gb_limit"],
-        },
-    }
+    """Return user-scoped render and storage usage stats."""
+    return await get_billing_service().get_usage(current_user, db)
 
 
 @router.get("/plan")
-async def get_plan(current_user: User = Depends(get_current_user)):
-    """Return the user's current plan details."""
-    return {
-        "plan": "self-hosted",
-        "features": [
-            "Unlimited projects",
-            "Unlimited renders",
-            "AI Director (local LLM)",
-            "Whisper subtitles",
-            "Multi-format export",
-            "Color grading",
-            "Multicam editing",
-            "Screenplay tools",
-        ],
-    }
+async def get_plan(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the authenticated user's active plan details."""
+    plan_name = await get_billing_service().get_user_plan(current_user, db)
+    info = _PLANS_BY_NAME.get(plan_name, PLAN_CATALOG[0])
+    return {"plan": plan_name, "features": info["features"]}
+
+
+@router.get("/plans")
+async def list_plans(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return all available plans and indicate which plan is active."""
+    active = await get_billing_service().get_user_plan(current_user, db)
+    plans = [{**p, "current": p["name"] == active} for p in PLAN_CATALOG]
+    return {"plans": plans, "current_plan": active}
+
+
+@router.post("/subscribe")
+async def subscribe_plan(
+    body: SubscribeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch the authenticated user's subscription plan."""
+    try:
+        return await get_billing_service().set_user_plan(current_user, body.plan, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

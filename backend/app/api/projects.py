@@ -218,19 +218,18 @@ class VersionCreateRequest(_BaseModel):
     timeline_id: _Optional[str] = None
 
 
+from app.services.version_store import pack_project_versions, unpack_project_versions
+
+
 def _get_versions_from_project(project: "Project") -> list:
-    """Versions are stored as JSON in project.description prefixed with VERSIONS_JSON:"""
-    desc = project.description or ""
-    if desc.startswith("VERSIONS_JSON:"):
-        try:
-            return _json.loads(desc[len("VERSIONS_JSON:"):])
-        except Exception:
-            return []
-    return []
+    """Versions are stored as JSON in project.description preserving plain description."""
+    _, versions = unpack_project_versions(project.description)
+    return versions
 
 
 def _save_versions_to_project(project: "Project", versions: list) -> None:
-    project.description = "VERSIONS_JSON:" + _json.dumps(versions)
+    plain_desc, _ = unpack_project_versions(project.description)
+    project.description = pack_project_versions(plain_desc, versions)
 
 
 @router.post("/projects/{project_id}/versions")
@@ -257,14 +256,26 @@ async def create_project_version(
     versions = _get_versions_from_project(project)
     version_number = len(versions) + 1
     label_val = body.label or body.user_instruction
+    timeline_snapshot_json = None
+    if body.timeline_id:
+        try:
+            tid = _uuid_module.UUID(str(body.timeline_id))
+            from app.models.phase4 import Timeline as _Timeline
+            tl_res = await db.execute(_select(_Timeline).where(_Timeline.id == tid, _Timeline.project_id == pid))
+            tl = tl_res.scalar_one_or_none()
+            if tl and tl.timeline_json:
+                timeline_snapshot_json = tl.timeline_json
+        except ValueError:
+            pass
     snapshot = {
         "version_id": str(_uuid_module.uuid4()),
         "version_number": version_number,
-        "created_at": datetime.datetime.utcnow().isoformat(),
+        "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "label": label_val,
         "user_instruction": label_val,
         "ai_decision": body.ai_decision,
         "timeline_id": body.timeline_id,
+        "timeline_snapshot_json": timeline_snapshot_json,
     }
     versions.append(snapshot)
     _save_versions_to_project(project, versions)
@@ -318,6 +329,19 @@ async def restore_project_version(
     target = next((v for v in versions if v["version_id"] == version_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Version not found")
+
+    if target.get("timeline_id") and target.get("timeline_snapshot_json"):
+        try:
+            tid = _uuid_module.UUID(str(target["timeline_id"]))
+            from app.models.phase4 import Timeline as _Timeline
+            tl_res = await db.execute(_select(_Timeline).where(_Timeline.id == tid, _Timeline.project_id == pid))
+            tl = tl_res.scalar_one_or_none()
+            if tl:
+                tl.timeline_json = target["timeline_snapshot_json"]
+                tl.version_number = (tl.version_number or 0) + 1
+                await db.commit()
+        except ValueError:
+            pass
 
     return {"restored": True, "version_number": target["version_number"]}
 

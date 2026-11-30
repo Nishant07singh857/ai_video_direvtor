@@ -1,16 +1,17 @@
-"""
-Autosave Service — auto-snapshots active timelines every 5 minutes.
-Stored as versioned entries inside project.settings['versions'].
-"""
+"""Autosave Service — auto-snapshots active timelines every 5 minutes."""
+
+from __future__ import annotations
+
 import asyncio
 import logging
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.services.version_store import pack_project_versions, unpack_project_versions
 
 logger = logging.getLogger(__name__)
 
@@ -25,24 +26,24 @@ class AutosaveService:
 
     async def _autosave_loop(self) -> None:
         engine = create_async_engine(settings.DATABASE_URL, echo=False)
-        Session = async_sessionmaker(engine, expire_on_commit=False)
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
         while self._running:
             await asyncio.sleep(self.interval)
             if not self._running:
                 break
             try:
-                await self._run_autosave(Session)
+                await self._run_autosave(session_factory)
             except Exception as exc:
                 logger.error("Autosave loop error: %s", exc)
 
         await engine.dispose()
 
-    async def _run_autosave(self, Session) -> None:
+    async def _run_autosave(self, session_factory) -> None:
         from app.models.phase4 import Timeline
         from app.models.project import Project
 
-        async with Session() as db:
+        async with session_factory() as db:
             tl_result = await db.execute(select(Timeline))
             timelines = tl_result.scalars().all()
             saved = 0
@@ -56,8 +57,7 @@ class AutosaveService:
                 if not project:
                     continue
 
-                proj_settings = dict(project.settings or {})
-                versions: list = proj_settings.get("versions", [])
+                plain_desc, versions = unpack_project_versions(project.description)
                 version_number = len(versions) + 1
 
                 snapshot = {
@@ -71,14 +71,13 @@ class AutosaveService:
                 }
                 versions.append(snapshot)
 
-                # Keep only latest 20 autosaves; manual saves are kept forever
+                # Keep only latest 20 autosaves; manual saves are kept forever.
                 autosaves = [v for v in versions if v.get("is_autosave")]
                 if len(autosaves) > 20:
                     oldest_id = autosaves[0]["version_id"]
-                    versions = [v for v in versions if v["version_id"] != oldest_id]
+                    versions = [v for v in versions if v.get("version_id") != oldest_id]
 
-                proj_settings["versions"] = versions
-                project.settings = proj_settings
+                project.description = pack_project_versions(plain_desc, versions)
                 db.add(project)
                 saved += 1
 

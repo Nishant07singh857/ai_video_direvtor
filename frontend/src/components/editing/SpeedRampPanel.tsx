@@ -4,9 +4,10 @@ import { speedRampApi } from '@/lib/api';
 
 const PRESETS = [0.25, 0.5, 1, 2, 4];
 
-export function SpeedRampPanel({ mediaPath }: { mediaPath?: string }) {
+export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; mediaPath?: string }) {
   const [speed, setSpeed] = useState(1.0);
   const [filter, setFilter] = useState<string | null>(null);
+  const [outputPath, setOutputPath] = useState<string | null>(null);
   const [freezeStart, setFreezeStart] = useState(0);
   const [freezeDur, setFreezeDur] = useState(1);
   const [freezeFilter, setFreezeFilter] = useState<string | null>(null);
@@ -14,21 +15,50 @@ export function SpeedRampPanel({ mediaPath }: { mediaPath?: string }) {
   const [error, setError] = useState<string | null>(null);
 
   async function getFilter() {
-    setLoading(true); setError(null);
+    setLoading(true);
+    setError(null);
     try {
       const r = await speedRampApi.getFilter(speed);
       setFilter(`Video: ${r.video_filter} | Audio: ${r.audio_filter}`);
-    } catch (e: any) { setError(e.message); }
-    finally { setLoading(false); }
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function applySpeed() {
+    if (!mediaId && !mediaPath) {
+      setError('Select a media asset first');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await speedRampApi.apply({
+        media_id: mediaId || undefined,
+        input_path: !mediaId ? mediaPath : undefined,
+        speed,
+      });
+      setOutputPath(r?.output_path ?? null);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e.message);
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function getFreezeFilter() {
-    setLoading(true); setError(null);
+    setLoading(true);
+    setError(null);
     try {
       const r = await speedRampApi.getFreezeFilter(freezeStart, freezeDur);
-      setFreezeFilter(r.freeze_filter);
-    } catch (e: any) { setError(e.message); }
-    finally { setLoading(false); }
+      setFreezeFilter(r?.freeze_filter ?? null);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e.message);
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -38,22 +68,50 @@ export function SpeedRampPanel({ mediaPath }: { mediaPath?: string }) {
 
       <div className="space-y-2">
         <label className="text-xs text-gray-400">Speed: {speed}x</label>
-        <input type="range" min={0.1} max={10} step={0.05} value={speed}
+        <input
+          type="range"
+          min={0.1}
+          max={10}
+          step={0.05}
+          value={speed}
           onChange={e => setSpeed(Number(e.target.value))}
-          className="w-full accent-blue-500" />
+          className="w-full accent-blue-500"
+        />
         <div className="flex gap-1 flex-wrap">
           {PRESETS.map(p => (
-            <button key={p} onClick={() => setSpeed(p)}
-              className={`px-2 py-1 rounded text-xs border ${speed === p ? 'bg-blue-600 border-blue-500' : 'border-gray-600 hover:border-gray-400'}`}>
+            <button
+              key={p}
+              onClick={() => setSpeed(p)}
+              className={`px-2 py-1 rounded text-xs border ${
+                speed === p ? 'bg-blue-600 border-blue-500' : 'border-gray-600 hover:border-gray-400'
+              }`}
+            >
               {p}x
             </button>
           ))}
         </div>
-        <button onClick={getFilter} disabled={loading}
-          className="w-full py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-medium">
-          {loading ? 'Loading…' : 'Get Speed Filter'}
-        </button>
-        {filter && <pre className="bg-gray-900 rounded p-2 text-xs text-green-400 whitespace-pre-wrap break-all">{filter}</pre>}
+        <div className="flex gap-2">
+          <button
+            onClick={getFilter}
+            disabled={loading}
+            className="flex-1 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-medium"
+          >
+            {loading ? 'Loading…' : 'Get Filter'}
+          </button>
+          <button
+            onClick={applySpeed}
+            disabled={loading || (!mediaId && !mediaPath)}
+            className="flex-1 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-xs font-medium"
+          >
+            Apply to Media
+          </button>
+        </div>
+        {filter && (
+          <pre className="bg-gray-900 rounded p-2 text-xs text-green-400 whitespace-pre-wrap break-all">
+            {filter}
+          </pre>
+        )}
+        {outputPath && <p className="text-green-400 text-xs truncate">✓ {outputPath}</p>}
       </div>
 
       <div className="border-t border-gray-700 pt-3 space-y-2">
@@ -61,20 +119,37 @@ export function SpeedRampPanel({ mediaPath }: { mediaPath?: string }) {
         <div className="flex gap-2">
           <div className="flex-1">
             <label className="text-xs text-gray-400">Start (s)</label>
-            <input type="number" value={freezeStart} onChange={e => setFreezeStart(Number(e.target.value))}
-              className="w-full mt-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs" />
+            <input
+              type="number"
+              value={freezeStart}
+              onChange={e => setFreezeStart(Number(e.target.value))}
+              className="w-full mt-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs"
+            />
           </div>
           <div className="flex-1">
             <label className="text-xs text-gray-400">Duration (s)</label>
-            <input type="number" value={freezeDur} min={0.1} max={30} onChange={e => setFreezeDur(Number(e.target.value))}
-              className="w-full mt-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs" />
+            <input
+              type="number"
+              value={freezeDur}
+              min={0.1}
+              max={30}
+              onChange={e => setFreezeDur(Number(e.target.value))}
+              className="w-full mt-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs"
+            />
           </div>
         </div>
-        <button onClick={getFreezeFilter} disabled={loading}
-          className="w-full py-1.5 rounded bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-xs font-medium">
+        <button
+          onClick={getFreezeFilter}
+          disabled={loading}
+          className="w-full py-1.5 rounded bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-xs font-medium"
+        >
           Get Freeze Filter
         </button>
-        {freezeFilter && <pre className="bg-gray-900 rounded p-2 text-xs text-green-400 whitespace-pre-wrap break-all">{freezeFilter}</pre>}
+        {freezeFilter && (
+          <pre className="bg-gray-900 rounded p-2 text-xs text-green-400 whitespace-pre-wrap break-all">
+            {freezeFilter}
+          </pre>
+        )}
       </div>
     </div>
   );
