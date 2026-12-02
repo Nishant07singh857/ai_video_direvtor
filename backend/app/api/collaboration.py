@@ -1,29 +1,33 @@
-"""Collaboration API — Phase 30 & 31.
+"""Collaboration & Review Links API — Phase 30 & 31."""
 
-Endpoints:
-  POST  /collaboration/projects/{project_id}/comments   — post a timestamped comment
-  GET   /collaboration/projects/{project_id}/comments   — list all comments
-  PATCH /collaboration/projects/{project_id}/comments/{comment_id} — update status
-  DELETE /collaboration/projects/{project_id}/comments/{comment_id} — delete
-"""
+from __future__ import annotations
 
-from typing import List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.models import User, Project
+from app.core.security import get_password_hash, verify_password
+from app.models import Project, User
+from app.models.phase4 import Timeline
+from app.models.portal import ReviewLink
 from app.models.review import ReviewComment, ReviewStatus
 
 router = APIRouter()
 
 
-# ── Schemas ────────────────────────────────────────────────────────────────────
+def _parse_uuid(value: str, label: str = "UUID") -> UUID:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {label}") from exc
+
 
 class CommentIn(BaseModel):
     text: str
@@ -36,24 +40,22 @@ class CommentStatusUpdate(BaseModel):
     status: ReviewStatus
 
 
-class CommentOut(BaseModel):
-    id: str
-    project_id: str
-    author: Optional[str]
-    text: str
-    timestamp_seconds: float
-    status: str
-    created_at: str
-
-    class Config:
-        from_attributes = True
+class ReviewLinkCreate(BaseModel):
+    password: Optional[str] = Field(None, min_length=1, max_length=128)
+    expires_in_hours: Optional[int] = Field(168, ge=1, le=8760)
 
 
-# ── Helpers ────────────────────────────────────────────────────────────────────
+class PublicReviewFeedbackIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    timestamp_seconds: float = Field(0.0, ge=0.0)
+    decision: Optional[ReviewStatus] = None
+    password: Optional[str] = None
 
-async def _get_project_or_404(project_id: str, user_id, db: AsyncSession):
+
+async def _get_project_or_404(project_id: str, user_id: UUID, db: AsyncSession) -> Project:
+    proj_uuid = _parse_uuid(project_id, "project_id")
     result = await db.execute(
-        select(Project).where(Project.id == project_id, Project.user_id == user_id)
+        select(Project).where(Project.id == proj_uuid, Project.user_id == user_id)
     )
     project = result.scalar_one_or_none()
     if not project:
@@ -61,7 +63,30 @@ async def _get_project_or_404(project_id: str, user_id, db: AsyncSession):
     return project
 
 
-# ── Routes ─────────────────────────────────────────────────────────────────────
+async def _validate_review_link(
+    db: AsyncSession, token: str, password: Optional[str]
+) -> ReviewLink:
+    link_uuid = _parse_uuid(token, "review token")
+    link = (
+        await db.execute(select(ReviewLink).where(ReviewLink.id == link_uuid))
+    ).scalar_one_or_none()
+    if not link:
+        raise HTTPException(status_code=404, detail="Review link not found")
+
+    if link.expires_at is not None:
+        exp = link.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        if exp < datetime.now(UTC):
+            raise HTTPException(status_code=410, detail="Review link has expired")
+
+    if link.password_hash:
+        if not password or not verify_password(password, link.password_hash):
+            raise HTTPException(status_code=401, detail="Review link password required or invalid")
+    return link
+
+
+# ── Timestamped Comments (Authenticated) ─────────────────────────────────────
 
 @router.post("/projects/{project_id}/comments", status_code=201)
 async def post_comment(
@@ -70,10 +95,10 @@ async def post_comment(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db)
 
     comment = ReviewComment(
-        project_id=project_id,
+        project_id=project.id,
         user_id=current_user.id,
         text=body.text,
         timestamp=body.timestamp_seconds,
@@ -102,14 +127,15 @@ async def list_comments(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db)
 
-    result = await db.execute(
-        select(ReviewComment)
-        .where(ReviewComment.project_id == project_id)
-        .order_by(ReviewComment.timestamp)
-    )
-    comments = result.scalars().all()
+    comments = (
+        await db.execute(
+            select(ReviewComment)
+            .where(ReviewComment.project_id == project.id)
+            .order_by(ReviewComment.timestamp)
+        )
+    ).scalars().all()
 
     return [
         {
@@ -117,7 +143,8 @@ async def list_comments(
             "project_id": str(c.project_id),
             "author": (
                 current_user.full_name or current_user.email
-                if str(c.user_id) == str(current_user.id) else "Collaborator"
+                if c.user_id and str(c.user_id) == str(current_user.id)
+                else "Reviewer"
             ),
             "text": c.text,
             "timestamp_seconds": c.timestamp or 0.0,
@@ -136,15 +163,17 @@ async def update_comment_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db)
+    comment_uuid = _parse_uuid(comment_id, "comment_id")
 
-    result = await db.execute(
-        select(ReviewComment).where(
-            ReviewComment.id == comment_id,
-            ReviewComment.project_id == project_id,
+    comment = (
+        await db.execute(
+            select(ReviewComment).where(
+                ReviewComment.id == comment_uuid,
+                ReviewComment.project_id == project.id,
+            )
         )
-    )
-    comment = result.scalar_one_or_none()
+    ).scalar_one_or_none()
     if not comment:
         raise HTTPException(status_code=404, detail="Comment not found")
 
@@ -160,17 +189,192 @@ async def delete_comment(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db)
+    comment_uuid = _parse_uuid(comment_id, "comment_id")
 
-    result = await db.execute(
-        select(ReviewComment).where(
-            ReviewComment.id == comment_id,
-            ReviewComment.project_id == project_id,
+    comment = (
+        await db.execute(
+            select(ReviewComment).where(
+                ReviewComment.id == comment_uuid,
+                ReviewComment.project_id == project.id,
+            )
         )
-    )
-    comment = result.scalar_one_or_none()
+    ).scalar_one_or_none()
     if not comment:
         raise HTTPException(status_code=404, detail="Comment not found")
 
     await db.delete(comment)
     await db.commit()
+
+
+# ── Review Links & Approval Workflow (Phase 31) ──────────────────────────────
+
+@router.post("/projects/{project_id}/review-links", status_code=201)
+async def create_review_link(
+    project_id: str,
+    body: ReviewLinkCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await _get_project_or_404(project_id, current_user.id, db)
+    pwd_hash = get_password_hash(body.password) if body.password else None
+    expires_at = (
+        datetime.now(UTC) + timedelta(hours=body.expires_in_hours)
+        if body.expires_in_hours
+        else None
+    )
+    link = ReviewLink(
+        project_id=project.id,
+        password_hash=pwd_hash,
+        expires_at=expires_at,
+    )
+    db.add(link)
+    await db.commit()
+    await db.refresh(link)
+
+    return {
+        "id": str(link.id),
+        "token": str(link.id),
+        "project_id": str(link.project_id),
+        "has_password": bool(link.password_hash),
+        "expires_at": link.expires_at.isoformat() if link.expires_at else None,
+        "review_path": f"/api/v1/collaboration/review/{link.id}",
+        "created_at": link.created_at.isoformat(),
+    }
+
+
+@router.get("/projects/{project_id}/review-links")
+async def list_review_links(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await _get_project_or_404(project_id, current_user.id, db)
+    links = (
+        await db.execute(
+            select(ReviewLink)
+            .where(ReviewLink.project_id == project.id)
+            .order_by(ReviewLink.created_at.desc())
+        )
+    ).scalars().all()
+    return {
+        "links": [
+            {
+                "id": str(lk.id),
+                "token": str(lk.id),
+                "has_password": bool(lk.password_hash),
+                "expires_at": lk.expires_at.isoformat() if lk.expires_at else None,
+                "review_path": f"/api/v1/collaboration/review/{lk.id}",
+                "created_at": lk.created_at.isoformat(),
+            }
+            for lk in links
+        ]
+    }
+
+
+@router.delete("/projects/{project_id}/review-links/{link_id}", status_code=204)
+async def revoke_review_link(
+    project_id: str,
+    link_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await _get_project_or_404(project_id, current_user.id, db)
+    link_uuid = _parse_uuid(link_id, "link_id")
+    link = (
+        await db.execute(
+            select(ReviewLink).where(
+                ReviewLink.id == link_uuid, ReviewLink.project_id == project.id
+            )
+        )
+    ).scalar_one_or_none()
+    if not link:
+        raise HTTPException(status_code=404, detail="Review link not found")
+    await db.delete(link)
+    await db.commit()
+
+
+@router.get("/review/{token}")
+async def get_public_review_portal(
+    token: str,
+    password: Optional[str] = Query(None),
+    x_review_password: Optional[str] = Header(None),
+    db: AsyncSession = Depends(get_db),
+):
+    link = await _validate_review_link(db, token, x_review_password or password)
+    project = (
+        await db.execute(select(Project).where(Project.id == link.project_id))
+    ).scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    latest_tl = (
+        await db.execute(
+            select(Timeline)
+            .where(Timeline.project_id == project.id)
+            .order_by(Timeline.version_number.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    comments = (
+        await db.execute(
+            select(ReviewComment)
+            .where(ReviewComment.project_id == project.id)
+            .order_by(ReviewComment.timestamp.asc())
+        )
+    ).scalars().all()
+
+    return {
+        "token": str(link.id),
+        "project": {
+            "id": str(project.id),
+            "name": project.name,
+            "platform": project.platform,
+        },
+        "timeline": {
+            "id": str(latest_tl.id),
+            "version_number": latest_tl.version_number,
+            "total_duration": latest_tl.total_duration,
+        }
+        if latest_tl
+        else None,
+        "comments": [
+            {
+                "id": str(c.id),
+                "text": c.text,
+                "timestamp_seconds": c.timestamp or 0.0,
+                "status": c.status.value,
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in comments
+        ],
+    }
+
+
+@router.post("/review/{token}/feedback", status_code=201)
+async def submit_public_review_feedback(
+    token: str,
+    body: PublicReviewFeedbackIn,
+    x_review_password: Optional[str] = Header(None),
+    db: AsyncSession = Depends(get_db),
+):
+    link = await _validate_review_link(db, token, x_review_password or body.password)
+    comment = ReviewComment(
+        project_id=link.project_id,
+        user_id=None,
+        text=body.text,
+        timestamp=body.timestamp_seconds,
+        status=body.decision or ReviewStatus.PENDING,
+    )
+    db.add(comment)
+    await db.commit()
+    await db.refresh(comment)
+    return {
+        "id": str(comment.id),
+        "project_id": str(comment.project_id),
+        "text": comment.text,
+        "timestamp_seconds": comment.timestamp or 0.0,
+        "status": comment.status.value,
+        "created_at": comment.created_at.isoformat(),
+    }

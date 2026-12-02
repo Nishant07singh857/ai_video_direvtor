@@ -18,8 +18,8 @@ token.json
 *.mkv
 *.wav
 *.mp3
-media/
-backend/media/
+/media/
+/backend/media/
 uploads/
 *.db
 *.sqlite3

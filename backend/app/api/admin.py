@@ -1,15 +1,30 @@
-"""Admin / Operations system statistics API (backed by real database queries)."""
+"""Admin / Operations API: Real DB stats, live metrics, stale-job recovery, and backups."""
 
-from fastapi import APIRouter, Depends
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.backup import DatabaseBackupManager
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, get_owned_project
+from app.core.monitoring import metrics
+from app.core.recovery import FailureRecoveryManager
 from app.models import MediaAsset, Project, RenderJob, RenderJobStatus, User
 from app.models.error_event import ErrorEvent
 
 router = APIRouter(prefix="/system", tags=["admin"])
+backup_manager = DatabaseBackupManager()
+recovery_manager = FailureRecoveryManager()
+
+
+class RestoreBackupRequest(BaseModel):
+    filename: str
 
 
 @router.get("/stats")
@@ -17,7 +32,6 @@ async def get_system_stats(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return real database counts for projects, media, render jobs, and unresolved errors."""
     user_count = (await db.execute(select(func.count(User.id)))).scalar() or 0
     project_count = (
         await db.execute(select(func.count(Project.id)).where(Project.user_id == current_user.id))
@@ -51,3 +65,51 @@ async def get_system_stats(
         "open_errors": open_errors,
         "status": "healthy",
     }
+
+
+@router.get("/metrics")
+async def get_runtime_metrics(current_user: User = Depends(get_current_user)):
+    return metrics.snapshot()
+
+
+@router.get("/metrics/prometheus", response_class=PlainTextResponse)
+async def get_prometheus_metrics(current_user: User = Depends(get_current_user)):
+    return metrics.prometheus_text()
+
+
+@router.post("/recover")
+async def recover_stalled_jobs_and_temps(
+    stale_minutes: int = Query(30, ge=1, le=1440),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    jobs_res = await recovery_manager.recover_stalled_jobs(db, stale_minutes=stale_minutes)
+    temp_res = recovery_manager.cleanup_orphaned_temp_files()
+    return {"status": "ok", **jobs_res, **temp_res}
+
+
+@router.post("/projects/{project_id}/backup")
+async def create_project_backup(
+    project_id: UUID,
+    project: Project = Depends(get_owned_project),
+    db: AsyncSession = Depends(get_db),
+):
+    return await backup_manager.backup_project(db, project)
+
+
+@router.get("/projects/{project_id}/backups")
+async def list_project_backups(
+    project_id: UUID,
+    project: Project = Depends(get_owned_project),
+):
+    return {"backups": backup_manager.list_backups(project.id)}
+
+
+@router.post("/projects/{project_id}/restore")
+async def restore_project_backup(
+    project_id: UUID,
+    body: RestoreBackupRequest,
+    project: Project = Depends(get_owned_project),
+    db: AsyncSession = Depends(get_db),
+):
+    return await backup_manager.restore_project_timelines(db, project, body.filename)

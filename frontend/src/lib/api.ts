@@ -934,3 +934,142 @@ export const billingApi = {
   subscribe: (plan: string) =>
     apiJson('/api/v1/billing/subscribe', { method: 'POST', body: JSON.stringify({ plan }) }),
 };
+
+// Phase 20: Media Management (Bins, Tags, Markers)
+export const mediaManagementApi = {
+  getOverview: (projectId: string) =>
+    apiJson<{ bins: any[]; tags_by_asset: Record<string, string[]>; markers_by_asset: Record<string, any[]> }>(
+      `/api/v1/media-management/projects/${projectId}/overview`
+    ),
+  createBin: (projectId: string, name: string, parent_id?: string) =>
+    apiJson(`/api/v1/media-management/projects/${projectId}/bins`, {
+      method: 'POST',
+      body: JSON.stringify({ name, parent_id }),
+    }),
+  deleteBin: (projectId: string, binId: string) =>
+    apiJson(`/api/v1/media-management/projects/${projectId}/bins/${binId}`, { method: 'DELETE' }),
+  assignAsset: (projectId: string, binId: string, media_id: string) =>
+    apiJson(`/api/v1/media-management/projects/${projectId}/bins/${binId}/assets`, {
+      method: 'POST',
+      body: JSON.stringify({ media_id }),
+    }),
+  removeAsset: (projectId: string, binId: string, mediaId: string) =>
+    apiJson(`/api/v1/media-management/projects/${projectId}/bins/${binId}/assets/${mediaId}`, {
+      method: 'DELETE',
+    }),
+  addTag: (mediaId: string, name: string) =>
+    apiJson<{ media_id: string; tags: string[] }>(`/api/v1/media-management/assets/${mediaId}/tags`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  removeTag: (mediaId: string, tagName: string) =>
+    apiJson<{ media_id: string; tags: string[] }>(
+      `/api/v1/media-management/assets/${mediaId}/tags/${encodeURIComponent(tagName)}`,
+      { method: 'DELETE' }
+    ),
+  addMarker: (mediaId: string, timestamp: number, name: string, color?: string) =>
+    apiJson(`/api/v1/media-management/assets/${mediaId}/markers`, {
+      method: 'POST',
+      body: JSON.stringify({ timestamp, name, color }),
+    }),
+  deleteMarker: (mediaId: string, markerId: string) =>
+    apiJson(`/api/v1/media-management/assets/${mediaId}/markers/${markerId}`, {
+      method: 'DELETE',
+    }),
+};
+
+// Phase 15: Image Editing & Ken Burns
+export const imageEditingApi = {
+  adjust: (payload: {
+    media_id?: string;
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    sharpness?: number;
+    blur?: number;
+    rotate?: number;
+    flip_horizontal?: boolean;
+    flip_vertical?: boolean;
+    preset?: string;
+    output_format?: string;
+  }) =>
+    apiJson<any>('/api/v1/image-editing/adjust', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  upsertKenBurns: (payload: {
+    timeline_id: string;
+    media_asset_id: string;
+    track_item_id?: string;
+    start_time?: number;
+    duration?: number;
+    start_zoom?: number;
+    end_zoom?: number;
+    pan_direction?: string;
+  }) =>
+    apiJson<any>('/api/v1/image-editing/ken-burns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listKenBurns: (timelineId: string) =>
+    apiJson<{ entries: any[] }>(`/api/v1/image-editing/timelines/${timelineId}/ken-burns`),
+};
+
+// Phase 22: Interchange (EDL / FCPXML / XMEML / OTIO)
+export const interchangeApi = {
+  exportTimeline: (timelineId: string, format: string) =>
+    apiJson<{ format: string; filename: string; mime_type: string; content: string }>(
+      `/api/v1/interchange/timelines/${timelineId}/export?format=${encodeURIComponent(format)}`
+    ),
+  importTimeline: (projectId: string, format: string, content: string, fps = 30) =>
+    apiJson<{ timeline_id: string; version_number: number }>(
+      `/api/v1/interchange/projects/${projectId}/import`,
+      { method: 'POST', body: JSON.stringify({ format, content, fps }) }
+    ),
+};
+
+// Phase 18: Screenplay
+export const screenplayApi = {
+  listByProject: (projectId: string) =>
+    apiJson<any[]>(`/api/v1/screenplay/project/${projectId}`),
+  get: (screenplayId: string) =>
+    apiJson<any>(`/api/v1/screenplay/${screenplayId}`),
+  parseImport: (project_id: string, script_text: string, title?: string) =>
+    apiJson<any>('/api/v1/screenplay/parse', {
+      method: 'POST',
+      body: JSON.stringify({ project_id, script_text, title }),
+    }),
+  linkTake: (sceneId: string, media_asset_id: string, take_number = 1, is_circle_take = true) =>
+    apiJson<any>(`/api/v1/screenplay/scenes/${sceneId}/takes`, {
+      method: 'POST',
+      body: JSON.stringify({ media_asset_id, take_number, is_circle_take }),
+    }),
+  generateShotlist: (screenplayId: string) =>
+    apiJson<{ screenplay_id: string; shotlist: any[] }>(
+      `/api/v1/screenplay/${screenplayId}/generate-shotlist`,
+      { method: 'POST' }
+    ),
+};
+
+// Phase 30 & 31: Review Links
+export const reviewLinksApi = {
+  list: (projectId: string) =>
+    apiJson<{ links: any[] }>(`/api/v1/collaboration/projects/${projectId}/review-links`),
+  create: (projectId: string, opts?: { password?: string; expires_in_hours?: number }) =>
+    apiJson<any>(`/api/v1/collaboration/projects/${projectId}/review-links`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    }),
+  revoke: (projectId: string, linkId: string) =>
+    apiJson(`/api/v1/collaboration/projects/${projectId}/review-links/${linkId}`, {
+      method: 'DELETE',
+    }),
+};
+
+// Phase 40: Privacy
+export const privacyApi = {
+  getSettings: () => apiJson<any>('/api/v1/privacy/settings'),
+  updateSettings: (payload: { ai_training_opt_in?: boolean; analytics_opt_in?: boolean; retention_days?: number }) =>
+    apiJson<any>('/api/v1/privacy/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  exportData: () => apiJson<any>('/api/v1/privacy/export'),
+};

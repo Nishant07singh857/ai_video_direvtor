@@ -1,16 +1,32 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useFocusTrap } from '@/lib/useFocusTrap';
+import { reviewLinksApi } from '@/lib/api';
 
 interface ShareModalProps {
   isOpen: boolean;
   onClose: () => void;
+  projectId?: string;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose }) => {
+export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, projectId }) => {
   const [password, setPassword] = useState('');
-  const [isGenerated, setIsGenerated] = useState(false);
-  const [link, setLink] = useState('');
+  const [expiryHours, setExpiryHours] = useState(168);
+  const [links, setLinks] = useState<any[]>([]);
+  const [latestUrl, setLatestUrl] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const modalRef = useFocusTrap(isOpen);
+
+  const loadLinks = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await reviewLinksApi.list(projectId);
+      setLinks(res?.links || []);
+    } catch {
+      setLinks([]);
+    }
+  }, [projectId]);
 
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -18,84 +34,153 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose }) => {
     };
     if (isOpen) {
       document.addEventListener('keydown', handleEscape);
+      void loadLinks();
     }
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, loadLinks]);
 
   if (!isOpen) return null;
 
-  const handleGenerateLink = () => {
-    // Mock generating link
-    setLink(`https://review.aivideodirector.com/${Math.random().toString(36).substring(7)}`);
-    setIsGenerated(true);
+  const formatUrl = (reviewPath: string) => {
+    if (typeof window === 'undefined') return reviewPath;
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
+    const root = base.replace(/\/api\/v1\/?$/, '');
+    return `${root}${reviewPath}`;
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(link).catch(console.error);
-    // Could add a toast notification here
+  const handleGenerateLink = async () => {
+    if (!projectId) return;
+    setBusy(true);
+    setError('');
+    try {
+      const created = await reviewLinksApi.create(projectId, {
+        password: password.trim() || undefined,
+        expires_in_hours: expiryHours,
+      });
+      setLatestUrl(formatUrl(created.review_path));
+      setPassword('');
+      await loadLinks();
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Failed to generate review link');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevoke = async (linkId: string) => {
+    if (!projectId) return;
+    try {
+      await reviewLinksApi.revoke(projectId, linkId);
+      await loadLinks();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopy = (url: string, id: string) => {
+    navigator.clipboard.writeText(url).catch(console.error);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
-      <div 
+      <div
         ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-modal-title"
         className="bg-gray-900 border border-gray-700 rounded-lg shadow-xl w-full max-w-md p-6"
-        onClick={e => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center mb-6">
-          <h2 id="share-modal-title" className="text-xl font-semibold text-gray-100">Share for Review</h2>
-          <button 
+        <div className="flex justify-between items-center mb-5">
+          <h2 id="share-modal-title" className="text-xl font-semibold text-gray-100">
+            Share for Client Review
+          </h2>
+          <button
             onClick={onClose}
             className="text-gray-400 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500 rounded"
             aria-label="Close modal"
           >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
+            ✕
           </button>
         </div>
 
         <div className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-400 mb-1">
-              Password Protection (Optional)
-            </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter password"
-              className="w-full bg-gray-800 border border-gray-700 rounded-md p-2 text-gray-200 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-gray-400 mb-1">Password (Optional)</label>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Optional password"
+                className="w-full bg-gray-800 border border-gray-700 rounded-md p-2 text-sm text-gray-200 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-400 mb-1">Expires (Hours)</label>
+              <input
+                type="number"
+                min={1}
+                max={8760}
+                value={expiryHours}
+                onChange={(e) => setExpiryHours(Number(e.target.value) || 168)}
+                className="w-full bg-gray-800 border border-gray-700 rounded-md p-2 text-sm text-gray-200 focus:outline-none focus:border-blue-500"
+              />
+            </div>
           </div>
 
-          {!isGenerated ? (
-            <button
-              onClick={handleGenerateLink}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-md transition-colors"
-            >
-              Generate Review Link
-            </button>
-          ) : (
-            <div className="space-y-3">
-              <div className="p-3 bg-gray-800 border border-gray-700 rounded-md flex items-center justify-between">
-                <span className="text-sm text-gray-300 truncate mr-2">{link}</span>
-                <button
-                  onClick={handleCopy}
-                  className="text-blue-400 hover:text-blue-300 text-sm font-medium flex-shrink-0"
-                >
-                  Copy Link
-                </button>
-              </div>
+          {error && <p className="text-xs text-rose-400">{error}</p>}
+
+          <button
+            onClick={() => void handleGenerateLink()}
+            disabled={busy || !projectId}
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium py-2 px-4 rounded-md transition-colors text-sm"
+          >
+            {busy ? 'Creating Link…' : 'Generate Persistent Review Link'}
+          </button>
+
+          {latestUrl && (
+            <div className="p-3 bg-gray-800 border border-emerald-700/50 rounded-md flex items-center justify-between">
+              <span className="text-xs text-emerald-300 truncate mr-2">{latestUrl}</span>
               <button
-                onClick={onClose}
-                className="w-full bg-gray-700 hover:bg-gray-600 text-white font-medium py-2 px-4 rounded-md transition-colors"
+                onClick={() => handleCopy(latestUrl, 'latest')}
+                className="text-blue-400 hover:text-blue-300 text-xs font-medium flex-shrink-0"
               >
-                Done
+                {copiedId === 'latest' ? 'Copied' : 'Copy'}
               </button>
+            </div>
+          )}
+
+          {links.length > 0 && (
+            <div className="border-t border-gray-800 pt-3 space-y-2 max-h-40 overflow-y-auto">
+              <div className="text-xs font-medium text-gray-400">Active Review Links ({links.length})</div>
+              {links.map((lk) => {
+                const full = formatUrl(lk.review_path);
+                return (
+                  <div key={lk.id} className="flex items-center justify-between text-xs bg-gray-800/70 p-2 rounded">
+                    <div className="truncate mr-2 text-gray-300">
+                      {lk.has_password ? '🔒 ' : ''}
+                      {lk.token.slice(0, 8)}…
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <button
+                        onClick={() => handleCopy(full, lk.id)}
+                        className="text-blue-400 hover:text-blue-300"
+                      >
+                        {copiedId === lk.id ? 'Copied' : 'Copy'}
+                      </button>
+                      <button
+                        onClick={() => void handleRevoke(lk.id)}
+                        className="text-rose-400 hover:text-rose-300"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

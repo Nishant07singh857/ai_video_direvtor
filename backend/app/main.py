@@ -7,10 +7,17 @@ for _path in [str(_ROOT_DIR), str(_BACKEND_DIR)]:
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from fastapi import FastAPI
+import time
+import uuid as _uuid
+from collections import defaultdict, deque
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
+from app.core.logger import StructuredLogger
+from app.core.monitoring import metrics
 import logging
 from app.api import styles, rlhf
 
@@ -56,6 +63,50 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Range"],
 )
 
+_request_logger = StructuredLogger("api.request")
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+_RATE_WINDOW_SECONDS = 60.0
+_RATE_LIMIT_MAX = 240
+
+
+@app.middleware("http")
+async def observability_and_security_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or _uuid.uuid4().hex[:12]
+    start = time.monotonic()
+
+    env = settings.ENVIRONMENT.strip().lower()
+    if env not in {"test", "testing"} and request.url.path != "/health":
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        bucket = _rate_buckets[client_ip]
+        while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
+            bucket.popleft()
+        if len(bucket) >= _RATE_LIMIT_MAX:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Retry shortly."},
+                headers={"X-Request-ID": request_id},
+            )
+        bucket.append(now)
+
+    response = await call_next(request)
+    duration_ms = round((time.monotonic() - start) * 1000.0, 2)
+
+    metrics.record_request(request.method, request.url.path, response.status_code, duration_ms)
+    response.headers["X-Request-ID"] = request_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+
+    if request.url.path != "/health":
+        _request_logger.info(
+            f"{request.method} {request.url.path}",
+            request_id=request_id,
+            status_code=response.status_code,
+            duration_ms=duration_ms,
+        )
+    return response
+
 # Mount media directory as static files
 media_storage_path = Path(settings.MEDIA_STORAGE_ROOT).resolve()
 media_storage_path.mkdir(parents=True, exist_ok=True)
@@ -83,6 +134,7 @@ from app.api import smart_cut
 from app.api import voice_dubbing, content_calendar
 from app.api import title_cards, script_to_video
 from app.api import plugins, motion_tracking
+from app.api import interchange, privacy
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -135,6 +187,8 @@ app.include_router(title_cards.router, prefix='/api/v1/title-cards', tags=['Titl
 app.include_router(script_to_video.router, prefix='/api/v1/script-to-video', tags=['Script to Video'])
 app.include_router(plugins.router, prefix='/api/v1/plugins', tags=['Plugins'])
 app.include_router(motion_tracking.router, prefix='/api/v1/motion-tracking', tags=['Motion Tracking'])
+app.include_router(interchange.router, prefix='/api/v1/interchange', tags=['Interchange'])
+app.include_router(privacy.router, prefix='/api/v1/privacy', tags=['Privacy'])
 
 @app.get("/")
 def root():

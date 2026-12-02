@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
   AlertCircle, ArrowLeft, Check, ChevronDown, Clapperboard, Film, FolderOpen,
-  Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Sparkles, Upload,
+  Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Share2, Sparkles, Upload,
   Wand2, X,
 } from 'lucide-react';
 import { aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
@@ -48,12 +48,17 @@ import { EffectsPanel } from '@/components/effects/EffectsPanel';
 import { EssentialGraphicsPanel } from '@/components/graphics/EssentialGraphicsPanel';
 import { AudioMixer } from '@/components/audio/AudioMixer';
 import { CommentPanel } from '@/components/review/CommentPanel';
+import { ShareModal } from '@/components/review/ShareModal';
+import { ProjectBin } from '@/components/media/ProjectBin';
+import { ImageProperties } from '@/components/media/ImageProperties';
+import { ExportInterchangeModal } from '@/components/project/ExportInterchangeModal';
+import { ScreenplayPanel } from '@/components/film/ScreenplayPanel';
 
 type Monitor = 'program' | 'source';
-type BinMode = 'media' | 'reference' | 'search' | 'multicam';
+type BinMode = 'media' | 'bins' | 'reference' | 'search' | 'multicam';
 type InspectorTab =
   | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
-  | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'review'
+  | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'image' | 'screenplay' | 'review'
   | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
   | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing';
 
@@ -84,6 +89,8 @@ export default function ProjectDetailPage() {
   const [monitor, setMonitor] = useState<Monitor>('program');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('timeline');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isInterchangeModalOpen, setIsInterchangeModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [mediaLoading, setMediaLoading] = useState(false);
   const [pageError, setPageError] = useState('');
@@ -279,6 +286,8 @@ export default function ProjectDetailPage() {
       <div className="hidden items-center gap-3 lg:flex"><span className="director-muted text-[11px]">{media.length} media · {timelines.length} versions</span><Badge status={project.status} /></div>
       <button className="director-btn" onClick={() => void fetchTimelines()} disabled={isLoading}><RefreshCw size={14} /> Refresh</button>
       <button className="director-btn" onClick={() => void runDirector()} disabled={aiRunning || media.length === 0}>{aiRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} {aiRunning ? 'Analysing…' : 'AI auto edit'}</button>
+      <button className="director-btn" onClick={() => setIsShareModalOpen(true)}><Share2 size={14} /> Share</button>
+      <button className="director-btn" onClick={() => setIsInterchangeModalOpen(true)} disabled={!selectedTimeline}>EDL / XML</button>
       <button className="director-btn primary" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}><MonitorPlay size={14} /> Export</button>
     </header>
     {pageError && <ErrorNotice onRetry={() => void loadProject()}>{pageError}</ErrorNotice>}
@@ -295,6 +304,7 @@ export default function ProjectDetailPage() {
         </div>
         <div className="director-tabs mx-3">
           <button aria-pressed={binMode === 'media'} onClick={() => setBinMode('media')}>All media</button>
+          <button aria-pressed={binMode === 'bins'} onClick={() => setBinMode('bins')}>Bins</button>
           <button aria-pressed={binMode === 'reference'} onClick={() => setBinMode('reference')}>Reference edit</button>
           <button aria-pressed={binMode === 'search'} onClick={() => setBinMode('search')}>Search</button>
           <button aria-pressed={binMode === 'multicam'} onClick={() => setBinMode('multicam')}>Multicam</button>
@@ -306,6 +316,15 @@ export default function ProjectDetailPage() {
             {media.map(asset => <button key={asset.id} className="director-media-item" aria-pressed={asset.id === selectedMediaId} onClick={() => { setSelectedMediaId(asset.id); setMonitor('source'); }}>
               <span className="director-thumbnail">{asset.media_type === 'video' ? <Film size={18} /> : <Layers3 size={18} />}</span><span className="min-w-0 flex-1 text-left"><span className="block truncate text-xs">{asset.original_filename}</span><span className="mt-1 flex gap-1"><span className="director-muted text-[10px]">{asset.media_type}</span><Badge status={asset.status} /></span></span>
             </button>)}
+          </div>
+        ) : binMode === 'bins' ? (
+          <div className="h-[calc(100%-80px)] overflow-hidden">
+            <ProjectBin
+              projectId={projectId}
+              media={media}
+              selectedMediaId={selectedMediaId}
+              onSelectMedia={(id) => { setSelectedMediaId(id); setMonitor('source'); }}
+            />
           </div>
         ) : binMode === 'reference' ? (
           <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />
@@ -362,6 +381,8 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'effects'} onClick={() => setInspectorTab('effects')}>Effects</button>
             <button aria-pressed={inspectorTab === 'compositing'} onClick={() => setInspectorTab('compositing')}>Transform</button>
             <button aria-pressed={inspectorTab === 'graphics'} onClick={() => setInspectorTab('graphics')}>Graphics</button>
+            <button aria-pressed={inspectorTab === 'image'} onClick={() => setInspectorTab('image')}>Image</button>
+            <button aria-pressed={inspectorTab === 'screenplay'} onClick={() => setInspectorTab('screenplay')}>Screenplay</button>
             <button aria-pressed={inspectorTab === 'review'} onClick={() => setInspectorTab('review')}>Review</button>
             <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
           </div>
@@ -456,6 +477,21 @@ export default function ProjectDetailPage() {
               activeTimelineId={selectedTimeline?.id}
             />
           )}
+          {inspectorTab === 'image' && (
+            <ImageProperties
+              timelineId={selectedTimeline?.id}
+              mediaId={selectedMediaId || undefined}
+              selectedClipId={selectedClipId || undefined}
+              isImage={selectedMedia?.media_type === 'image'}
+              onMediaRefresh={() => void fetchMedia()}
+            />
+          )}
+          {inspectorTab === 'screenplay' && (
+            <ScreenplayPanel
+              projectId={projectId}
+              selectedMediaId={selectedMediaId || undefined}
+            />
+          )}
           {inspectorTab === 'review' && (
             <CommentPanel projectId={projectId} onSeek={handleSeek} />
           )}
@@ -501,6 +537,16 @@ export default function ProjectDetailPage() {
         setRefreshJobs(v => v + 1);
       }}
       projectId={projectId}
+      timelineId={selectedTimeline?.id}
+    />
+    <ShareModal
+      isOpen={isShareModalOpen}
+      onClose={() => setIsShareModalOpen(false)}
+      projectId={projectId}
+    />
+    <ExportInterchangeModal
+      isOpen={isInterchangeModalOpen}
+      onClose={() => setIsInterchangeModalOpen(false)}
       timelineId={selectedTimeline?.id}
     />
   </div>;
