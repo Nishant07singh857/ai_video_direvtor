@@ -1,0 +1,327 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import {
+  Activity, ArrowLeft, ArchiveRestore, CheckCircle2, Cpu, Download,
+  FolderArchive, Loader2, RefreshCw, ShieldCheck, Wrench,
+} from 'lucide-react';
+import { adminOpsApi, nleAdvancedApi, privacyApi } from '@/lib/api';
+
+export default function AdminOperationsPage() {
+  const [stats, setStats] = useState<any>(null);
+  const [metrics, setMetrics] = useState<any>(null);
+  const [caps, setCaps] = useState<any>(null);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [backups, setBackups] = useState<any[]>([]);
+  const [privacy, setPrivacy] = useState<any>(null);
+  const [evalResult, setEvalResult] = useState<any>(null);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState('');
+
+  const loadBackups = useCallback(async (pid: string) => {
+    if (!pid) return;
+    try {
+      const res = await adminOpsApi.listBackups(pid);
+      setBackups(res?.backups || []);
+    } catch {
+      setBackups([]);
+    }
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [s, m, c, p, pr] = await Promise.all([
+        adminOpsApi.stats(),
+        adminOpsApi.metrics(),
+        nleAdvancedApi.renderCapabilities(),
+        adminOpsApi.projects(),
+        privacyApi.getSettings(),
+      ]);
+      setStats(s);
+      setMetrics(m);
+      setCaps(c);
+      const list = p?.projects || [];
+      setProjects(list);
+      const firstId = list[0]?.id || '';
+      setSelectedProjectId((cur) => cur || firstId);
+      setPrivacy(pr);
+      if (firstId) {
+        await loadBackups(firstId);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || err?.message || 'Sign in first to access Operations Console.');
+    } finally {
+      setLoading(false);
+    }
+  }, [loadBackups]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (selectedProjectId) void loadBackups(selectedProjectId);
+  }, [selectedProjectId, loadBackups]);
+
+  const handleRecover = async () => {
+    setBusyAction('recover');
+    setStatusMsg('');
+    try {
+      const res = await adminOpsApi.recover(30);
+      setStatusMsg(
+        `Recovery complete: ${res.recovered_render_jobs} render + ${res.recovered_analysis_jobs} analysis jobs cleared, ${res.removed_files} orphan temp files removed.`
+      );
+      await loadAll();
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleBackup = async () => {
+    if (!selectedProjectId) return;
+    setBusyAction('backup');
+    setStatusMsg('');
+    try {
+      const res = await adminOpsApi.backupProject(selectedProjectId);
+      setStatusMsg(`Backup created: ${res.filename} (${res.timelines_backed_up} timelines)`);
+      await loadBackups(selectedProjectId);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleRestore = async (filename: string) => {
+    if (!selectedProjectId) return;
+    setBusyAction('restore');
+    setStatusMsg('');
+    try {
+      const res = await adminOpsApi.restoreBackup(selectedProjectId, filename);
+      setStatusMsg(`Restored ${res.timelines_restored} timeline(s) from ${filename}`);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleRunEval = async () => {
+    setBusyAction('eval');
+    setStatusMsg('');
+    try {
+      const res = await adminOpsApi.runEvalSuite();
+      setEvalResult(res);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleToggleOptIn = async () => {
+    if (!privacy) return;
+    setBusyAction('privacy');
+    try {
+      const updated = await privacyApi.updateSettings({
+        ai_training_opt_in: !privacy.ai_training_opt_in,
+      });
+      setPrivacy(updated);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleDownloadGdpr = async () => {
+    const data = await privacyApi.exportData();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'my_ai_video_director_data.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="director min-h-screen">
+      <header className="director-bar">
+        <Link href="/projects" className="director-btn ghost icon" aria-label="Back to projects">
+          <ArrowLeft size={16} />
+        </Link>
+        <div className="flex-1">
+          <div className="director-kicker">AI Video Director · Operations</div>
+          <h1 className="mt-1 text-base font-semibold">System Monitoring, Backups &amp; Governance</h1>
+        </div>
+        <button className="director-btn" onClick={() => void loadAll()} disabled={loading}>
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
+        </button>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-5 py-8 space-y-6">
+        {errorMsg && <div className="director-notice error">{errorMsg}</div>}
+        {statusMsg && <div className="director-notice"><CheckCircle2 size={15} /> {statusMsg}</div>}
+
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="director-panel p-4 rounded-xl border border-[#29313b]">
+            <div className="text-xs director-muted">Projects</div>
+            <div className="mt-2 text-2xl font-semibold">{stats?.project_count ?? '—'}</div>
+          </div>
+          <div className="director-panel p-4 rounded-xl border border-[#29313b]">
+            <div className="text-xs director-muted">Active Jobs</div>
+            <div className="mt-2 text-2xl font-semibold">{stats?.active_jobs ?? '—'}</div>
+          </div>
+          <div className="director-panel p-4 rounded-xl border border-[#29313b]">
+            <div className="text-xs director-muted">HTTP Requests (p95 ms)</div>
+            <div className="mt-2 text-2xl font-semibold">
+              {metrics?.requests_total ?? 0}{' '}
+              <span className="text-xs director-muted">({metrics?.latency_ms?.p95 ?? 0}ms)</span>
+            </div>
+          </div>
+          <div className="director-panel p-4 rounded-xl border border-[#29313b]">
+            <div className="text-xs director-muted">Open Errors</div>
+            <div className="mt-2 text-2xl font-semibold">{stats?.open_errors ?? '—'}</div>
+          </div>
+        </section>
+
+        <section className="grid gap-6 lg:grid-cols-2">
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <Cpu size={16} /> Hardware Encoders &amp; Recovery
+              </div>
+              <button
+                className="director-btn"
+                onClick={() => void handleRecover()}
+                disabled={busyAction === 'recover'}
+              >
+                {busyAction === 'recover' ? <Loader2 size={14} className="animate-spin" /> : <Wrench size={14} />}
+                Recover Stalled Jobs
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="director-badge">
+                FFmpeg: {caps?.ffmpeg_available ? 'Ready' : 'Missing'}
+              </span>
+              {caps?.hardware_encoders &&
+                Object.entries(caps.hardware_encoders).map(([enc, ok]) => (
+                  <span key={enc} className={`director-badge ${ok ? 'good' : ''}`}>
+                    {enc}: {ok ? 'Supported' : 'N/A'}
+                  </span>
+                ))}
+            </div>
+            {metrics?.top_routes?.length > 0 && (
+              <div className="space-y-1 text-xs border-t border-[#29313b] pt-3">
+                <div className="director-kicker">Top API Routes</div>
+                {metrics.top_routes.slice(0, 5).map((r: any) => (
+                  <div key={r.route} className="flex justify-between text-neutral-300">
+                    <span className="truncate mr-2">{r.route}</span>
+                    <span className="director-muted">{r.count}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <Activity size={16} /> AI Structural Benchmark Suite
+              </div>
+              <button
+                className="director-btn primary"
+                onClick={() => void handleRunEval()}
+                disabled={busyAction === 'eval'}
+              >
+                {busyAction === 'eval' ? <Loader2 size={14} className="animate-spin" /> : 'Run Eval Suite'}
+              </button>
+            </div>
+            {evalResult ? (
+              <div className="space-y-2 text-xs">
+                <div>
+                  Passed <strong>{evalResult.passed}/{evalResult.total}</strong> ({Math.round((evalResult.pass_rate || 0) * 100)}%)
+                </div>
+                {evalResult.results?.map((item: any) => (
+                  <div key={item.name} className="flex justify-between bg-[#10151c] p-2 rounded">
+                    <span>{item.name}</span>
+                    <span className={item.passed ? 'text-emerald-400' : 'text-rose-400'}>
+                      {item.passed ? 'PASS' : 'FAIL'} · Score {item.evaluation?.quality_score}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs director-muted">Run the regression suite to validate AI timeline outputs.</p>
+            )}
+          </div>
+        </section>
+
+        <section className="grid gap-6 lg:grid-cols-2">
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-4">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <FolderArchive size={16} /> Project ZIP Backup &amp; Restore
+            </div>
+            <div className="flex gap-2">
+              <select
+                className="director-input flex-1"
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+              <button
+                className="director-btn primary"
+                onClick={() => void handleBackup()}
+                disabled={!selectedProjectId || busyAction === 'backup'}
+              >
+                Backup ZIP
+              </button>
+            </div>
+            <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
+              {backups.length === 0 && <div className="director-muted">No ZIP backups yet for selected project.</div>}
+              {backups.map((b) => (
+                <div key={b.filename} className="flex items-center justify-between bg-[#10151c] p-2 rounded">
+                  <span className="truncate mr-2">{b.filename}</span>
+                  <button
+                    className="director-btn"
+                    onClick={() => void handleRestore(b.filename)}
+                    disabled={busyAction === 'restore'}
+                  >
+                    <ArchiveRestore size={12} /> Restore
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-4">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <ShieldCheck size={16} /> Privacy &amp; GDPR Controls
+            </div>
+            {privacy && (
+              <div className="space-y-3 text-xs">
+                <label className="director-check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy.ai_training_opt_in)}
+                    disabled={busyAction === 'privacy'}
+                    onChange={() => void handleToggleOptIn()}
+                  />
+                  <span>Allow opt-in dataset extraction for AI model improvements</span>
+                </label>
+                <div className="director-muted">Retention Window: {privacy.retention_days} days</div>
+                <button className="director-btn" onClick={() => void handleDownloadGdpr()}>
+                  <Download size={14} /> Export Personal GDPR Archive (JSON)
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

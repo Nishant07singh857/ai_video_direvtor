@@ -469,31 +469,25 @@ async def generate_subtitles(
     3. Persists the SRT to ``media/projects/{project_id}/subtitles/{media_id}.srt``.
     4. Returns the SRT path and segment list.
     """
+    from app.core.config import settings
+    from app.services.storage import get_storage_service
     from video_engine.audio.speech import transcribe_video
 
     media = await get_media_asset(media_id, db, current_user)
 
-    # Resolve file path from storage_key (relative to project media folder)
-    # storage_key is the path stored in the DB; fall back to a local convention.
-    video_path = media.storage_key
-    if not _os.path.isabs(video_path):
-        # Try resolving relative to a configurable base dir
-        try:
-            from app.core.config import settings
-            base_dir = getattr(settings, "MEDIA_ROOT", "media")
-        except Exception:
-            base_dir = "media"
-        video_path = _os.path.join(base_dir, video_path)
-
+    video_path = get_storage_service().get_path(media.storage_key)
     if not _os.path.exists(video_path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Media file not found on disk: {video_path}",
-        )
+        fallback_path = _os.path.join(settings.MEDIA_STORAGE_ROOT, media.storage_key)
+        if _os.path.exists(fallback_path):
+            video_path = fallback_path
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Media file not found on disk: {video_path}",
+            )
 
-    # Build SRT output path
     project_id = str(media.project_id)
-    srt_dir = _os.path.join("media", "projects", project_id, "subtitles")
+    srt_dir = _os.path.join(settings.MEDIA_STORAGE_ROOT, "projects", project_id, "subtitles")
     _os.makedirs(srt_dir, exist_ok=True)
     srt_path = _os.path.join(srt_dir, f"{media_id}.srt")
 
@@ -536,20 +530,39 @@ async def get_subtitles(
     The caller receives the SRT file as plain text (``text/plain``).
     Returns 404 if subtitles have not been generated yet.
     """
+    from app.core.config import settings
+    from app.models.analysis import TranscriptSegment
+    from video_engine.audio.speech import _format_srt_time
+
     media = await get_media_asset(media_id, db, current_user)
     project_id = str(media.project_id)
 
-    srt_path = _os.path.join(
-        "media", "projects", project_id, "subtitles", f"{media_id}.srt"
-    )
+    candidate_paths = [
+        _os.path.join(settings.MEDIA_STORAGE_ROOT, "projects", project_id, "subtitles", f"{media_id}.srt"),
+        _os.path.join("media", "projects", project_id, "subtitles", f"{media_id}.srt"),
+    ]
+    for srt_path in candidate_paths:
+        if _os.path.exists(srt_path):
+            with open(srt_path, "r", encoding="utf-8") as f:
+                return f.read()
 
-    if not _os.path.exists(srt_path):
+    # Fallback: synthesize SRT from persisted DB transcript segments
+    segs = (
+        await db.execute(
+            select(TranscriptSegment)
+            .where(TranscriptSegment.media_asset_id == media.id)
+            .order_by(TranscriptSegment.start_time.asc())
+        )
+    ).scalars().all()
+    if not segs:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Subtitles not found. Call POST /generate-subtitles/{media_id} first.",
         )
 
-    with open(srt_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    return content
+    blocks = []
+    for idx, seg in enumerate(segs, 1):
+        blocks.append(
+            f"{idx}\n{_format_srt_time(float(seg.start_time))} --> {_format_srt_time(float(seg.end_time))}\n{seg.text}\n"
+        )
+    return "\n".join(blocks)

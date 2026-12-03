@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Optional
 from uuid import UUID
@@ -15,6 +16,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.security import get_password_hash, verify_password
 from app.models import Project, User
+from app.models.collaboration import CollaboratorCursor, ProjectLock
 from app.models.phase4 import Timeline
 from app.models.portal import ReviewLink
 from app.models.review import ReviewComment, ReviewStatus
@@ -378,3 +380,172 @@ async def submit_public_review_feedback(
         "status": comment.status.value,
         "created_at": comment.created_at.isoformat(),
     }
+
+
+# ── Timeline Locks & Presence Cursors (Phase 30) ─────────────────────────────
+
+class CursorPositionIn(BaseModel):
+    position_seconds: float = Field(0.0, ge=0.0)
+    track_id: Optional[str] = None
+
+
+async def _get_owned_timeline(
+    db: AsyncSession, timeline_id: str, user_id: UUID
+) -> Timeline:
+    tl_uuid = _parse_uuid(timeline_id, "timeline_id")
+    tl = (
+        await db.execute(
+            select(Timeline)
+            .join(Project, Project.id == Timeline.project_id)
+            .where(Timeline.id == tl_uuid, Project.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not tl:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+    return tl
+
+
+@router.post("/timelines/{timeline_id}/lock")
+async def acquire_timeline_lock(
+    timeline_id: str,
+    ttl_minutes: int = Query(15, ge=1, le=120),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    now = datetime.now(UTC)
+    existing = (
+        await db.execute(select(ProjectLock).where(ProjectLock.timeline_id == tl.id))
+    ).scalar_one_or_none()
+
+    if existing:
+        exp = existing.expires_at
+        if exp is not None and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        is_expired = exp is not None and exp < now
+        if existing.user_id != current_user.id and not is_expired:
+            raise HTTPException(status_code=409, detail="Timeline locked by another user")
+        existing.user_id = current_user.id
+        existing.locked_at = now
+        existing.expires_at = now + timedelta(minutes=ttl_minutes)
+        lock = existing
+    else:
+        lock = ProjectLock(
+            timeline_id=tl.id,
+            user_id=current_user.id,
+            locked_at=now,
+            expires_at=now + timedelta(minutes=ttl_minutes),
+        )
+        db.add(lock)
+
+    await db.commit()
+    await db.refresh(lock)
+    return {
+        "timeline_id": str(lock.timeline_id),
+        "locked_by": str(lock.user_id),
+        "expires_at": lock.expires_at.isoformat() if lock.expires_at else None,
+    }
+
+
+@router.get("/timelines/{timeline_id}/lock")
+async def get_timeline_lock(
+    timeline_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    lock = (
+        await db.execute(select(ProjectLock).where(ProjectLock.timeline_id == tl.id))
+    ).scalar_one_or_none()
+    if not lock:
+        return {"locked": False, "timeline_id": str(tl.id)}
+    exp = lock.expires_at
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=UTC)
+    if exp is not None and exp < datetime.now(UTC):
+        return {"locked": False, "timeline_id": str(tl.id)}
+    return {
+        "locked": True,
+        "timeline_id": str(lock.timeline_id),
+        "locked_by": str(lock.user_id),
+        "expires_at": lock.expires_at.isoformat() if lock.expires_at else None,
+    }
+
+
+@router.delete("/timelines/{timeline_id}/lock", status_code=204)
+async def release_timeline_lock(
+    timeline_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    lock = (
+        await db.execute(
+            select(ProjectLock).where(
+                ProjectLock.timeline_id == tl.id,
+                ProjectLock.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if lock:
+        await db.delete(lock)
+        await db.commit()
+
+
+@router.post("/timelines/{timeline_id}/cursor")
+async def update_collaborator_cursor(
+    timeline_id: str,
+    body: CursorPositionIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    pos_json = json.dumps({"position_seconds": body.position_seconds, "track_id": body.track_id})
+    cur = (
+        await db.execute(
+            select(CollaboratorCursor).where(
+                CollaboratorCursor.timeline_id == tl.id,
+                CollaboratorCursor.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if cur:
+        cur.position = pos_json
+        cur.last_updated = datetime.now(UTC)
+    else:
+        cur = CollaboratorCursor(
+            timeline_id=tl.id,
+            user_id=current_user.id,
+            position=pos_json,
+        )
+        db.add(cur)
+    await db.commit()
+    return {"timeline_id": str(tl.id), "user_id": str(current_user.id), "position": body.model_dump()}
+
+
+@router.get("/timelines/{timeline_id}/cursors")
+async def list_collaborator_cursors(
+    timeline_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    rows = (
+        await db.execute(
+            select(CollaboratorCursor).where(CollaboratorCursor.timeline_id == tl.id)
+        )
+    ).scalars().all()
+    cursors = []
+    for r in rows:
+        try:
+            pos = json.loads(r.position)
+        except Exception:
+            pos = {"position_seconds": 0.0}
+        cursors.append(
+            {
+                "user_id": str(r.user_id),
+                "position": pos,
+                "last_updated": r.last_updated.isoformat() if r.last_updated else None,
+            }
+        )
+    return {"timeline_id": str(tl.id), "cursors": cursors}

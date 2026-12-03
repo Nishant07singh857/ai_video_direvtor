@@ -5,10 +5,10 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
   AlertCircle, ArrowLeft, Check, ChevronDown, Clapperboard, Film, FolderOpen,
-  Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Share2, Sparkles, Upload,
+  Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Share2, Sparkles, Subtitles, Upload,
   Wand2, X,
 } from 'lucide-react';
-import { aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
+import { aiDirectorApi, generateSubtitles, getSubtitles, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
 import { Timeline } from '@/components/timeline';
 import { RenderJobList } from '@/components/rendering/RenderJobList';
 import { useProjectStore } from '@/lib/store';
@@ -111,6 +111,9 @@ export default function ProjectDetailPage() {
   const [sourceError, setSourceError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const [subtitleVttUrl, setSubtitleVttUrl] = useState<string | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [genSubsBusy, setGenSubsBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const programVideoRef = useRef<HTMLVideoElement>(null);
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
@@ -121,6 +124,16 @@ export default function ProjectDetailPage() {
       programVideoRef.current.currentTime = timestamp;
     } else if (sourceVideoRef.current) {
       sourceVideoRef.current.currentTime = timestamp;
+    }
+  };
+  const handlePlaybackRate = (rate: number) => {
+    const vid = monitor === 'program' ? programVideoRef.current : sourceVideoRef.current;
+    if (!vid) return;
+    if (rate === 0) {
+      vid.pause();
+    } else {
+      vid.playbackRate = Math.max(0.25, Math.min(4, Math.abs(rate)));
+      void vid.play().catch(() => {});
     }
   };
   const selectedTimeline = useMemo(() => timelines.find(item => item.id === selectedTimelineId), [timelines, selectedTimelineId]);
@@ -186,6 +199,53 @@ export default function ProjectDetailPage() {
   }, [selectedMedia]);
 
   useEffect(() => () => { if (programUrl) URL.revokeObjectURL(programUrl); }, [programUrl]);
+
+  useEffect(() => {
+    if (!selectedMediaId) {
+      setSubtitleVttUrl(null);
+      return;
+    }
+    let activeUrl: string | null = null;
+    let cancelled = false;
+    getSubtitles(selectedMediaId)
+      .then((res: any) => {
+        if (cancelled) return;
+        const srt = typeof res?.data === 'string' ? res.data : (typeof res === 'string' ? res : '');
+        if (srt && srt.trim()) {
+          const vtt = `WEBVTT\n\n${srt.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}`;
+          activeUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+          setSubtitleVttUrl(activeUrl);
+        } else {
+          setSubtitleVttUrl(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSubtitleVttUrl(null);
+      });
+    return () => {
+      cancelled = true;
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [selectedMediaId]);
+
+  const handleGenerateSubtitles = async () => {
+    if (!selectedMediaId) return;
+    setGenSubsBusy(true);
+    try {
+      await generateSubtitles(selectedMediaId);
+      const res: any = await getSubtitles(selectedMediaId);
+      const srt = typeof res?.data === 'string' ? res.data : (typeof res === 'string' ? res : '');
+      if (srt && srt.trim()) {
+        const vtt = `WEBVTT\n\n${srt.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}`;
+        setSubtitleVttUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+        });
+      }
+    } finally {
+      setGenSubsBusy(false);
+    }
+  };
 
   const upload = async (file: File) => {
     setUploading(true); setUploadProgress(0); setPageError('');
@@ -344,9 +404,9 @@ export default function ProjectDetailPage() {
       </aside>
 
       <section className="director-panel director-monitor">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{subtitleVttUrl ? <button className="director-btn" onClick={() => setSubtitlesEnabled(v => !v)} title="Toggle captions"><Subtitles size={13} /> {subtitlesEnabled ? 'CC On' : 'CC Off'}</button> : selectedMediaId ? <button className="director-btn" onClick={() => void handleGenerateSubtitles()} disabled={genSubsBusy} title="Generate SRT captions">{genSubsBusy ? <Loader2 size={13} className="animate-spin" /> : <Subtitles size={13} />} Gen CC</button> : null}{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
         <div className="director-screen">
-          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay className="h-full w-full object-contain" /> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls className="h-full w-full object-contain" /> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
+          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
         </div>
         {monitor === 'source' && selectedMedia && selectedMedia.file_size > 500 * 1024 * 1024 && <div className="mt-3 text-[10px] director-muted">Source preview uses an authenticated blob stream for now; large files may take longer to buffer.</div>}
         <div className="mt-4 flex items-center justify-between gap-3"><div className="min-w-0"><div className="director-kicker">{monitor === 'program' ? 'Rendered output' : 'Source monitor'}</div><div className="mt-1 truncate text-xs">{monitor === 'program' ? (programUrl ? 'Latest preview render' : 'No preview loaded') : (selectedMedia?.original_filename || 'No source selected')}</div></div><button className="director-btn" onClick={() => void queuePreview()} disabled={!selectedTimeline || renderingPreview}>{renderingPreview ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Queue preview</button></div>
@@ -514,7 +574,7 @@ export default function ProjectDetailPage() {
           {inspectorTab === 'broll' && <BRollSuggesterPanel projectId={projectId} timelineId={selectedTimeline?.id} />}
           {inspectorTab === 'memory' && <AIMemoryPanel projectId={projectId} />}
           {inspectorTab === 'errors' && <ErrorLearningPanel projectId={projectId} />}
-          {inspectorTab === 'social' && <SocialAIPanel projectId={projectId} />}
+          {inspectorTab === 'social' && <SocialAIPanel projectId={projectId} timelineId={selectedTimeline?.id} />}
           {inspectorTab === 'billing' && <BillingPanel projectId={projectId} />}
           <div className="mt-6 border-t border-[#29313b] pt-4"><button className="director-btn w-full text-rose-300" onClick={() => void deleteProject()} disabled={deleting}>{deleting ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Delete project</button></div>
         </div>
@@ -523,7 +583,7 @@ export default function ProjectDetailPage() {
 
     <section className="director-sequence border-t border-[#29313b]">
       <div className="director-panel-title"><div className="flex items-center gap-3"><h2>Sequence</h2><span className="director-muted text-[10px]">{selectedTimeline ? `Version ${selectedTimeline.version_number} · ${clipCount} clips` : 'No timeline loaded'}</span></div><div className="flex items-center gap-2"><span className="director-muted text-[10px]">{selectedTimeline ? `${timecode(selectedTimeline.total_duration)} duration` : 'Create a timeline to edit'}</span></div></div>
-      <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id + ':' + selectedTimeline.version_number} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
+      <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id + ':' + selectedTimeline.version_number} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} onPlaybackRateChange={handlePlaybackRate} onPlayheadSeek={handleSeek} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
     </section>
     <NLCommandBar
       projectId={projectId}

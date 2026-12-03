@@ -113,3 +113,28 @@ async def restore_project_backup(
     db: AsyncSession = Depends(get_db),
 ):
     return await backup_manager.restore_project_timelines(db, project, body.filename)
+
+
+@router.get("/projects")
+async def list_admin_projects(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(Project)
+        if current_user.is_superuser
+        else select(Project).where(Project.user_id == current_user.id)
+    )
+    rows = (await db.execute(stmt.order_by(Project.created_at.desc()))).scalars().all()
+    return {
+        "projects": [
+            {"id": str(p.id), "name": p.name, "platform": p.platform, "status": str(p.status.value if hasattr(p.status, "value") else p.status)}
+            for p in rows
+        ]
+    }
+
+
+@router.get("/eval")
+async def run_system_ai_eval(current_user: User = Depends(get_current_user)):
+    from app.services.evaluation import get_ai_evaluator
+    return get_ai_evaluator().run_regression_suite()

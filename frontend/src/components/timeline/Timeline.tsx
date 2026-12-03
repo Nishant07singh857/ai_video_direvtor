@@ -15,6 +15,8 @@ interface TimelineProps {
   initialTracks: TrackData[];
   duration?: number;
   onChange?: (tracks: TrackData[]) => void | Promise<void>;
+  onPlaybackRateChange?: (rate: number) => void;
+  onPlayheadSeek?: (time: number) => void;
   disabled?: boolean;
 }
 
@@ -22,12 +24,15 @@ const TimelineInner: React.FC<{
   tracks: TrackData[];
   setTracks: React.Dispatch<React.SetStateAction<TrackData[]>>;
   onChange?: (tracks: TrackData[]) => void | Promise<void>;
+  onPlaybackRateChange?: (rate: number) => void;
+  onPlayheadSeek?: (time: number) => void;
   disabled?: boolean;
-}> = ({ tracks, setTracks, onChange, disabled = false }) => {
-  const { zoom, setZoom, duration, currentTime, selectedClipId, setSelectedClipId } = useTimeline();
+}> = ({ tracks, setTracks, onChange, onPlaybackRateChange, onPlayheadSeek, disabled = false }) => {
+  const { zoom, setZoom, duration, currentTime, setCurrentTime, selectedClipId, setSelectedClipId } = useTimeline();
   const [activeClip, setActiveClip] = useState<ClipData | null>(null);
   const [transitionTarget, setTransitionTarget] = useState<{ clipId: string; nextClipId: string } | null>(null);
   const [transitions, setTransitions] = useState<Record<string, { type: string; duration: number }>>({});
+  const [shuttleRate, setShuttleRate] = useState<number>(0);
 
   // Global undo/redo keyboard listener
   useKeyboardShortcuts();
@@ -170,7 +175,47 @@ const TimelineInner: React.FC<{
     }
   }, [tracks, currentTime, selectedClipId, setTracks, onChange]);
 
-  // Keyboard shortcut listener for Delete (ripple delete) and 'S' (split)
+  const rippleTrimSelected = useCallback(
+    (delta: number) => {
+      if (!selectedClipId) return;
+      const prevTracks = tracks;
+      let changed = false;
+      const newTracks = tracks.map((track) => {
+        const sorted = [...track.clips].sort((a, b) => a.startTime - b.startTime);
+        const idx = sorted.findIndex((c) => c.id === selectedClipId);
+        if (idx === -1) return track;
+        const target = sorted[idx];
+        const nextDur = Math.max(0.2, target.duration + delta);
+        const applied = nextDur - target.duration;
+        if (Math.abs(applied) < 1e-4) return track;
+        changed = true;
+        sorted[idx] = { ...target, duration: nextDur };
+        for (let i = idx + 1; i < sorted.length; i++) {
+          sorted[i] = { ...sorted[i], startTime: Math.max(0, sorted[i].startTime + applied) };
+        }
+        return { ...track, clips: sorted };
+      });
+      if (changed) {
+        const commandId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `trim-${Date.now()}`;
+        void useUndoRedoStore.getState().executeCommand({
+          id: commandId,
+          description: `Ripple trim clip (${delta > 0 ? '+' : ''}${delta}s)`,
+          timestamp: Date.now(),
+          execute: () => {
+            setTracks(newTracks);
+            void Promise.resolve(onChange?.(newTracks)).catch(() => setTracks(prevTracks));
+          },
+          undo: () => {
+            setTracks(prevTracks);
+            void Promise.resolve(onChange?.(prevTracks)).catch(console.error);
+          },
+        });
+      }
+    },
+    [selectedClipId, tracks, setTracks, onChange]
+  );
+
+  // Keyboard shortcut listener for Delete, 'S' split, J/K/L shuttle, and frame steps
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (disabled) return;
@@ -179,6 +224,7 @@ const TimelineInner: React.FC<{
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable)
       ) {
         return;
@@ -192,12 +238,36 @@ const TimelineInner: React.FC<{
       } else if (e.key === 's' || e.key === 'S') {
         e.preventDefault();
         splitClipAtPlayhead();
+      } else if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        setShuttleRate(0);
+        onPlaybackRateChange?.(0);
+      } else if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        setShuttleRate((r) => {
+          const next = r < 1 ? 1 : Math.min(4, r * 2);
+          onPlaybackRateChange?.(next);
+          return next;
+        });
+      } else if (e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        setShuttleRate((r) => {
+          const next = r > -1 ? -1 : Math.max(-4, r * 2);
+          onPlaybackRateChange?.(next);
+          return next;
+        });
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = (e.shiftKey ? 0.5 : 1 / 30) * (e.key === 'ArrowLeft' ? -1 : 1);
+        const nextTime = Math.max(0, Math.min(duration, currentTime + step));
+        setCurrentTime(nextTime);
+        onPlayheadSeek?.(nextTime);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [disabled, selectedClipId, rippleDeleteClip, splitClipAtPlayhead]);
+  }, [disabled, selectedClipId, rippleDeleteClip, splitClipAtPlayhead, duration, currentTime, setCurrentTime, onPlaybackRateChange, onPlayheadSeek]);
 
   const handleDragStart = (event: any) => {
     const { active } = event;
@@ -346,6 +416,25 @@ const TimelineInner: React.FC<{
                 <Trash2 size={12} />
                 <span>Ripple Del</span>
               </button>
+              <button
+                className="px-2 py-0.5 hover:bg-nle-panel rounded text-nle-xs transition-colors text-nle-textMuted hover:text-white disabled:opacity-40"
+                disabled={disabled || !selectedClipId}
+                onClick={() => rippleTrimSelected(-0.25)}
+                title="Ripple Trim -0.25s"
+              >
+                Trim -0.25s
+              </button>
+              <button
+                className="px-2 py-0.5 hover:bg-nle-panel rounded text-nle-xs transition-colors text-nle-textMuted hover:text-white disabled:opacity-40"
+                disabled={disabled || !selectedClipId}
+                onClick={() => rippleTrimSelected(0.25)}
+                title="Ripple Trim +0.25s"
+              >
+                Trim +0.25s
+              </button>
+              <span className="text-[10px] text-nle-textMuted font-mono pl-2">
+                J/K/L: {shuttleRate === 0 ? 'Paused' : `${shuttleRate}x`}
+              </span>
             </div>
           </div>
 
@@ -441,6 +530,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   initialTracks,
   duration = 60,
   onChange,
+  onPlaybackRateChange,
+  onPlayheadSeek,
   disabled = false,
 }) => {
   const [tracks, setTracks] = useState<TrackData[]>(initialTracks);
@@ -455,6 +546,8 @@ export const Timeline: React.FC<TimelineProps> = ({
         tracks={tracks}
         setTracks={setTracks}
         onChange={onChange}
+        onPlaybackRateChange={onPlaybackRateChange}
+        onPlayheadSeek={onPlayheadSeek}
         disabled={disabled}
       />
     </TimelineProvider>

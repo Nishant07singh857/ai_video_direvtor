@@ -163,6 +163,92 @@ class SocialAIEngine:
             tips.insert(0, f"Tighten messaging for {plat}: highlight a single core hook in the {guide['hook_window'].lower()}.")
         return tips
 
+    async def generate_auto_shorts(
+        self,
+        timeline_json: Dict[str, Any],
+        *,
+        platform: str = "youtube_shorts",
+        max_clips: int = 3,
+        max_seconds: int = 45,
+        title_hint: str = "Highlight",
+    ) -> List[Dict[str, Any]]:
+        """Slice a long-form canonical timeline into standalone short-form windows."""
+        from app.core.timeline import normalize_timeline
+
+        canonical = normalize_timeline(timeline_json)
+        video_clips = [
+            clip
+            for track in canonical.get("tracks", [])
+            if str(track.get("type", "")).lower() == "video"
+            for clip in track.get("clips", [])
+        ]
+        total = float(canonical.get("total_duration", 0.0) or 0.0)
+        if total <= 0 and not video_clips:
+            return []
+
+        cap = max(5.0, float(max_seconds))
+        shorts: List[Dict[str, Any]] = []
+
+        if video_clips:
+            bucket_start = float(video_clips[0].get("timeline_start", 0.0))
+            bucket_end = float(video_clips[0].get("timeline_end", 0.0))
+            bucket_clips = [video_clips[0].get("id")]
+
+            for clip in video_clips[1:]:
+                c_end = float(clip.get("timeline_end", 0.0))
+                if (c_end - bucket_start) <= cap:
+                    bucket_end = max(bucket_end, c_end)
+                    bucket_clips.append(clip.get("id"))
+                else:
+                    shorts.append(
+                        {
+                            "short_index": len(shorts) + 1,
+                            "platform": platform,
+                            "start_time": round(bucket_start, 3),
+                            "end_time": round(bucket_end, 3),
+                            "duration": round(max(0.1, bucket_end - bucket_start), 3),
+                            "clip_ids": bucket_clips,
+                        }
+                    )
+                    if len(shorts) >= max_clips:
+                        break
+                    bucket_start = float(clip.get("timeline_start", 0.0))
+                    bucket_end = c_end
+                    bucket_clips = [clip.get("id")]
+
+            if len(shorts) < max_clips and bucket_clips:
+                shorts.append(
+                    {
+                        "short_index": len(shorts) + 1,
+                        "platform": platform,
+                        "start_time": round(bucket_start, 3),
+                        "end_time": round(min(bucket_end, bucket_start + cap), 3),
+                        "duration": round(min(cap, max(0.1, bucket_end - bucket_start)), 3),
+                        "clip_ids": bucket_clips,
+                    }
+                )
+        else:
+            cursor = 0.0
+            while cursor < total and len(shorts) < max_clips:
+                end = min(total, cursor + cap)
+                shorts.append(
+                    {
+                        "short_index": len(shorts) + 1,
+                        "platform": platform,
+                        "start_time": round(cursor, 3),
+                        "end_time": round(end, 3),
+                        "duration": round(end - cursor, 3),
+                        "clip_ids": [],
+                    }
+                )
+                cursor = end
+
+        for item in shorts:
+            item["title"] = f"{title_hint} — Part {item['short_index']}"
+            item["aspect_ratio"] = "9:16" if platform in {"youtube_shorts", "instagram_reels", "tiktok"} else "16:9"
+            item["hashtags"] = await self.generate_hashtags(item["title"], platform)
+        return shorts
+
 
 _social_engine: SocialAIEngine | None = None
 

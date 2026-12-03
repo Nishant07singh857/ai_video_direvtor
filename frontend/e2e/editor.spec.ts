@@ -21,4 +21,19 @@ test.describe('AI Video Director - Editor', () => {
     const response = await page.goto('/');
     expect(response?.status()).toBeLessThan(500);
   });
+
+  test('admin operations dashboard and login pages render without server errors', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const loginResp = await page.goto('/login');
+    expect(loginResp?.status()).toBeLessThan(500);
+    await expect(page.locator('body')).toBeVisible();
+
+    const adminResp = await page.goto('/admin');
+    expect(adminResp?.status()).toBeLessThan(500);
+    await expect(page.locator('body')).toBeVisible();
+
+    expect(errors.filter(e => !e.includes('hydration'))).toHaveLength(0);
+  });
 });

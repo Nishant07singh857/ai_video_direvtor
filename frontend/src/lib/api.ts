@@ -1073,3 +1073,49 @@ export const privacyApi = {
     apiJson<any>('/api/v1/privacy/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   exportData: () => apiJson<any>('/api/v1/privacy/export'),
 };
+
+// Phase 6/23/30/34/42/45: Advanced Trims, Capabilities, Locks, Auto-Shorts, Operations
+export const nleAdvancedApi = {
+  trimAdvanced: (
+    projectId: string,
+    timelineId: string,
+    payload: { mode: 'ripple_trim' | 'roll_edit' | 'slip_clip' | 'slide_clip'; clip_id: string; delta_seconds: number; edge?: 'start' | 'end' }
+  ) =>
+    apiJson(`/api/v1/projects/${projectId}/timelines/${timelineId}/trim-advanced`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  renderCapabilities: () =>
+    apiJson<{ ffmpeg_available: boolean; hardware_encoders: Record<string, boolean>; recommended_hwaccel: string | null }>(
+      '/api/v1/rendering/capabilities'
+    ),
+  autoShorts: (timeline_id: string, platform = 'youtube_shorts', max_clips = 3, max_seconds = 45) =>
+    apiJson<{ shorts: any[]; count: number }>('/api/v1/social-ai/auto-shorts', {
+      method: 'POST',
+      body: JSON.stringify({ timeline_id, platform, max_clips, max_seconds }),
+    }),
+  acquireLock: (timelineId: string) =>
+    apiJson(`/api/v1/collaboration/timelines/${timelineId}/lock`, { method: 'POST' }),
+  releaseLock: (timelineId: string) =>
+    apiJson(`/api/v1/collaboration/timelines/${timelineId}/lock`, { method: 'DELETE' }),
+  getLock: (timelineId: string) =>
+    apiJson<{ locked: boolean; locked_by?: string }>(`/api/v1/collaboration/timelines/${timelineId}/lock`),
+};
+
+export const adminOpsApi = {
+  stats: () => apiJson<any>('/api/v1/admin/system/stats'),
+  metrics: () => apiJson<any>('/api/v1/admin/system/metrics'),
+  recover: (staleMinutes = 30) =>
+    apiJson<any>(`/api/v1/admin/system/recover?stale_minutes=${staleMinutes}`, { method: 'POST' }),
+  projects: () => apiJson<{ projects: any[] }>('/api/v1/admin/system/projects'),
+  backupProject: (projectId: string) =>
+    apiJson<any>(`/api/v1/admin/system/projects/${projectId}/backup`, { method: 'POST' }),
+  listBackups: (projectId: string) =>
+    apiJson<{ backups: any[] }>(`/api/v1/admin/system/projects/${projectId}/backups`),
+  restoreBackup: (projectId: string, filename: string) =>
+    apiJson<any>(`/api/v1/admin/system/projects/${projectId}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
+    }),
+  runEvalSuite: () => apiJson<any>('/api/v1/admin/system/eval'),
+};

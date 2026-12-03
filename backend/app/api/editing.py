@@ -1,5 +1,6 @@
+from typing import Dict, Any, List, Literal, Optional
+from pathlib import Path
 import uuid
-from typing import Dict, Any, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
@@ -10,6 +11,7 @@ from app.core.timeline import normalize_timeline
 from app.models.editing import EditOperation, EditOperationType
 from app.models.phase4 import Timeline
 from app.models.project import Project
+from app.models.rendering import RenderCache
 from app.models.user import User
 from app.models.media import MediaAsset
 from app.api.projects import get_current_user, get_project
@@ -201,6 +203,11 @@ async def update_timeline(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Timeline changed since it was loaded. Refresh before saving.",
             )
+        await db.execute(
+            update(RenderCache)
+            .where(RenderCache.timeline_id == timeline.id)
+            .values(is_valid=False)
+        )
         await db.commit()
         timeline = await db.get(Timeline, timeline.id)
         if timeline is None:
@@ -214,7 +221,148 @@ async def update_timeline(
     return timeline
 
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class AdvancedTrimRequest(BaseModel):
+    mode: Literal["ripple_trim", "roll_edit", "slip_clip", "slide_clip"]
+    clip_id: str
+    delta_seconds: float = Field(..., ge=-3600.0, le=3600.0)
+    edge: Literal["start", "end"] = "end"
+
+
+def apply_advanced_trim(
+    timeline_json: dict,
+    *,
+    mode: str,
+    clip_id: str,
+    delta_seconds: float,
+    edge: str = "end",
+) -> dict:
+    """Apply Ripple, Roll, Slip, or Slide trim to canonical timeline tracks."""
+    updated = normalize_timeline(timeline_json)
+    delta = float(delta_seconds)
+    min_dur = 0.1
+
+    for track in updated.get("tracks", []):
+        clips = sorted(track.get("clips") or [], key=lambda c: c.get("timeline_start", 0.0))
+        idx = next((i for i, c in enumerate(clips) if c.get("id") == clip_id), None)
+        if idx is None:
+            continue
+
+        clip = clips[idx]
+        tl_start = float(clip.get("timeline_start", 0.0))
+        tl_dur = float(clip.get("timeline_duration", 0.0))
+        src_start = float(clip.get("source_start", 0.0))
+        src_end = float(clip.get("source_end", src_start + tl_dur))
+
+        if mode == "ripple_trim":
+            if edge == "end":
+                new_dur = max(min_dur, tl_dur + delta)
+                applied = new_dur - tl_dur
+                clip["timeline_duration"] = new_dur
+                clip["timeline_end"] = tl_start + new_dur
+                clip["source_end"] = max(src_start + min_dur, src_end + applied)
+                clip["source_duration"] = clip["source_end"] - src_start
+            else:
+                new_dur = max(min_dur, tl_dur - delta)
+                applied = tl_dur - new_dur
+                clip["source_start"] = max(0.0, src_start + applied)
+                clip["timeline_duration"] = new_dur
+                clip["timeline_end"] = tl_start + new_dur
+                clip["source_duration"] = clip["source_end"] - clip["source_start"]
+                applied = new_dur - tl_dur
+
+            for later in clips[idx + 1:]:
+                later["timeline_start"] = max(0.0, float(later["timeline_start"]) + applied)
+                later["timeline_end"] = later["timeline_start"] + float(later["timeline_duration"])
+
+        elif mode == "roll_edit":
+            if idx + 1 >= len(clips):
+                raise HTTPException(status_code=400, detail="Roll edit requires a following clip on the track")
+            nxt = clips[idx + 1]
+            nxt_dur = float(nxt.get("timeline_duration", 0.0))
+            max_grow = nxt_dur - min_dur
+            max_shrink = -(tl_dur - min_dur)
+            applied = max(max_shrink, min(max_grow, delta))
+
+            clip["timeline_duration"] = tl_dur + applied
+            clip["timeline_end"] = tl_start + clip["timeline_duration"]
+            clip["source_end"] = max(src_start + min_dur, src_end + applied)
+
+            nxt["timeline_start"] = clip["timeline_end"]
+            nxt["timeline_duration"] = nxt_dur - applied
+            nxt["timeline_end"] = nxt["timeline_start"] + nxt["timeline_duration"]
+            nxt["source_start"] = max(0.0, float(nxt.get("source_start", 0.0)) + applied)
+
+        elif mode == "slip_clip":
+            shift = max(-src_start, delta)
+            clip["source_start"] = round(src_start + shift, 4)
+            clip["source_end"] = round(src_end + shift, 4)
+            clip["source_duration"] = clip["source_end"] - clip["source_start"]
+
+        elif mode == "slide_clip":
+            min_start = float(clips[idx - 1]["timeline_end"]) if idx > 0 else 0.0
+            new_start = max(0.0, tl_start + delta)
+            if idx > 0 and new_start < min_start:
+                delta_prev = min_start - new_start
+                prev = clips[idx - 1]
+                prev_new_dur = max(min_dur, float(prev["timeline_duration"]) - delta_prev)
+                prev["timeline_duration"] = prev_new_dur
+                prev["timeline_end"] = float(prev["timeline_start"]) + prev_new_dur
+                new_start = prev["timeline_end"]
+            clip["timeline_start"] = new_start
+            clip["timeline_end"] = new_start + tl_dur
+            if idx + 1 < len(clips):
+                nxt = clips[idx + 1]
+                if clip["timeline_end"] > float(nxt["timeline_start"]):
+                    overlap = clip["timeline_end"] - float(nxt["timeline_start"])
+                    nxt["timeline_start"] = clip["timeline_end"]
+                    nxt["timeline_duration"] = max(min_dur, float(nxt["timeline_duration"]) - overlap)
+                    nxt["timeline_end"] = nxt["timeline_start"] + nxt["timeline_duration"]
+
+        track["clips"] = clips
+        break
+    else:
+        raise HTTPException(status_code=404, detail=f"Clip '{clip_id}' not found on timeline")
+
+    total = max(
+        [c.get("timeline_end", 0.0) for t in updated.get("tracks", []) for c in t.get("clips", [])]
+        + [0.0]
+    )
+    updated["total_duration"] = total
+    updated["duration"] = total
+    return updated
+
+
+@router.post("/projects/{project_id}/timelines/{timeline_id}/trim-advanced")
+async def advanced_trim_endpoint(
+    project_id: uuid.UUID,
+    timeline_id: uuid.UUID,
+    body: AdvancedTrimRequest,
+    project: Project = Depends(get_project),
+    timeline: Timeline = Depends(get_timeline),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    updated_json = apply_advanced_trim(
+        timeline.timeline_json,
+        mode=body.mode,
+        clip_id=body.clip_id,
+        delta_seconds=body.delta_seconds,
+        edge=body.edge,
+    )
+    timeline.timeline_json = updated_json
+    timeline.total_duration = float(updated_json.get("total_duration", 0.0))
+    timeline.version_number += 1
+    await db.execute(
+        update(RenderCache).where(RenderCache.timeline_id == timeline.id).values(is_valid=False)
+    )
+    await db.commit()
+    await db.refresh(timeline)
+    return timeline
+
+
 class TimelineCreate(BaseModel):
     name: str = "Timeline"
     resolution_width: int = 1920

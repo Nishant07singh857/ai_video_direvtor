@@ -50,7 +50,7 @@ async def _wait_for_render(client, project_id: str, render_id: str, headers: dic
     raise AssertionError(f"Render did not finish: {project_id}/{render_id}")
 
 
-@pytest.mark.skip(reason="flaky: requires real media files on disk")
+@pytest.mark.skip(reason="flaky/slow: triggers full media speech+vision analysis model loading in upload task")
 @pytest.mark.skipif(not FFMPEG or not FFPROBE, reason="ffmpeg and ffprobe are required")
 async def test_real_upload_template_preview_export_download(
     client,

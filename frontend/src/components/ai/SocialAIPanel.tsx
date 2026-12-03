@@ -1,8 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Copy, Hash, Loader2, Settings2, Sparkles } from 'lucide-react';
-import { socialAiApiExt } from '@/lib/api';
+import { Copy, Hash, Loader2, Scissors, Settings2, Sparkles } from 'lucide-react';
+import { nleAdvancedApi, socialAiApiExt } from '@/lib/api';
 
 type Platform = 'youtube' | 'instagram' | 'tiktok' | 'twitter' | 'linkedin';
 
@@ -30,15 +30,17 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export function SocialAIPanel({ projectId }: { projectId?: string }) {
+export function SocialAIPanel({ projectId, timelineId }: { projectId?: string; timelineId?: string }) {
   const [platform, setPlatform] = useState<Platform>('youtube');
   const [description, setDescription] = useState('');
   const [caption, setCaption] = useState('');
   const [hashtags, setHashtags] = useState<string[]>([]);
   const [tips, setTips] = useState<string[]>([]);
+  const [shorts, setShorts] = useState<any[]>([]);
   const [loadingCaption, setLoadingCaption] = useState(false);
   const [loadingHashtags, setLoadingHashtags] = useState(false);
   const [loadingTips, setLoadingTips] = useState(false);
+  const [loadingShorts, setLoadingShorts] = useState(false);
   const [error, setError] = useState('');
 
   async function generateCaption() {
@@ -83,6 +85,21 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
     }
   }
 
+  async function sliceAutoShorts() {
+    if (!timelineId) { setError('Select or generate a timeline first.'); return; }
+    setError('');
+    setLoadingShorts(true);
+    try {
+      const platArg = platform === 'youtube' ? 'youtube_shorts' : platform === 'instagram' ? 'instagram_reels' : platform;
+      const data = await nleAdvancedApi.autoShorts(timelineId, platArg, 3, 45);
+      setShorts(data?.shorts ?? []);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Auto-shorts slicing failed');
+    } finally {
+      setLoadingShorts(false);
+    }
+  }
+
   const selectedPlatform = PLATFORMS.find(p => p.value === platform)!;
 
   return (
@@ -117,7 +134,7 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
 
       {error && <p className="text-[11px] text-rose-400">{error}</p>}
 
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <button className="director-btn text-[11px]" onClick={() => void generateCaption()} disabled={loadingCaption}>
           {loadingCaption ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
           Caption
@@ -129,6 +146,10 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
         <button className="director-btn text-[11px]" onClick={() => void platformOptimize()} disabled={loadingTips}>
           {loadingTips ? <Loader2 size={12} className="animate-spin" /> : <Settings2 size={12} />}
           Optimize
+        </button>
+        <button className="director-btn text-[11px]" onClick={() => void sliceAutoShorts()} disabled={loadingShorts || !timelineId}>
+          {loadingShorts ? <Loader2 size={12} className="animate-spin" /> : <Scissors size={12} />}
+          Auto Shorts
         </button>
       </div>
 
@@ -173,6 +194,25 @@ export function SocialAIPanel({ projectId }: { projectId?: string }) {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {shorts.length > 0 && (
+        <div className="rounded-md border border-[#29313b] bg-[#0f1419] p-3 space-y-2">
+          <span className={`text-[11px] font-semibold ${selectedPlatform.color}`}>
+            Auto-Sliced Shorts ({shorts.length})
+          </span>
+          <div className="space-y-2">
+            {shorts.map((s) => (
+              <div key={s.short_index} className="rounded bg-[#151c24] p-2 text-[11px] space-y-1">
+                <div className="flex justify-between font-semibold text-neutral-200">
+                  <span>{s.title}</span>
+                  <span>{s.start_time}s – {s.end_time}s ({s.aspect_ratio})</span>
+                </div>
+                <div className="text-neutral-400 truncate">VF: {s.ffmpeg_vf}</div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

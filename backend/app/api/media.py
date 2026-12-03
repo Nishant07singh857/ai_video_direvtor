@@ -351,6 +351,63 @@ async def stream_media(
         raise HTTPException(status_code=404, detail="File not found on disk")
     return FileResponse(path, media_type=media.mime_type or "video/mp4", headers={"Accept-Ranges": "bytes"})
 
+
+def _sign_media_access(media_id: str, expires: int) -> str:
+    import hmac
+    msg = f"{media_id}:{expires}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+@router.get("/media/{media_id}/signed-url")
+async def create_signed_media_url(
+    media_id: UUID,
+    ttl_seconds: int = Query(300, ge=30, le=3600),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Issue a time-limited HMAC-SHA256 media URL without exposing JWT bearer tokens."""
+    import hmac
+    import time
+
+    media = await get_media(media_id, db, current_user)
+    expires = int(time.time()) + ttl_seconds
+    sig = _sign_media_access(str(media.id), expires)
+    return {
+        "media_id": str(media.id),
+        "expires_at": expires,
+        "signed_url": f"{settings.API_V1_PREFIX}/media/{media.id}/signed?expires={expires}&sig={sig}",
+    }
+
+
+@router.get("/media/{media_id}/signed")
+async def stream_signed_media(
+    media_id: UUID,
+    expires: int = Query(...),
+    sig: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    import hmac
+    import os
+    import time
+    from fastapi.responses import FileResponse
+
+    if int(time.time()) > expires:
+        raise HTTPException(status_code=403, detail="Signed media URL has expired")
+    expected = _sign_media_access(str(media_id), expires)
+    if not hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=403, detail="Invalid media signature")
+
+    media = (
+        await db.execute(select(MediaAsset).where(MediaAsset.id == media_id))
+    ).scalar_one_or_none()
+    if not media:
+        raise HTTPException(status_code=404, detail="Media not found")
+
+    path = get_storage_service().get_path(media.storage_key)
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    return FileResponse(path, media_type=media.mime_type or "video/mp4", headers={"Accept-Ranges": "bytes"})
+
 @router.delete(
     "/media/{media_id}",
     status_code=status.HTTP_204_NO_CONTENT,

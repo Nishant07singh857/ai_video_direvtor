@@ -1,5 +1,7 @@
 """Social Media AI API — reframing, platform specs, captions, hashtags, and optimization."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -7,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.models import User
+from app.models import Project, User
 from app.models.phase4 import Timeline
 from app.services.social_ai import get_social_ai_engine
 
@@ -88,7 +90,16 @@ async def reframe_for_platform(
             detail=f"Unknown platform: {body.platform}. Choose from: {list(PLATFORMS.keys())}",
         )
 
-    result = await db.execute(select(Timeline).where(Timeline.id == body.timeline_id))
+    try:
+        tl_uuid = UUID(str(body.timeline_id))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid timeline_id UUID") from exc
+
+    result = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == tl_uuid, Project.user_id == current_user.id)
+    )
     timeline = result.scalar_one_or_none()
     if not timeline:
         raise HTTPException(status_code=404, detail="Timeline not found")
@@ -157,4 +168,56 @@ async def generate_platform_clip_params(
             "vf_filter": reframe["ffmpeg_vf"],
         },
         "max_duration_seconds": platform["max_seconds"],
+    }
+
+
+class AutoShortsRequest(BaseModel):
+    timeline_id: str
+    platform: str = "youtube_shorts"
+    max_clips: int = Field(3, ge=1, le=10)
+    max_seconds: int = Field(45, ge=5, le=180)
+    title_hint: str = "Highlight"
+
+
+@router.post("/auto-shorts")
+async def slice_auto_shorts(
+    body: AutoShortsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Automatically slice an owned timeline into short-form publishable segments."""
+    try:
+        tl_uuid = UUID(str(body.timeline_id))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid timeline_id UUID") from exc
+
+    timeline = (
+        await db.execute(
+            select(Timeline)
+            .join(Project, Project.id == Timeline.project_id)
+            .where(Timeline.id == tl_uuid, Project.user_id == current_user.id)
+        )
+    ).scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found")
+
+    reframe = await reframe_for_platform(
+        ReframeRequest(timeline_id=body.timeline_id, platform=body.platform),
+        current_user,
+        db,
+    )
+    shorts = await get_social_ai_engine().generate_auto_shorts(
+        timeline.timeline_json,
+        platform=body.platform,
+        max_clips=body.max_clips,
+        max_seconds=body.max_seconds,
+        title_hint=body.title_hint,
+    )
+    for item in shorts:
+        item["ffmpeg_vf"] = reframe["ffmpeg_vf"]
+    return {
+        "timeline_id": str(timeline.id),
+        "platform": body.platform,
+        "shorts": shorts,
+        "count": len(shorts),
     }

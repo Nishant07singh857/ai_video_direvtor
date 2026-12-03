@@ -5,14 +5,17 @@ Handles preview/export job creation, status, download, and management.
 
 import os
 import asyncio
+import functools
 import json
+import shutil
+import subprocess
 from uuid import UUID
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -23,6 +26,7 @@ from app.services.preview_service import get_preview_service
 from app.services.export_service import get_export_service
 from app.services.storage import get_storage_service
 from app.models import User, RenderPreset, RenderJob, Project, RenderJobType, Timeline, RenderJobStatus
+from app.models.rendering import RenderCache
 router = APIRouter()
 
 
@@ -643,7 +647,11 @@ async def cancel_job_endpoint(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(RenderJob).where(RenderJob.id == job_id))
+    result = await db.execute(
+        select(RenderJob)
+        .join(Project, Project.id == RenderJob.project_id)
+        .where(RenderJob.id == job_id, Project.user_id == current_user.id)
+    )
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Render job not found")
@@ -651,6 +659,89 @@ async def cancel_job_endpoint(
     render_job_service = get_render_job_service()
     await render_job_service.cancel_job(job_id, job.project_id)
     return {"status": "cancelled", "job_id": str(job_id)}
+
+
+@functools.lru_cache(maxsize=1)
+def _probe_ffmpeg_encoders() -> Dict[str, Any]:
+    ffmpeg_bin = shutil.which(settings.FFMPEG_PATH or "ffmpeg")
+    if not ffmpeg_bin:
+        return {
+            "ffmpeg_available": False,
+            "hardware_encoders": {"nvenc": False, "qsv": False, "amf": False, "videotoolbox": False},
+            "recommended_hwaccel": None,
+        }
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        out = proc.stdout or ""
+    except Exception:
+        out = ""
+
+    hw = {
+        "nvenc": "h264_nvenc" in out,
+        "qsv": "h264_qsv" in out,
+        "amf": "h264_amf" in out,
+        "videotoolbox": "h264_videotoolbox" in out,
+    }
+    recommended = next((k for k, v in hw.items() if v), None)
+    return {
+        "ffmpeg_available": True,
+        "hardware_encoders": hw,
+        "recommended_hwaccel": recommended,
+    }
+
+
+@router.get("/capabilities")
+async def get_render_capabilities(current_user: User = Depends(get_current_user)):
+    """Detect available FFmpeg software & GPU encoders (NVENC/QSV/AMF/VideoToolbox)."""
+    return _probe_ffmpeg_encoders()
+
+
+@router.get("/projects/{project_id}/cache")
+async def list_render_cache(
+    project_id: UUID,
+    project: Project = Depends(get_project),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            select(RenderCache).where(RenderCache.project_id == project.id)
+        )
+    ).scalars().all()
+    return {
+        "project_id": str(project.id),
+        "entries": [
+            {
+                "id": str(r.id),
+                "timeline_id": str(r.timeline_id) if r.timeline_id else None,
+                "cache_key": r.cache_key,
+                "size_bytes": r.size_bytes,
+                "is_valid": r.is_valid,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.delete("/projects/{project_id}/timelines/{timeline_id}/cache")
+async def invalidate_render_cache(
+    project_id: UUID,
+    timeline_id: UUID,
+    timeline: Timeline = Depends(get_timeline),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        delete(RenderCache).where(
+            RenderCache.project_id == timeline.project_id,
+            RenderCache.timeline_id == timeline.id,
+        )
+    )
+    await db.commit()
+    return {"status": "invalidated", "removed_entries": res.rowcount or 0}
 
 
 @router.get("/jobs/{job_id}/progress-stream")
