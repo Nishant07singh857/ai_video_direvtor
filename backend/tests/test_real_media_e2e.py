@@ -36,7 +36,8 @@ async def _wait_for_media(client, project_id: str, media_id: str, headers: dict)
 
 
 async def _wait_for_render(client, project_id: str, render_id: str, headers: dict) -> dict:
-    for _ in range(120):
+    payload: dict = {}
+    for _ in range(200):
         response = await client.get(
             f"{settings.API_V1_PREFIX}/rendering/projects/{project_id}/renders/{render_id}",
             headers=headers,
@@ -46,11 +47,10 @@ async def _wait_for_render(client, project_id: str, render_id: str, headers: dic
         if payload["status"] in {"completed", "failed", "cancelled"}:
             assert payload["status"] == "completed", payload
             return payload
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"Render did not finish: {project_id}/{render_id}")
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"Render did not finish: {project_id}/{render_id} -> {payload}")
 
 
-@pytest.mark.skip(reason="flaky/slow: triggers full media speech+vision analysis model loading in upload task")
 @pytest.mark.skipif(not FFMPEG or not FFPROBE, reason="ffmpeg and ffprobe are required")
 async def test_real_upload_template_preview_export_download(
     client,
@@ -59,7 +59,24 @@ async def test_real_upload_template_preview_export_download(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Exercise the production contracts without touching configured media."""
+    """Exercise real FFprobe/FFmpeg ingest, cloning, preview & export without downloading remote ASR models."""
+    from video_engine.audio.speech import SpeechRecognitionStatus, TranscriptResult
+    from app.services import media_analysis as ma_mod
+
+    class _FastOfflineSpeech:
+        is_available = True
+
+        async def transcribe(self, audio_path: str, language=None, **kwargs):
+            return TranscriptResult(
+                segments=[],
+                language="en",
+                duration=2.0,
+                status=SpeechRecognitionStatus.COMPLETED,
+                model_name="offline-test",
+            )
+
+    monkeypatch.setattr(ma_mod, "get_speech_analyzer", lambda: _FastOfflineSpeech())
+
     storage_module = __import__("app.services.storage", fromlist=["_local_storage"])
     isolated_storage = LocalStorageService(str(tmp_path / "media"))
     monkeypatch.setattr(storage_module, "_local_storage", isolated_storage)

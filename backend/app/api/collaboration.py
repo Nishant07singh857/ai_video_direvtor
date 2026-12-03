@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from typing import Optional
+from typing import Dict, Optional, Set
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import database
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.core.security import get_password_hash, verify_password
+from app.core.security import decode_access_token, get_password_hash, verify_password
 from app.models import Project, User
 from app.models.collaboration import CollaboratorCursor, ProjectLock
 from app.models.phase4 import Timeline
@@ -548,4 +551,98 @@ async def list_collaborator_cursors(
                 "last_updated": r.last_updated.isoformat() if r.last_updated else None,
             }
         )
-    return {"timeline_id": str(tl.id), "cursors": cursors}
+    return {
+        "timeline_id": str(tl.id),
+        "cursors": cursors,
+        "online_peers": hub.peer_count(str(tl.project_id)),
+    }
+
+
+class CollaborationHub:
+    """In-memory WebSocket broadcast hub partitioned by project_id."""
+
+    def __init__(self) -> None:
+        self._rooms: Dict[str, Set[WebSocket]] = defaultdict(set)
+
+    async def connect(self, project_id: str, ws: WebSocket) -> None:
+        await ws.accept()
+        self._rooms[project_id].add(ws)
+        await self.broadcast(
+            project_id,
+            {"type": "presence", "online_peers": len(self._rooms[project_id])},
+        )
+
+    def disconnect(self, project_id: str, ws: WebSocket) -> None:
+        room = self._rooms.get(project_id)
+        if room and ws in room:
+            room.discard(ws)
+            if not room:
+                self._rooms.pop(project_id, None)
+
+    def peer_count(self, project_id: str) -> int:
+        return len(self._rooms.get(project_id, ()))
+
+    async def broadcast(self, project_id: str, payload: dict) -> None:
+        dead: list[WebSocket] = []
+        for peer in list(self._rooms.get(project_id, ())):
+            try:
+                await peer.send_json(payload)
+            except Exception:
+                dead.append(peer)
+        for ws in dead:
+            self.disconnect(project_id, ws)
+
+
+hub = CollaborationHub()
+
+
+@router.websocket("/ws/projects/{project_id}")
+async def project_collaboration_ws(
+    websocket: WebSocket,
+    project_id: str,
+    token: Optional[str] = Query(None),
+):
+    """Authenticated real-time collaboration channel for cursors, locks, and comments."""
+    raw_token = token or websocket.cookies.get("access_token")
+    subject = decode_access_token(raw_token) if raw_token else None
+    if not subject:
+        await websocket.close(code=4401)
+        return
+
+    try:
+        user_uuid = UUID(str(subject))
+        proj_uuid = UUID(str(project_id))
+    except (TypeError, ValueError):
+        await websocket.close(code=4400)
+        return
+
+    async with database.async_session_maker() as db:
+        proj = (
+            await db.execute(
+                select(Project).where(Project.id == proj_uuid, Project.user_id == user_uuid)
+            )
+        ).scalar_one_or_none()
+        if not proj:
+            await websocket.close(code=4404)
+            return
+
+    pid_str = str(proj_uuid)
+    await hub.connect(pid_str, websocket)
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            if isinstance(msg, dict):
+                event = {
+                    **msg,
+                    "user_id": str(user_uuid),
+                    "project_id": pid_str,
+                    "online_peers": hub.peer_count(pid_str),
+                }
+                await hub.broadcast(pid_str, event)
+    except WebSocketDisconnect:
+        hub.disconnect(pid_str, websocket)
+        await hub.broadcast(
+            pid_str, {"type": "presence", "online_peers": hub.peer_count(pid_str)}
+        )
+    except Exception:
+        hub.disconnect(pid_str, websocket)

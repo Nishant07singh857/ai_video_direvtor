@@ -1,10 +1,11 @@
-"""Shared FastAPI dependencies for authentication and project ownership."""
+"""Shared FastAPI dependencies for authentication (Bearer or HttpOnly Cookie) and RBAC."""
 
 from __future__ import annotations
 
+from typing import Optional
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,7 @@ from app.models import Project, User
 
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl=f"{settings.API_V1_PREFIX}/auth/login",
-    auto_error=True,
+    auto_error=False,
 )
 
 
@@ -30,12 +31,16 @@ def _credentials_exception() -> HTTPException:
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Decode a bearer token and require an existing active user."""
+    """Decode a Bearer header or HttpOnly session cookie and require an active user."""
+    raw_token = token or request.cookies.get("access_token")
+    if not raw_token:
+        raise _credentials_exception()
 
-    subject = decode_access_token(token)
+    subject = decode_access_token(raw_token)
     if not subject:
         raise _credentials_exception()
     try:
@@ -48,6 +53,18 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise _credentials_exception()
     return user
+
+
+async def require_superuser(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require administrative superuser privileges."""
+    if not current_user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Superuser privileges required",
+        )
+    return current_user
 
 
 async def get_owned_project(

@@ -1,9 +1,10 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Response, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_password_hash, verify_password, create_access_token
 from app.core.dependencies import get_current_user, get_owned_project
@@ -46,7 +47,12 @@ async def register(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/auth/login", response_model=Token)
-async def login(username: str = Form(...), password: str = Form(...), db: AsyncSession = Depends(get_db)):
+async def login(
+    response: Response,
+    username: str = Form(...),
+    password: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+):
     # Authenticate user
     result = await db.execute(select(User).where(User.email == username))
     user = result.scalar_one_or_none()
@@ -56,10 +62,33 @@ async def login(username: str = Form(...), password: str = Form(...), db: AsyncS
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
-    # Create token
+
+    # Create token and also set HttpOnly session cookie for browser clients
     access_token = create_access_token(subject=str(user.id))
+    is_prod = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_prod,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
     return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.post("/auth/logout")
+async def logout(response: Response):
+    is_prod = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
+    response.delete_cookie(
+        key="access_token",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_prod,
+    )
+    return {"status": "logged_out"}
 
 
 @router.get("/auth/me", response_model=UserResponse)

@@ -4,6 +4,7 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1
 
 export const api = axios.create({
   baseURL: API_URL,
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -93,6 +94,7 @@ export const authApi = {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
   },
+  logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
 };
 
@@ -191,6 +193,11 @@ export const aiDirectorApi = {
     api.get(`/projects/${projectId}/ai-director/status`),
   promptEdit: (projectId: string, prompt: string, timelineId?: string) =>
     api.post(`/projects/${projectId}/ai-director/prompt`, { prompt, timeline_id: timelineId }),
+  cinematicReview: (projectId: string, timelineId?: string, autoApply = false) =>
+    api.post(`/projects/${projectId}/ai-director/cinematic-review`, {
+      timeline_id: timelineId,
+      auto_apply: autoApply,
+    }),
   getVisionAnalysis: (projectId: string) =>
     api.get(`/projects/${projectId}/ai-director/vision-analysis`),
 };

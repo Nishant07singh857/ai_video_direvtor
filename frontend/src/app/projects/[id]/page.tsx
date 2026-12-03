@@ -49,6 +49,7 @@ import { EssentialGraphicsPanel } from '@/components/graphics/EssentialGraphicsP
 import { AudioMixer } from '@/components/audio/AudioMixer';
 import { CommentPanel } from '@/components/review/CommentPanel';
 import { ShareModal } from '@/components/review/ShareModal';
+import { CollaborationBar } from '@/components/review/CollaborationBar';
 import { ProjectBin } from '@/components/media/ProjectBin';
 import { ImageProperties } from '@/components/media/ImageProperties';
 import { ExportInterchangeModal } from '@/components/project/ExportInterchangeModal';
@@ -446,7 +447,7 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'review'} onClick={() => setInspectorTab('review')}>Review</button>
             <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
           </div>
-          {inspectorTab === 'timeline' && <TimelineInspector timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
+          {inspectorTab === 'timeline' && <TimelineInspector projectId={projectId} timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
             <AICriticPanel
               projectId={projectId}
@@ -582,7 +583,7 @@ export default function ProjectDetailPage() {
     </main>
 
     <section className="director-sequence border-t border-[#29313b]">
-      <div className="director-panel-title"><div className="flex items-center gap-3"><h2>Sequence</h2><span className="director-muted text-[10px]">{selectedTimeline ? `Version ${selectedTimeline.version_number} · ${clipCount} clips` : 'No timeline loaded'}</span></div><div className="flex items-center gap-2"><span className="director-muted text-[10px]">{selectedTimeline ? `${timecode(selectedTimeline.total_duration)} duration` : 'Create a timeline to edit'}</span></div></div>
+      <div className="director-panel-title"><div className="flex items-center gap-3"><h2>Sequence</h2><span className="director-muted text-[10px]">{selectedTimeline ? `Version ${selectedTimeline.version_number} · ${clipCount} clips` : 'No timeline loaded'}</span></div><div className="flex items-center gap-4"><CollaborationBar projectId={projectId} timelineId={selectedTimeline?.id} /><span className="director-muted text-[10px]">{selectedTimeline ? `${timecode(selectedTimeline.total_duration)} duration` : 'Create a timeline to edit'}</span></div></div>
       <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id + ':' + selectedTimeline.version_number} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} onPlaybackRateChange={handlePlaybackRate} onPlayheadSeek={handleSeek} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
     </section>
     <NLCommandBar
@@ -628,8 +629,23 @@ function ReferencePanel({ media, referenceId, setReferenceId, rawIds, setRawIds,
   </div>;
 }
 
-function TimelineInspector({ timelines, selectedId, onSelect, onRefresh, stages, decisions, clipCount }: { timelines: EditorTimeline[]; selectedId: string; onSelect: (id: string) => void; onRefresh: () => void; stages: { stage: string; status: string; message?: string }[]; decisions: DirectorDecision[]; clipCount: number }) {
-  return <div className="space-y-5"><div><div className="flex items-center justify-between"><label className="director-label mb-0" htmlFor="timeline-version">Canonical version</label><button className="director-btn icon" onClick={onRefresh} title="Refetch timelines"><RefreshCw size={13} /></button></div><select id="timeline-version" className="director-input mt-2" value={selectedId} onChange={event => onSelect(event.target.value)}><option value="">No version</option>{timelines.map(item => <option key={item.id} value={item.id}>Version {item.version_number} · {timecode(item.total_duration)}</option>)}</select></div><div className="grid grid-cols-2 gap-2"><Metric label="Cuts" value={clipCount} /><Metric label="Decisions" value={decisions.length} /></div><div><div className="director-kicker mb-3">Decision trace</div>{stages.length === 0 && decisions.length === 0 && <p className="text-[11px] director-muted">No director metadata is present on this canonical timeline.</p>}{stages.map(stage => <div className="director-trace" key={`${stage.stage}-${stage.status}`}><div className="text-xs">{stage.stage}</div><div className="mt-1 text-[10px] director-muted">{stage.status}{stage.message ? ` · ${stage.message}` : ''}</div></div>)}{decisions.slice(0, 8).map(decision => <div className="border-t border-[#29313b] py-2" key={`${decision.clip_id}-${decision.start}`}><div className="text-[11px] text-[#dbe8e2]">{timecode(decision.start)} → {timecode(decision.end)}</div><div className="mt-1 text-[10px] director-muted">{decision.reason}</div></div>)}{decisions.length > 8 && <p className="text-[10px] director-muted">Showing 8 of {decisions.length} decisions.</p>}</div></div>;
+function TimelineInspector({ projectId, timelines, selectedId, onSelect, onRefresh, stages, decisions, clipCount }: { projectId: string; timelines: EditorTimeline[]; selectedId: string; onSelect: (id: string) => void; onRefresh: () => void; stages: { stage: string; status: string; message?: string }[]; decisions: DirectorDecision[]; clipCount: number }) {
+  const [cinematicReport, setCinematicReport] = useState<any>(null);
+  const [cinematicBusy, setCinematicBusy] = useState(false);
+
+  const runCinematic = async (autoApply: boolean) => {
+    if (!selectedId) return;
+    setCinematicBusy(true);
+    try {
+      const res = await aiDirectorApi.cinematicReview(projectId, selectedId, autoApply);
+      setCinematicReport(res.data);
+      if (autoApply) onRefresh();
+    } finally {
+      setCinematicBusy(false);
+    }
+  };
+
+  return <div className="space-y-5"><div><div className="flex items-center justify-between"><label className="director-label mb-0" htmlFor="timeline-version">Canonical version</label><button className="director-btn icon" onClick={onRefresh} title="Refetch timelines"><RefreshCw size={13} /></button></div><select id="timeline-version" className="director-input mt-2" value={selectedId} onChange={event => onSelect(event.target.value)}><option value="">No version</option>{timelines.map(item => <option key={item.id} value={item.id}>Version {item.version_number} · {timecode(item.total_duration)}</option>)}</select></div><div className="grid grid-cols-2 gap-2"><Metric label="Cuts" value={clipCount} /><Metric label="Decisions" value={decisions.length} /></div><div className="space-y-2 border-t border-[#29313b] pt-3"><div className="director-kicker">Cinematic Grammar</div><div className="flex gap-2"><button className="director-btn flex-1" onClick={() => void runCinematic(false)} disabled={!selectedId || cinematicBusy}>{cinematicBusy ? <Loader2 size={12} className="animate-spin" /> : 'Review Arc'}</button><button className="director-btn primary flex-1" onClick={() => void runCinematic(true)} disabled={!selectedId || cinematicBusy}>Auto-Fix Cuts</button></div>{cinematicReport && <div className="rounded bg-[#10151c] p-2.5 text-[11px] space-y-1"><div className="font-semibold text-[#dbe8e2]">Cinematic Score: {cinematicReport.score}/100 · Jump Cuts: {cinematicReport.jump_cut_warnings?.length || 0}</div>{(cinematicReport.suggestions || []).slice(0, 3).map((s: string, i: number) => <div key={i} className="director-muted">• {s}</div>)}</div>}</div><div><div className="director-kicker mb-3">Decision trace</div>{stages.length === 0 && decisions.length === 0 && <p className="text-[11px] director-muted">No director metadata is present on this canonical timeline.</p>}{stages.map(stage => <div className="director-trace" key={`${stage.stage}-${stage.status}`}><div className="text-xs">{stage.stage}</div><div className="mt-1 text-[10px] director-muted">{stage.status}{stage.message ? ` · ${stage.message}` : ''}</div></div>)}{decisions.slice(0, 8).map(decision => <div className="border-t border-[#29313b] py-2" key={`${decision.clip_id}-${decision.start}`}><div className="text-[11px] text-[#dbe8e2]">{timecode(decision.start)} → {timecode(decision.end)}</div><div className="mt-1 text-[10px] director-muted">{decision.reason}</div></div>)}{decisions.length > 8 && <p className="text-[10px] director-muted">Showing 8 of {decisions.length} decisions.</p>}</div></div>;
 }
 function Metric({ label, value }: { label: string; value: string | number }) { return <div className="rounded-md bg-[#10151c] p-2"><div className="text-[10px] director-muted">{label}</div><strong className="mt-1 block text-sm">{value}</strong></div>; }
 function SettingsInspector({ title, hint, fields, onChange, saving }: { title: string; hint: string; fields: { key: string; value: number; min: number; max: number }[]; onChange: (key: string, value: number) => void; saving: boolean }) { return <div><div className="director-kicker">{title}</div><p className="mt-2 text-[11px] director-muted">{hint}</p>{fields.map(field => <label key={field.key} className="mt-5 block"><div className="flex justify-between text-xs"><span className="capitalize">{field.key}</span><span className="director-muted">{field.value}</span></div><input className="mt-2 w-full" type="range" min={field.min} max={field.max} value={field.value} disabled={saving} onChange={event => onChange(field.key, Number(event.target.value))} /></label>)}{saving && <p className="mt-3 text-[10px] director-muted">Saving canonical settings…</p>}</div>; }

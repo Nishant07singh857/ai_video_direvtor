@@ -104,6 +104,8 @@ async def auth_headers(client, test_user):
         data={"username": test_user.email, "password": "testpassword"},
     )
     token = response.json()["access_token"]
+    # Keep the shared client unauthenticated unless headers or cookie login are explicitly used.
+    client.cookies.clear()
     return {"Authorization": f"Bearer {token}"}
 
 

@@ -364,8 +364,62 @@ class StyleByMoodRequest(BaseModel):
     mood: str
 
 
+class CinematicReviewRequest(BaseModel):
+    timeline_id: Optional[UUID] = None
+    auto_apply: bool = False
+
+
+@router.post("/projects/{project_id}/ai-director/cinematic-review")
+async def run_cinematic_review(
+    project_id: UUID,
+    body: Optional[CinematicReviewRequest] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run Phase 19 formal cinematic reasoning (arc pacing, 30-deg jump cuts, J/L audio bridges)."""
+    from sqlalchemy import select
+    from app.models.phase4 import Timeline
+    from app.services.cinematic_reasoning import get_cinematic_reasoning_engine
+
+    await get_project(project_id, db, current_user)
+    req = body or CinematicReviewRequest()
+
+    if req.timeline_id:
+        tl_res = await db.execute(
+            select(Timeline).where(Timeline.id == req.timeline_id, Timeline.project_id == project_id)
+        )
+    else:
+        tl_res = await db.execute(
+            select(Timeline).where(Timeline.project_id == project_id).order_by(Timeline.created_at.desc())
+        )
+    timeline = tl_res.scalars().first()
+    if not timeline:
+        raise HTTPException(status_code=404, detail="Timeline not found for project")
+
+    engine = get_cinematic_reasoning_engine()
+    report = engine.analyze_timeline(timeline.timeline_json)
+    updated_flag = False
+    if req.auto_apply:
+        improved = engine.apply_reasoning_fixes(timeline.timeline_json)
+        timeline.timeline_json = improved
+        timeline.version_number += 1
+        await db.commit()
+        await db.refresh(timeline)
+        updated_flag = True
+
+    return {
+        "timeline_id": str(timeline.id),
+        "version_number": timeline.version_number,
+        "timeline_updated": updated_flag,
+        **report,
+    }
+
+
 @router.post("/ai/style-by-mood")
-async def style_by_mood(body: StyleByMoodRequest):
+async def style_by_mood(
+    body: StyleByMoodRequest,
+    current_user: User = Depends(get_current_user),
+):
     """Apply styling, color grade, pacing, and transitions to a project based on a specified mood."""
     mood_key = body.mood.lower() if isinstance(body.mood, str) else body.mood
     if mood_key not in MOOD_STYLES:

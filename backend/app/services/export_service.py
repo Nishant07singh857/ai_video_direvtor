@@ -6,6 +6,7 @@ Handles high-quality final export renders.
 import uuid
 import os
 import asyncio
+import logging
 from typing import Optional, List, Dict, Any
 from datetime import datetime, UTC
 from dataclasses import dataclass
@@ -14,11 +15,14 @@ from sqlalchemy import select, update
 
 from app.core import database
 from app.services.storage import get_storage_service
+from app.services.preview_service import build_db_progress_callback
 from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPreset, RenderJobType, RenderJobStatus, MediaAsset
 from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer
 from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, ResolvedClip
 from app.core.timeline import normalize_timeline, validate_timeline
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -39,7 +43,10 @@ class ExportService:
             settings.FFMPEG_PATH or "ffmpeg",
             settings.FFPROBE_PATH or "ffprobe",
         )
-        self._storage = get_storage_service()
+
+    @property
+    def _storage(self):
+        return get_storage_service()
 
     async def create_export_job(
         self,
@@ -189,7 +196,7 @@ class ExportService:
                 output_path = self._storage.get_path(output_storage_key)
 
                 # Get export settings from preset
-                settings = {
+                export_settings = {
                     "width": preset.width,
                     "height": preset.height,
                     "fps": preset.fps,
@@ -207,7 +214,7 @@ class ExportService:
                 compile_result = self._compiler.compile(
                     timeline_json=canonical_timeline,
                     resolved_clips=resolved_clips,
-                    output_settings=settings,
+                    output_settings=export_settings,
                 )
 
                 # Store FFmpeg command
@@ -222,28 +229,21 @@ class ExportService:
                 ])
                 await db.commit()
 
-                # Progress wrapper
-                async def progress_wrapper(prog):
-                    progress = max(0, min(99, int(prog.progress_percent)))
-                    state = await db.execute(select(RenderJob.status).where(RenderJob.id == render_job.id))
-                    current_status = state.scalar_one_or_none()
-                    if current_status == RenderJobStatus.CANCELLED:
-                        self._renderer.cancel()
-                        return
-                    if current_status != RenderJobStatus.RUNNING:
-                        return
-                    await db.execute(update(RenderJob).where(
-                        RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
-                    ).values(progress=progress))
-                    await db.commit()
-                    render_job.progress = progress
-                    if progress_callback:
-                        callback_result = progress_callback(prog)
-                        if hasattr(callback_result, "__await__"):
-                            await callback_result
+                renderer = create_ffmpeg_renderer(
+                    settings.FFMPEG_PATH or "ffmpeg",
+                    settings.FFPROBE_PATH or "ffprobe",
+                )
+                self._renderer = renderer
+
+                progress_wrapper = build_db_progress_callback(
+                    db=db,
+                    render_job=render_job,
+                    renderer=renderer,
+                    external_callback=progress_callback,
+                )
 
                 # Execute render
-                result = await self._renderer.render(
+                result = await renderer.render(
                     inputs=compile_result.ffmpeg_inputs.inputs,
                     input_options=compile_result.ffmpeg_inputs.input_options,
                     filter_complex=compile_result.ffmpeg_inputs.filter_complex,
@@ -252,9 +252,9 @@ class ExportService:
                     output_path=output_path,
                     total_duration=compile_result.total_duration,
                     progress_callback=progress_wrapper,
-                    db=db,
-                    job_id=render_job.id,
-                    render_job=render_job,
+                    db=None,
+                    job_id=None,
+                    render_job=None,
                 )
 
                 if result.success:
@@ -302,6 +302,11 @@ class ExportService:
                     )
 
             except Exception as e:
+                logger.exception("Export render %s failed", render_job_id)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
                 await db.execute(update(RenderJob).where(
                     RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
                 ).values(status=RenderJobStatus.FAILED, error_message=str(e),

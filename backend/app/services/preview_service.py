@@ -5,11 +5,12 @@ Handles fast, low-resolution preview renders.
 
 import uuid
 import os
+import time
 import asyncio
+import logging
 from typing import Optional, List, Dict, Any
 from datetime import datetime, UTC
 from dataclasses import dataclass
-from typing import Optional, Dict, Any, List
 
 from sqlalchemy import select, update
 
@@ -21,6 +22,63 @@ from video_engine.rendering.preview import get_preview_settings
 from app.services.storage import get_storage_service
 from app.core.timeline import normalize_timeline, validate_timeline
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def build_db_progress_callback(
+    *,
+    db,
+    render_job: RenderJob,
+    renderer,
+    external_callback: Optional[callable] = None,
+    min_interval_sec: float = 0.5,
+):
+    """Build a serialized, throttled FFmpeg progress callback bound to one AsyncSession."""
+    lock = asyncio.Lock()
+    last_progress = -1
+    last_update_ts = 0.0
+
+    async def progress_wrapper(prog):
+        nonlocal last_progress, last_update_ts
+        progress = max(0, min(99, int(prog.progress_percent)))
+        now = time.monotonic()
+        if progress == last_progress:
+            return
+        if progress < 99 and (now - last_update_ts) < min_interval_sec:
+            return
+
+        async with lock:
+            now = time.monotonic()
+            if progress == last_progress:
+                return
+            if progress < 99 and (now - last_update_ts) < min_interval_sec:
+                return
+            state = await db.execute(
+                select(RenderJob.status).where(RenderJob.id == render_job.id)
+            )
+            current_status = state.scalar_one_or_none()
+            if current_status == RenderJobStatus.CANCELLED:
+                renderer.cancel()
+                return
+            if current_status != RenderJobStatus.RUNNING:
+                return
+            await db.execute(
+                update(RenderJob)
+                .where(RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING)
+                .values(progress=progress)
+            )
+            await db.commit()
+            render_job.progress = progress
+            last_progress = progress
+            last_update_ts = now
+
+        if external_callback:
+            callback_result = external_callback(prog)
+            if hasattr(callback_result, "__await__"):
+                await callback_result
+
+    return progress_wrapper
 
 
 @dataclass
@@ -41,7 +99,10 @@ class PreviewService:
             settings.FFMPEG_PATH or "ffmpeg",
             settings.FFPROBE_PATH or "ffprobe",
         )
-        self._storage = get_storage_service()
+
+    @property
+    def _storage(self):
+        return get_storage_service()
 
     async def create_preview_job(
         self,
@@ -165,13 +226,13 @@ class PreviewService:
                 output_path = self._storage.get_path(output_storage_key)
 
                 # Get preview settings
-                settings = get_preview_settings().to_dict()
+                preview_settings = get_preview_settings().to_dict()
 
                 # Compile FFmpeg command
                 compile_result = self._compiler.compile(
                     timeline_json=canonical_timeline,
                     resolved_clips=resolved_clips,
-                    output_settings=settings,
+                    output_settings=preview_settings,
                 )
 
                 # Store FFmpeg command
@@ -186,30 +247,21 @@ class PreviewService:
                 ])
                 await db.commit()
 
-                # Progress wrapper
-                async def progress_wrapper(prog):
-                    progress = max(0, min(99, int(prog.progress_percent)))
-                    state = await db.execute(
-                        select(RenderJob.status).where(RenderJob.id == render_job.id)
-                    )
-                    current_status = state.scalar_one_or_none()
-                    if current_status == RenderJobStatus.CANCELLED:
-                        self._renderer.cancel()
-                        return
-                    if current_status != RenderJobStatus.RUNNING:
-                        return
-                    await db.execute(update(RenderJob).where(
-                        RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
-                    ).values(progress=progress))
-                    await db.commit()
-                    render_job.progress = progress
-                    if progress_callback:
-                        callback_result = progress_callback(prog)
-                        if hasattr(callback_result, "__await__"):
-                            await callback_result
+                renderer = create_ffmpeg_renderer(
+                    settings.FFMPEG_PATH or "ffmpeg",
+                    settings.FFPROBE_PATH or "ffprobe",
+                )
+                self._renderer = renderer
+
+                progress_wrapper = build_db_progress_callback(
+                    db=db,
+                    render_job=render_job,
+                    renderer=renderer,
+                    external_callback=progress_callback,
+                )
 
                 # Execute render
-                result = await self._renderer.render(
+                result = await renderer.render(
                     inputs=compile_result.ffmpeg_inputs.inputs,
                     input_options=compile_result.ffmpeg_inputs.input_options,
                     filter_complex=compile_result.ffmpeg_inputs.filter_complex,
@@ -218,9 +270,9 @@ class PreviewService:
                     output_path=output_path,
                     total_duration=compile_result.total_duration,
                     progress_callback=progress_wrapper,
-                    db=db,
-                    job_id=render_job.id,
-                    render_job=render_job,
+                    db=None,
+                    job_id=None,
+                    render_job=None,
                 )
 
                 if result.success:
@@ -268,6 +320,11 @@ class PreviewService:
                     )
 
             except Exception as e:
+                logger.exception("Preview render %s failed", render_job_id)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
                 transition = await db.execute(update(RenderJob).where(
                     RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
                 ).values(status=RenderJobStatus.FAILED, error_message=str(e),

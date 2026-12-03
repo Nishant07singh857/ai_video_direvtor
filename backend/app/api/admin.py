@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.backup import DatabaseBackupManager
 from app.core.database import get_db
-from app.core.dependencies import get_current_user, get_owned_project
+from app.core.dependencies import get_current_user, get_owned_project, require_superuser
 from app.core.monitoring import metrics
 from app.core.recovery import FailureRecoveryManager
 from app.models import MediaAsset, Project, RenderJob, RenderJobStatus, User
@@ -138,3 +138,28 @@ async def list_admin_projects(
 async def run_system_ai_eval(current_user: User = Depends(get_current_user)):
     from app.services.evaluation import get_ai_evaluator
     return get_ai_evaluator().run_regression_suite()
+
+
+@router.get("/audit-log")
+async def get_security_audit_log(
+    current_user: User = Depends(require_superuser),
+    db: AsyncSession = Depends(get_db),
+):
+    """Superuser-only recent error and security audit events."""
+    rows = (
+        await db.execute(
+            select(ErrorEvent).order_by(ErrorEvent.created_at.desc()).limit(50)
+        )
+    ).scalars().all()
+    return {
+        "events": [
+            {
+                "id": str(ev.id),
+                "event_type": ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type),
+                "message": ev.error_message,
+                "resolved": ev.resolved,
+                "created_at": ev.created_at.isoformat() if ev.created_at else None,
+            }
+            for ev in rows
+        ]
+    }
