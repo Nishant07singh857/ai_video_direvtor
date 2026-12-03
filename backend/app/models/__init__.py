@@ -16,7 +16,15 @@ from .screenplay import Screenplay, Scene, Character, DialogueLine, Take
 from .media_management import MediaBin, MediaBinAsset, MediaMarker, MediaTag, MediaAssetTag
 from .memory import UserPreference, EditorDecisionPattern
 from .portal import ReviewLink
-from .collaboration import ProjectLock, CollaboratorCursor
+from .collaboration import (
+    ProjectLock,
+    CollaboratorCursor,
+    Organization,
+    OrganizationMember,
+    Team,
+    ProjectCollaborator,
+    WorkspaceRole,
+)
 from .review import ReviewComment, ReviewStatus
 from .rendering import ProxyMedia, RenderCache, ProxyStatus, RenderJob, RenderJobType, RenderJobStatus, RenderPreset, RenderPresetPlatform
 from .notification import Notification
@@ -89,6 +97,11 @@ __all__ = [
     "PipelineStatus",
     "ProjectLock",
     "CollaboratorCursor",
+    "Organization",
+    "OrganizationMember",
+    "Team",
+    "ProjectCollaborator",
+    "WorkspaceRole",
     "ReviewComment",
     "ReviewStatus",
     "ReviewLink",

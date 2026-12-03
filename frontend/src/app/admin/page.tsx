@@ -17,6 +17,8 @@ export default function AdminOperationsPage() {
   const [backups, setBackups] = useState<any[]>([]);
   const [privacy, setPrivacy] = useState<any>(null);
   const [evalResult, setEvalResult] = useState<any>(null);
+  const [queueInfo, setQueueInfo] = useState<any>(null);
+  const [benchResult, setBenchResult] = useState<any>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(true);
@@ -36,16 +38,18 @@ export default function AdminOperationsPage() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [s, m, c, p, pr] = await Promise.all([
+      const [s, m, c, p, pr, q] = await Promise.all([
         adminOpsApi.stats(),
         adminOpsApi.metrics(),
         nleAdvancedApi.renderCapabilities(),
         adminOpsApi.projects(),
         privacyApi.getSettings(),
+        adminOpsApi.queues().catch(() => null),
       ]);
       setStats(s);
       setMetrics(m);
       setCaps(c);
+      setQueueInfo(q);
       const list = p?.projects || [];
       setProjects(list);
       const firstId = list[0]?.id || '';
@@ -114,6 +118,17 @@ export default function AdminOperationsPage() {
     try {
       const res = await adminOpsApi.runEvalSuite();
       setEvalResult(res);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleRunBenchmark = async () => {
+    setBusyAction('benchmark');
+    setStatusMsg('');
+    try {
+      const res = await adminOpsApi.benchmark();
+      setBenchResult(res);
     } finally {
       setBusyAction('');
     }
@@ -254,6 +269,58 @@ export default function AdminOperationsPage() {
               </div>
             ) : (
               <p className="text-xs director-muted">Run the regression suite to validate AI timeline outputs.</p>
+            )}
+          </div>
+        </section>
+
+        <section className="grid gap-6 lg:grid-cols-2">
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <Cpu size={16} /> Isolated Celery Worker Queues
+              </div>
+              <span className="text-[11px] director-muted">
+                {queueInfo?.celery_enabled ? 'Celery Active' : 'Local Sync Fallback'}
+              </span>
+            </div>
+            <div className="space-y-1.5 text-xs">
+              {queueInfo?.queues &&
+                Object.entries(queueInfo.queues).map(([qName, cfg]: [string, any]) => (
+                  <div key={qName} className="bg-[#10151c] p-2 rounded flex justify-between gap-2">
+                    <span className="font-mono text-amber-300">{qName}</span>
+                    <span className="director-muted truncate">{cfg.purpose}</span>
+                  </div>
+                ))}
+            </div>
+          </div>
+
+          <div className="director-panel p-5 rounded-xl border border-[#29313b] space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <Activity size={16} /> Scalability Benchmark (Up to 250 Clips)
+              </div>
+              <button
+                className="director-btn primary"
+                onClick={() => void handleRunBenchmark()}
+                disabled={busyAction === 'benchmark'}
+              >
+                {busyAction === 'benchmark' ? <Loader2 size={14} className="animate-spin" /> : 'Run Benchmark'}
+              </button>
+            </div>
+            {benchResult ? (
+              <div className="space-y-1.5 text-xs">
+                <div className={benchResult.slos_passed ? 'text-emerald-400' : 'text-rose-400'}>
+                  SLOs {benchResult.slos_passed ? 'PASSED' : 'EXCEEDED'} · Visual AI {benchResult.embedding_throughput_fps} fps
+                </div>
+                {benchResult.tiers?.map((t: any) => (
+                  <div key={t.tier} className="flex justify-between bg-[#10151c] p-2 rounded">
+                    <span>{t.tier} ({t.clip_count} clips)</span>
+                    <span>{t.total_ms} ms / {t.slo_budget_ms} ms</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs director-muted">Run synthetic small/medium/250-clip compiler &amp; visual throughput checks.</p>
             )}
           </div>
         </section>

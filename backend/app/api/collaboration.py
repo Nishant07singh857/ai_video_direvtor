@@ -16,10 +16,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import database
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import (
+    ROLE_RANK,
+    get_current_user,
+    require_project_role,
+    resolve_project_role,
+)
 from app.core.security import decode_access_token, get_password_hash, verify_password
 from app.models import Project, User
-from app.models.collaboration import CollaboratorCursor, ProjectLock
+from app.models.collaboration import (
+    CollaboratorCursor,
+    Organization,
+    OrganizationMember,
+    ProjectCollaborator,
+    ProjectLock,
+    Team,
+    WorkspaceRole,
+)
 from app.models.phase4 import Timeline
 from app.models.portal import ReviewLink
 from app.models.review import ReviewComment, ReviewStatus
@@ -57,14 +70,14 @@ class PublicReviewFeedbackIn(BaseModel):
     password: Optional[str] = None
 
 
-async def _get_project_or_404(project_id: str, user_id: UUID, db: AsyncSession) -> Project:
+async def _get_project_or_404(
+    project_id: str,
+    user_id: UUID,
+    db: AsyncSession,
+    min_role: str = "viewer",
+) -> Project:
     proj_uuid = _parse_uuid(project_id, "project_id")
-    result = await db.execute(
-        select(Project).where(Project.id == proj_uuid, Project.user_id == user_id)
-    )
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project, _ = await require_project_role(proj_uuid, user_id, db, min_role=min_role)
     return project
 
 
@@ -100,7 +113,7 @@ async def post_comment(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="reviewer")
 
     comment = ReviewComment(
         project_id=project.id,
@@ -168,7 +181,7 @@ async def update_comment_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="reviewer")
     comment_uuid = _parse_uuid(comment_id, "comment_id")
 
     comment = (
@@ -194,7 +207,7 @@ async def delete_comment(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="reviewer")
     comment_uuid = _parse_uuid(comment_id, "comment_id")
 
     comment = (
@@ -207,6 +220,9 @@ async def delete_comment(
     ).scalar_one_or_none()
     if not comment:
         raise HTTPException(status_code=404, detail="Comment not found")
+    _, actor_role = await resolve_project_role(project.id, current_user.id, db)
+    if comment.user_id != current_user.id and ROLE_RANK.get(actor_role or "", 0) < ROLE_RANK["admin"]:
+        raise HTTPException(status_code=403, detail="Only comment authors or project admins may delete comments")
 
     await db.delete(comment)
     await db.commit()
@@ -221,7 +237,7 @@ async def create_review_link(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="admin")
     pwd_hash = get_password_hash(body.password) if body.password else None
     expires_at = (
         datetime.now(UTC) + timedelta(hours=body.expires_in_hours)
@@ -254,7 +270,7 @@ async def list_review_links(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="viewer")
     links = (
         await db.execute(
             select(ReviewLink)
@@ -284,7 +300,7 @@ async def revoke_review_link(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db)
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="admin")
     link_uuid = _parse_uuid(link_id, "link_id")
     link = (
         await db.execute(
@@ -393,18 +409,16 @@ class CursorPositionIn(BaseModel):
 
 
 async def _get_owned_timeline(
-    db: AsyncSession, timeline_id: str, user_id: UUID
+    db: AsyncSession,
+    timeline_id: str,
+    user_id: UUID,
+    min_role: str = "editor",
 ) -> Timeline:
     tl_uuid = _parse_uuid(timeline_id, "timeline_id")
-    tl = (
-        await db.execute(
-            select(Timeline)
-            .join(Project, Project.id == Timeline.project_id)
-            .where(Timeline.id == tl_uuid, Project.user_id == user_id)
-        )
-    ).scalar_one_or_none()
+    tl = (await db.execute(select(Timeline).where(Timeline.id == tl_uuid))).scalar_one_or_none()
     if not tl:
         raise HTTPException(status_code=404, detail="Timeline not found")
+    await require_project_role(tl.project_id, user_id, db, min_role=min_role)
     return tl
 
 
@@ -415,7 +429,7 @@ async def acquire_timeline_lock(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id, min_role="editor")
     now = datetime.now(UTC)
     existing = (
         await db.execute(select(ProjectLock).where(ProjectLock.timeline_id == tl.id))
@@ -456,7 +470,7 @@ async def get_timeline_lock(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id, min_role="viewer")
     lock = (
         await db.execute(select(ProjectLock).where(ProjectLock.timeline_id == tl.id))
     ).scalar_one_or_none()
@@ -481,7 +495,7 @@ async def release_timeline_lock(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id, min_role="editor")
     lock = (
         await db.execute(
             select(ProjectLock).where(
@@ -502,7 +516,7 @@ async def update_collaborator_cursor(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id, min_role="editor")
     pos_json = json.dumps({"position_seconds": body.position_seconds, "track_id": body.track_id})
     cur = (
         await db.execute(
@@ -532,7 +546,7 @@ async def list_collaborator_cursors(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tl = await _get_owned_timeline(db, timeline_id, current_user.id)
+    tl = await _get_owned_timeline(db, timeline_id, current_user.id, min_role="viewer")
     rows = (
         await db.execute(
             select(CollaboratorCursor).where(CollaboratorCursor.timeline_id == tl.id)
@@ -617,12 +631,8 @@ async def project_collaboration_ws(
         return
 
     async with database.async_session_maker() as db:
-        proj = (
-            await db.execute(
-                select(Project).where(Project.id == proj_uuid, Project.user_id == user_uuid)
-            )
-        ).scalar_one_or_none()
-        if not proj:
+        proj, member_role = await resolve_project_role(proj_uuid, user_uuid, db)
+        if not proj or not member_role:
             await websocket.close(code=4404)
             return
 
@@ -635,6 +645,7 @@ async def project_collaboration_ws(
                 event = {
                     **msg,
                     "user_id": str(user_uuid),
+                    "role": member_role,
                     "project_id": pid_str,
                     "online_peers": hub.peer_count(pid_str),
                 }
@@ -646,3 +657,312 @@ async def project_collaboration_ws(
         )
     except Exception:
         hub.disconnect(pid_str, websocket)
+
+
+# ── Organizations, Teams & Project ACLs (Phase 30) ───────────────────────────
+
+class OrganizationCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    slug: Optional[str] = Field(None, min_length=2, max_length=120)
+
+
+class TeamCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+
+
+class MemberInviteIn(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+    role: WorkspaceRole = WorkspaceRole.EDITOR
+
+
+class MemberRoleUpdate(BaseModel):
+    role: WorkspaceRole
+
+
+def _slugify_org(name: str, explicit: Optional[str]) -> str:
+    raw = (explicit or name).strip().lower()
+    cleaned = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in raw)
+    return "-".join(part for part in cleaned.split("-") if part) or "workspace"
+
+
+async def _require_org_role(
+    org_id: str, user_id: UUID, db: AsyncSession, min_role: str = "viewer"
+) -> tuple[Organization, str]:
+    oid = _parse_uuid(org_id, "organization_id")
+    org = (await db.execute(select(Organization).where(Organization.id == oid))).scalar_one_or_none()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if org.owner_id == user_id:
+        return org, "owner"
+    mem = (
+        await db.execute(
+            select(OrganizationMember).where(
+                OrganizationMember.organization_id == oid,
+                OrganizationMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not mem:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    role = str(mem.role).lower()
+    if ROLE_RANK.get(role, 0) < ROLE_RANK.get(min_role, 1):
+        raise HTTPException(status_code=403, detail=f"Requires {min_role} organization role")
+    return org, role
+
+
+@router.post("/organizations", status_code=201)
+async def create_organization(
+    body: OrganizationCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    slug = _slugify_org(body.name, body.slug)
+    existing = (await db.execute(select(Organization).where(Organization.slug == slug))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=409, detail="Organization slug already exists")
+    org = Organization(name=body.name.strip(), slug=slug, owner_id=current_user.id)
+    db.add(org)
+    await db.flush()
+    db.add(OrganizationMember(organization_id=org.id, user_id=current_user.id, role=WorkspaceRole.OWNER.value))
+    await db.commit()
+    await db.refresh(org)
+    return {"id": str(org.id), "name": org.name, "slug": org.slug, "role": "owner"}
+
+
+@router.get("/organizations")
+async def list_organizations(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            select(Organization, OrganizationMember.role)
+            .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
+            .where(OrganizationMember.user_id == current_user.id)
+            .order_by(Organization.created_at.desc())
+        )
+    ).all()
+    return {
+        "organizations": [
+            {"id": str(org.id), "name": org.name, "slug": org.slug, "role": role}
+            for org, role in rows
+        ]
+    }
+
+
+@router.post("/organizations/{org_id}/teams", status_code=201)
+async def create_team(
+    org_id: str,
+    body: TeamCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org, _ = await _require_org_role(org_id, current_user.id, db, min_role="admin")
+    team = Team(organization_id=org.id, name=body.name.strip())
+    db.add(team)
+    await db.commit()
+    await db.refresh(team)
+    return {"id": str(team.id), "organization_id": str(org.id), "name": team.name}
+
+
+@router.get("/organizations/{org_id}/teams")
+async def list_teams(
+    org_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org, _ = await _require_org_role(org_id, current_user.id, db, min_role="viewer")
+    teams = (
+        await db.execute(select(Team).where(Team.organization_id == org.id).order_by(Team.created_at.asc()))
+    ).scalars().all()
+    return {"teams": [{"id": str(t.id), "name": t.name} for t in teams]}
+
+
+@router.post("/organizations/{org_id}/members", status_code=201)
+async def add_organization_member(
+    org_id: str,
+    body: MemberInviteIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org, _ = await _require_org_role(org_id, current_user.id, db, min_role="admin")
+    if body.role == WorkspaceRole.OWNER:
+        raise HTTPException(status_code=400, detail="Cannot assign owner role via invite")
+    target = (
+        await db.execute(select(User).where(User.email == body.email.strip().lower()))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    existing = (
+        await db.execute(
+            select(OrganizationMember).where(
+                OrganizationMember.organization_id == org.id,
+                OrganizationMember.user_id == target.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.role = body.role.value
+        mem = existing
+    else:
+        mem = OrganizationMember(organization_id=org.id, user_id=target.id, role=body.role.value)
+        db.add(mem)
+    await db.commit()
+    return {"organization_id": str(org.id), "user_id": str(target.id), "email": target.email, "role": mem.role}
+
+
+@router.get("/projects/{project_id}/permissions")
+async def get_project_permissions(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj_uuid = _parse_uuid(project_id, "project_id")
+    project, role = await require_project_role(proj_uuid, current_user.id, db, min_role="viewer")
+    rank = ROLE_RANK.get(role, 0)
+    return {
+        "project_id": str(project.id),
+        "user_id": str(current_user.id),
+        "role": role,
+        "can_view": rank >= ROLE_RANK["viewer"],
+        "can_comment": rank >= ROLE_RANK["reviewer"],
+        "can_edit": rank >= ROLE_RANK["editor"],
+        "can_manage_members": rank >= ROLE_RANK["admin"],
+        "is_owner": role == "owner",
+    }
+
+
+@router.get("/projects/{project_id}/members")
+async def list_project_members(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj_uuid = _parse_uuid(project_id, "project_id")
+    project, _ = await require_project_role(proj_uuid, current_user.id, db, min_role="viewer")
+    owner = (await db.execute(select(User).where(User.id == project.user_id))).scalar_one_or_none()
+    members = []
+    if owner:
+        members.append({
+            "user_id": str(owner.id),
+            "email": owner.email,
+            "full_name": owner.full_name,
+            "role": WorkspaceRole.OWNER.value,
+        })
+    rows = (
+        await db.execute(
+            select(ProjectCollaborator, User)
+            .join(User, User.id == ProjectCollaborator.user_id)
+            .where(ProjectCollaborator.project_id == project.id)
+            .order_by(ProjectCollaborator.created_at.asc())
+        )
+    ).all()
+    for collab, usr in rows:
+        members.append({
+            "user_id": str(usr.id),
+            "email": usr.email,
+            "full_name": usr.full_name,
+            "role": collab.role,
+        })
+    return {"project_id": str(project.id), "members": members}
+
+
+@router.post("/projects/{project_id}/members", status_code=201)
+async def invite_project_member(
+    project_id: str,
+    body: MemberInviteIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj_uuid = _parse_uuid(project_id, "project_id")
+    project, _ = await require_project_role(proj_uuid, current_user.id, db, min_role="admin")
+    if body.role == WorkspaceRole.OWNER:
+        raise HTTPException(status_code=400, detail="Cannot invite additional project owner")
+    target = (
+        await db.execute(select(User).where(User.email == body.email.strip().lower()))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == project.user_id:
+        raise HTTPException(status_code=400, detail="User is already the project owner")
+
+    existing = (
+        await db.execute(
+            select(ProjectCollaborator).where(
+                ProjectCollaborator.project_id == project.id,
+                ProjectCollaborator.user_id == target.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.role = body.role.value
+        collab = existing
+    else:
+        collab = ProjectCollaborator(
+            project_id=project.id,
+            user_id=target.id,
+            role=body.role.value,
+            invited_by=current_user.id,
+        )
+        db.add(collab)
+    await db.commit()
+    return {
+        "project_id": str(project.id),
+        "user_id": str(target.id),
+        "email": target.email,
+        "full_name": target.full_name,
+        "role": collab.role,
+    }
+
+
+@router.patch("/projects/{project_id}/members/{member_user_id}")
+async def update_project_member_role(
+    project_id: str,
+    member_user_id: str,
+    body: MemberRoleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj_uuid = _parse_uuid(project_id, "project_id")
+    project, _ = await require_project_role(proj_uuid, current_user.id, db, min_role="admin")
+    target_uuid = _parse_uuid(member_user_id, "member_user_id")
+    if target_uuid == project.user_id or body.role == WorkspaceRole.OWNER:
+        raise HTTPException(status_code=400, detail="Cannot modify owner role")
+    collab = (
+        await db.execute(
+            select(ProjectCollaborator).where(
+                ProjectCollaborator.project_id == project.id,
+                ProjectCollaborator.user_id == target_uuid,
+            )
+        )
+    ).scalar_one_or_none()
+    if not collab:
+        raise HTTPException(status_code=404, detail="Collaborator not found")
+    collab.role = body.role.value
+    await db.commit()
+    return {"project_id": str(project.id), "user_id": str(target_uuid), "role": collab.role}
+
+
+@router.delete("/projects/{project_id}/members/{member_user_id}", status_code=204)
+async def remove_project_member(
+    project_id: str,
+    member_user_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj_uuid = _parse_uuid(project_id, "project_id")
+    project, _ = await require_project_role(proj_uuid, current_user.id, db, min_role="admin")
+    target_uuid = _parse_uuid(member_user_id, "member_user_id")
+    if target_uuid == project.user_id:
+        raise HTTPException(status_code=400, detail="Cannot remove project owner")
+    collab = (
+        await db.execute(
+            select(ProjectCollaborator).where(
+                ProjectCollaborator.project_id == project.id,
+                ProjectCollaborator.user_id == target_uuid,
+            )
+        )
+    ).scalar_one_or_none()
+    if collab:
+        await db.delete(collab)
+        await db.commit()

@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
     ports:
       - "8000:8000"
     environment:
@@ -19,15 +19,22 @@ services:
       - RENDER_SYNC_FALLBACK=false
       - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS:?BACKEND_CORS_ORIGINS must be set}
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     restart: always
 
-  worker:
+  worker-render:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    command: celery -A app.workers:celery_app worker --loglevel=info --queues=rendering
+    command: celery -A app.workers:celery_app worker --loglevel=info --concurrency=2 --queues=render_gpu,rendering
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
@@ -37,8 +44,63 @@ services:
       - REDIS_URL=${REDIS_URL:?REDIS_URL must be set}
       - CELERY_ENABLED=true
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+
+  worker-ai:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    command: celery -A app.workers:celery_app worker --loglevel=info --concurrency=2 --queues=ai_analysis
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
+      - DATABASE_URL=${DATABASE_URL:?DATABASE_URL must be set}
+      - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?DATABASE_URL_SYNC must be set}
+      - REDIS_URL=${REDIS_URL:?REDIS_URL must be set}
+      - CELERY_ENABLED=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+
+  worker-maintenance:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    command: celery -A app.workers:celery_app worker --loglevel=info --concurrency=1 --queues=maintenance
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
+      - DATABASE_URL=${DATABASE_URL:?DATABASE_URL must be set}
+      - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?DATABASE_URL_SYNC must be set}
+      - REDIS_URL=${REDIS_URL:?REDIS_URL must be set}
+      - CELERY_ENABLED=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    depends_on:
+      api:
+        condition: service_healthy
     restart: always
 
   db:
@@ -49,10 +111,20 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:?POSTGRES_DB must be set}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
     restart: always
 
   redis:
     image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
     restart: always
 
 volumes:

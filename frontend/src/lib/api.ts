@@ -1107,11 +1107,30 @@ export const nleAdvancedApi = {
     apiJson(`/api/v1/collaboration/timelines/${timelineId}/lock`, { method: 'DELETE' }),
   getLock: (timelineId: string) =>
     apiJson<{ locked: boolean; locked_by?: string }>(`/api/v1/collaboration/timelines/${timelineId}/lock`),
+  getProjectPermissions: (projectId: string) =>
+    apiJson<{ project_id: string; user_id: string; role: string; can_view: boolean; can_comment: boolean; can_edit: boolean; can_manage_members: boolean; is_owner: boolean }>(
+      `/api/v1/collaboration/projects/${projectId}/permissions`
+    ),
+  listProjectMembers: (projectId: string) =>
+    apiJson<{ project_id: string; members: Array<{ user_id: string; email: string; full_name?: string; role: string }> }>(
+      `/api/v1/collaboration/projects/${projectId}/members`
+    ),
+  inviteProjectMember: (projectId: string, email: string, role: string) =>
+    apiJson<any>(`/api/v1/collaboration/projects/${projectId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    }),
+  removeProjectMember: (projectId: string, memberUserId: string) =>
+    apiJson(`/api/v1/collaboration/projects/${projectId}/members/${memberUserId}`, {
+      method: 'DELETE',
+    }),
 };
 
 export const adminOpsApi = {
   stats: () => apiJson<any>('/api/v1/admin/system/stats'),
   metrics: () => apiJson<any>('/api/v1/admin/system/metrics'),
+  queues: () => apiJson<any>('/api/v1/admin/system/queues'),
+  benchmark: () => apiJson<any>('/api/v1/admin/system/benchmark'),
   recover: (staleMinutes = 30) =>
     apiJson<any>(`/api/v1/admin/system/recover?stale_minutes=${staleMinutes}`, { method: 'POST' }),
   projects: () => apiJson<{ projects: any[] }>('/api/v1/admin/system/projects'),

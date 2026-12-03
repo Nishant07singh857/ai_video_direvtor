@@ -163,3 +163,33 @@ async def get_security_audit_log(
             for ev in rows
         ]
     }
+
+
+@router.get("/queues")
+async def get_worker_queue_topology(current_user: User = Depends(get_current_user)):
+    """Inspect separated Celery worker queue topology and task routing (Phase 47)."""
+    from app.workers import WORKER_QUEUE_TOPOLOGY, celery_app
+    from app.core.config import settings
+
+    return {
+        "celery_enabled": bool(settings.CELERY_ENABLED),
+        "default_queue": celery_app.conf.task_default_queue,
+        "queues": WORKER_QUEUE_TOPOLOGY,
+        "task_routes": celery_app.conf.task_routes,
+    }
+
+
+@router.get("/deployment-check")
+async def get_deployment_readiness(current_user: User = Depends(get_current_user)):
+    """Audit runtime environment and production readiness checks (Phase 48)."""
+    from app.core.config import settings
+
+    return settings.validate_production_config()
+
+
+@router.get("/benchmark")
+async def run_system_performance_benchmark(current_user: User = Depends(get_current_user)):
+    """Execute on-demand multi-scale timeline compiler & AI throughput benchmark (Phase 43)."""
+    from app.services.performance_suite import run_performance_benchmark
+
+    return run_performance_benchmark()

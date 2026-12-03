@@ -1,15 +1,60 @@
 import os
 import shutil
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 
 router = APIRouter()
+
+
+@router.get("/health/live")
+async def liveness_probe():
+    """Kubernetes / Docker liveness probe."""
+    return {"status": "alive", "app": settings.APP_NAME, "environment": settings.ENVIRONMENT}
+
+
+@router.get("/health/ready")
+async def readiness_probe(db: AsyncSession = Depends(get_db)):
+    """Deployment readiness probe: verifies DB, writable media storage, and FFmpeg binary."""
+    db_ok = False
+    try:
+        await db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    storage_ok = False
+    try:
+        root = Path(settings.MEDIA_STORAGE_ROOT).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        probe_file = root / ".readiness_probe"
+        probe_file.write_text("ok", encoding="utf-8")
+        probe_file.unlink(missing_ok=True)
+        storage_ok = True
+    except Exception:
+        storage_ok = False
+
+    ffmpeg_path = settings.FFMPEG_PATH or shutil.which("ffmpeg")
+    ffmpeg_ok = bool(ffmpeg_path and os.path.isfile(ffmpeg_path))
+
+    ready = db_ok and storage_ok
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "checks": {
+            "database": db_ok,
+            "storage": storage_ok,
+            "ffmpeg": ffmpeg_ok,
+        },
+        "environment": settings.ENVIRONMENT,
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
 
 
 @router.get("/health")

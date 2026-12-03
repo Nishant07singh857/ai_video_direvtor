@@ -78,6 +78,50 @@ services:
       - ../backend:/app/backend
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
+  worker-render:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: ai-video-director-worker-render
+    restart: always
+    environment:
+      - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
+      - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY}
+      - CELERY_ENABLED=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../backend:/app/backend
+    command: celery -A app.workers:celery_app worker --loglevel=info --queues=render_gpu,rendering
+
+  worker-ai:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: ai-video-director-worker-ai
+    restart: always
+    environment:
+      - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
+      - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY}
+      - CELERY_ENABLED=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../backend:/app/backend
+    command: celery -A app.workers:celery_app worker --loglevel=info --queues=ai_analysis
+
   frontend:
     build:
       context: ..

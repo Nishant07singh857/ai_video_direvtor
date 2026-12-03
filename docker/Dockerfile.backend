@@ -3,10 +3,11 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV PYTHONPATH=/app:/app/backend
 
-# Install system dependencies
+# Install system dependencies including FFmpeg for media analysis & rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
+    ffmpeg \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,6 +23,9 @@ WORKDIR /app/backend
 
 # Expose port
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8000/api/v1/health/live || exit 1
 
 # Run the application
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

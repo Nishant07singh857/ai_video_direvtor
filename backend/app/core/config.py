@@ -86,6 +86,25 @@ class Settings(BaseSettings):
             if "*" in self.cors_origins:
                 raise ValueError("Wildcard CORS is not allowed in production")
 
+    def validate_production_config(self) -> dict[str, object]:
+        """Audit runtime settings against production deployment safety rules."""
+        import shutil
+        checks = {
+            "secret_key_strong": bool(self.SECRET_KEY and len(self.SECRET_KEY) >= 32 and not self.SECRET_KEY.startswith("dev-only-")),
+            "debug_disabled": not bool(self.DEBUG),
+            "postgres_configured": "postgresql" in str(self.DATABASE_URL).lower(),
+            "redis_configured": str(self.REDIS_URL).lower().startswith(("redis://", "rediss://")),
+            "cors_restricted": "*" not in self.cors_origins and len(self.cors_origins) > 0,
+            "ffmpeg_present": bool(self.FFMPEG_PATH or shutil.which("ffmpeg")),
+        }
+        return {
+            "environment": self.ENVIRONMENT,
+            "production_ready": all(checks.values()),
+            "checks": checks,
+            "celery_enabled": bool(self.CELERY_ENABLED),
+            "storage_provider": self.STORAGE_PROVIDER,
+        }
+
 
 @lru_cache
 def get_settings() -> Settings:

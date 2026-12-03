@@ -67,6 +67,62 @@ async def require_superuser(
     return current_user
 
 
+ROLE_RANK = {
+    "viewer": 1,
+    "reviewer": 2,
+    "editor": 3,
+    "admin": 4,
+    "owner": 5,
+}
+
+
+async def resolve_project_role(
+    project_id: UUID,
+    user_id: UUID,
+    db: AsyncSession,
+) -> tuple[Optional[Project], Optional[str]]:
+    """Resolve effective project role for an owner or invited collaborator."""
+    from app.models.collaboration import ProjectCollaborator
+
+    project = (
+        await db.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if project is None:
+        return None, None
+    if project.user_id == user_id:
+        return project, "owner"
+
+    collab = (
+        await db.execute(
+            select(ProjectCollaborator).where(
+                ProjectCollaborator.project_id == project_id,
+                ProjectCollaborator.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if collab is None:
+        return project, None
+    return project, str(collab.role).lower()
+
+
+async def require_project_role(
+    project_id: UUID,
+    user_id: UUID,
+    db: AsyncSession,
+    min_role: str = "viewer",
+) -> tuple[Project, str]:
+    """Require at least `min_role` on `project_id` (404 for non-members, 403 for insufficient role)."""
+    project, role = await resolve_project_role(project_id, user_id, db)
+    if project is None or role is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if ROLE_RANK.get(role, 0) < ROLE_RANK.get(min_role, 1):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Requires {min_role} role or higher (current: {role})",
+        )
+    return project, role
+
+
 async def get_owned_project(
     project_id: UUID,
     db: AsyncSession = Depends(get_db),

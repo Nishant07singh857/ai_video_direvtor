@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -22,6 +22,13 @@ class PipelineRunRequest(BaseModel):
     model_type: str = "RANKING"
     version: Optional[str] = None
     dataset_filename: Optional[str] = None
+    l2_reg: float = Field(0.05, ge=0.0, le=100.0)
+
+
+class PredictRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    model_type: str = "RANKING"
+    features: Dict[str, Any]
 
 
 @router.get("/models")
@@ -44,9 +51,11 @@ async def run_pipeline(
         model_type=req.model_type,
         version=req.version,
         dataset_filename=req.dataset_filename,
+        owner_id=str(current_user.id),
+        l2_reg=req.l2_reg,
     )
     return {
-        "status": "Pipeline registered model in SHADOW status.",
+        "status": f"Pipeline finished in {record['status']} status.",
         "model": record,
     }
 
@@ -58,3 +67,25 @@ async def promote_model(
     db: AsyncSession = Depends(get_db),
 ):
     return {"status": "promoted", "model": await trainer.promote_model(db, model_id)}
+
+
+@router.post("/models/{model_id}/rollback")
+async def rollback_model(
+    model_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return {"status": "rolled_back", "model": await trainer.rollback_model(db, model_id)}
+
+
+@router.post("/predict")
+async def predict_with_model(
+    body: PredictRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await trainer.score_features(
+        db,
+        model_type=body.model_type,
+        features=body.features,
+    )
