@@ -221,11 +221,17 @@ export default function AdminOperationsPage() {
                 FFmpeg: {caps?.ffmpeg_available ? 'Ready' : 'Missing'}
               </span>
               {caps?.hardware_encoders &&
-                Object.entries(caps.hardware_encoders).map(([enc, ok]) => (
-                  <span key={enc} className={`director-badge ${ok ? 'good' : ''}`}>
-                    {enc}: {ok ? 'Supported' : 'N/A'}
-                  </span>
-                ))}
+                Object.entries(caps.hardware_encoders).map(([enc, ok]) => {
+                  const compiled = Boolean(caps?.compiled_encoders?.[enc]);
+                  return (
+                    <span key={enc} className={`director-badge ${ok ? 'good' : ''}`}>
+                      {enc}: {ok ? 'Active GPU' : compiled ? 'Compiled (No GPU)' : 'N/A'}
+                    </span>
+                  );
+                })}
+              {caps?.fallback_encoder && (
+                <span className="director-badge">Fallback: {caps.fallback_encoder}</span>
+              )}
             </div>
             {metrics?.top_routes?.length > 0 && (
               <div className="space-y-1 text-xs border-t border-[#29313b] pt-3">

@@ -661,14 +661,41 @@ async def cancel_job_endpoint(
     return {"status": "cancelled", "job_id": str(job_id)}
 
 
+def _test_hw_encoder_usable(ffmpeg_bin: str, encoder: str) -> bool:
+    """Verify runtime hardware device initialization via a 1-frame null mux test."""
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-y",
+                "-f", "lavfi",
+                "-i", "color=c=black:s=64x64:d=0.04",
+                "-frames:v", "1",
+                "-c:v", encoder,
+                "-f", "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 @functools.lru_cache(maxsize=1)
 def _probe_ffmpeg_encoders() -> Dict[str, Any]:
     ffmpeg_bin = shutil.which(settings.FFMPEG_PATH or "ffmpeg")
     if not ffmpeg_bin:
+        empty = {"nvenc": False, "qsv": False, "amf": False, "videotoolbox": False}
         return {
             "ffmpeg_available": False,
-            "hardware_encoders": {"nvenc": False, "qsv": False, "amf": False, "videotoolbox": False},
+            "compiled_encoders": dict(empty),
+            "hardware_encoders": dict(empty),
             "recommended_hwaccel": None,
+            "fallback_encoder": "libx264",
         }
     try:
         proc = subprocess.run(
@@ -681,17 +708,24 @@ def _probe_ffmpeg_encoders() -> Dict[str, Any]:
     except Exception:
         out = ""
 
-    hw = {
-        "nvenc": "h264_nvenc" in out,
-        "qsv": "h264_qsv" in out,
-        "amf": "h264_amf" in out,
-        "videotoolbox": "h264_videotoolbox" in out,
+    codec_map = {
+        "nvenc": "h264_nvenc",
+        "qsv": "h264_qsv",
+        "amf": "h264_amf",
+        "videotoolbox": "h264_videotoolbox",
     }
-    recommended = next((k for k, v in hw.items() if v), None)
+    compiled = {k: (codec in out) for k, codec in codec_map.items()}
+    usable = {
+        k: (compiled[k] and _test_hw_encoder_usable(ffmpeg_bin, codec))
+        for k, codec in codec_map.items()
+    }
+    recommended = next((k for k, v in usable.items() if v), None)
     return {
         "ffmpeg_available": True,
-        "hardware_encoders": hw,
+        "compiled_encoders": compiled,
+        "hardware_encoders": usable,
         "recommended_hwaccel": recommended,
+        "fallback_encoder": "libx264",
     }
 
 

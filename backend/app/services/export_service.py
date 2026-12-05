@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 
 from app.core import database
 from app.services.storage import get_storage_service
-from app.services.preview_service import build_db_progress_callback
+from app.services.preview_service import execute_cached_or_hw_fallback_render
 from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPreset, RenderJobType, RenderJobStatus, MediaAsset
 from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer
 from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, ResolvedClip
@@ -195,7 +195,7 @@ class ExportService:
                 output_storage_key = f"projects/{render_job.project_id}/renders/{render_job.id}/export.mp4"
                 output_path = self._storage.get_path(output_storage_key)
 
-                # Get export settings from preset
+                # Get export settings from preset (use usable runtime GPU hwaccel if available)
                 export_settings = {
                     "width": preset.width,
                     "height": preset.height,
@@ -210,51 +210,29 @@ class ExportService:
                     "audio_sample_rate": 48000,
                     "container": preset.container,
                 }
-                # Compile FFmpeg command
-                compile_result = self._compiler.compile(
-                    timeline_json=canonical_timeline,
-                    resolved_clips=resolved_clips,
-                    output_settings=export_settings,
-                )
+                try:
+                    from app.api.rendering import _probe_ffmpeg_encoders
+                    caps = _probe_ffmpeg_encoders()
+                    if not export_settings.get("hwaccel") and caps.get("recommended_hwaccel"):
+                        export_settings["hwaccel"] = caps["recommended_hwaccel"]
+                except Exception:
+                    pass
 
-                # Store FFmpeg command
-                render_job.ffmpeg_cmd = " ".join([
-                    "ffmpeg", "-y",
-                    *[opt for clip_opts in compile_result.ffmpeg_inputs.input_options for opt in clip_opts],
-                    *[f"-i {inp}" for inp in compile_result.ffmpeg_inputs.inputs],
-                    f"-filter_complex {compile_result.ffmpeg_inputs.filter_complex}",
-                    *compile_result.ffmpeg_inputs.output_mapping,
-                    *compile_result.ffmpeg_inputs.output_options,
-                    output_path,
-                ])
-                await db.commit()
-
-                renderer = create_ffmpeg_renderer(
-                    settings.FFMPEG_PATH or "ffmpeg",
-                    settings.FFPROBE_PATH or "ffprobe",
-                )
-                self._renderer = renderer
-
-                progress_wrapper = build_db_progress_callback(
+                # Execute cached hit or FFmpeg export with automatic software fallback
+                result = await execute_cached_or_hw_fallback_render(
                     db=db,
+                    storage=self._storage,
+                    compiler=self._compiler,
+                    service_obj=self,
                     render_job=render_job,
-                    renderer=renderer,
-                    external_callback=progress_callback,
-                )
-
-                # Execute render
-                result = await renderer.render(
-                    inputs=compile_result.ffmpeg_inputs.inputs,
-                    input_options=compile_result.ffmpeg_inputs.input_options,
-                    filter_complex=compile_result.ffmpeg_inputs.filter_complex,
-                    output_mapping=compile_result.ffmpeg_inputs.output_mapping,
-                    output_options=compile_result.ffmpeg_inputs.output_options,
+                    timeline=timeline,
+                    canonical_timeline=canonical_timeline,
+                    resolved_clips=resolved_clips,
+                    render_settings=export_settings,
+                    job_type_label=f"export:{preset.id}",
+                    output_storage_key=output_storage_key,
                     output_path=output_path,
-                    total_duration=compile_result.total_duration,
-                    progress_callback=progress_wrapper,
-                    db=None,
-                    job_id=None,
-                    render_job=None,
+                    progress_callback=progress_callback,
                 )
 
                 if result.success:

@@ -5,9 +5,13 @@ Handles fast, low-resolution preview renders.
 
 import uuid
 import os
+import json
 import time
+import shutil
+import hashlib
 import asyncio
 import logging
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, UTC
 from dataclasses import dataclass
@@ -16,7 +20,8 @@ from sqlalchemy import select, update
 
 from app.core import database
 from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPreset, RenderJobType, RenderJobStatus, MediaAsset
-from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer
+from app.models.rendering import RenderCache
+from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer, RenderResult
 from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, ResolvedClip
 from video_engine.rendering.preview import get_preview_settings
 from app.services.storage import get_storage_service
@@ -24,6 +29,170 @@ from app.core.timeline import normalize_timeline, validate_timeline
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def compute_render_cache_key(
+    job_type: str,
+    timeline_json: Dict[str, Any],
+    render_settings: Dict[str, Any],
+) -> str:
+    """Compute a deterministic cache key across job type, timeline state, and output profile."""
+    payload = {
+        "job_type": job_type,
+        "timeline": timeline_json,
+        "settings": render_settings,
+    }
+    encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def execute_cached_or_hw_fallback_render(
+    *,
+    db,
+    storage,
+    compiler: TimelineCompiler,
+    service_obj,
+    render_job: RenderJob,
+    timeline: Timeline,
+    canonical_timeline: Dict[str, Any],
+    resolved_clips: List[ResolvedClip],
+    render_settings: Dict[str, Any],
+    job_type_label: str,
+    output_storage_key: str,
+    output_path: str,
+    progress_callback: Optional[callable] = None,
+) -> RenderResult:
+    """Serve valid RenderCache hits or execute FFmpeg with hardware->software fallback."""
+    cache_key = compute_render_cache_key(job_type_label, canonical_timeline, render_settings)
+    renderer = create_ffmpeg_renderer(
+        settings.FFMPEG_PATH or "ffmpeg",
+        settings.FFPROBE_PATH or "ffprobe",
+    )
+    service_obj._renderer = renderer
+
+    # 1. Check valid RenderCache hit
+    cached_row = (
+        await db.execute(
+            select(RenderCache)
+            .where(
+                RenderCache.project_id == render_job.project_id,
+                RenderCache.timeline_id == timeline.id,
+                RenderCache.cache_key == cache_key,
+                RenderCache.is_valid.is_(True),
+            )
+            .order_by(RenderCache.updated_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if cached_row:
+        src_path = storage.get_path(cached_row.storage_key)
+        if await asyncio.to_thread(os.path.isfile, src_path):
+            src_size = await asyncio.to_thread(os.path.getsize, src_path)
+            if src_size > 0:
+                await asyncio.to_thread(Path(output_path).parent.mkdir, parents=True, exist_ok=True)
+                if os.path.abspath(src_path) != os.path.abspath(output_path):
+                    await asyncio.to_thread(shutil.copy2, src_path, output_path)
+                meta = await renderer._probe_output(output_path)
+                if meta.get("has_video") and (meta.get("duration") or 0) > 0:
+                    render_job.ffmpeg_cmd = f"CACHE_HIT:{cache_key[:16]}"
+                    await db.commit()
+                    return RenderResult(
+                        success=True,
+                        output_path=output_path,
+                        duration=meta["duration"],
+                        file_size=src_size,
+                        width=meta.get("width"),
+                        height=meta.get("height"),
+                        fps=meta.get("fps"),
+                        video_codec=meta.get("video_codec"),
+                        audio_codec=meta.get("audio_codec"),
+                        bitrate=meta.get("bitrate"),
+                        ffmpeg_cmd=render_job.ffmpeg_cmd,
+                    )
+
+    # 2. Cache miss -> run FFmpeg (trying usable hwaccel if configured, falling back to CPU libx264)
+    attempt_configs: List[Dict[str, Any]] = [dict(render_settings)]
+    if render_settings.get("hwaccel"):
+        sw_fallback = dict(render_settings)
+        sw_fallback["hwaccel"] = None
+        if str(sw_fallback.get("video_codec", "")).endswith(("_nvenc", "_qsv", "_amf", "_videotoolbox")):
+            sw_fallback["video_codec"] = "libx264"
+        attempt_configs.append(sw_fallback)
+
+    result: Optional[RenderResult] = None
+    for idx, cfg in enumerate(attempt_configs):
+        compile_result = compiler.compile(
+            timeline_json=canonical_timeline,
+            resolved_clips=resolved_clips,
+            output_settings=cfg,
+        )
+        render_job.ffmpeg_cmd = " ".join([
+            "ffmpeg", "-y",
+            *[opt for clip_opts in compile_result.ffmpeg_inputs.input_options for opt in clip_opts],
+            *[f"-i {inp}" for inp in compile_result.ffmpeg_inputs.inputs],
+            f"-filter_complex {compile_result.ffmpeg_inputs.filter_complex}",
+            *compile_result.ffmpeg_inputs.output_mapping,
+            *compile_result.ffmpeg_inputs.output_options,
+            output_path,
+        ])
+        await db.commit()
+
+        attempt_renderer = create_ffmpeg_renderer(
+            settings.FFMPEG_PATH or "ffmpeg",
+            settings.FFPROBE_PATH or "ffprobe",
+        )
+        service_obj._renderer = attempt_renderer
+        progress_wrapper = build_db_progress_callback(
+            db=db,
+            render_job=render_job,
+            renderer=attempt_renderer,
+            external_callback=progress_callback,
+        )
+        result = await attempt_renderer.render(
+            inputs=compile_result.ffmpeg_inputs.inputs,
+            input_options=compile_result.ffmpeg_inputs.input_options,
+            filter_complex=compile_result.ffmpeg_inputs.filter_complex,
+            output_mapping=compile_result.ffmpeg_inputs.output_mapping,
+            output_options=compile_result.ffmpeg_inputs.output_options,
+            output_path=output_path,
+            total_duration=compile_result.total_duration,
+            progress_callback=progress_wrapper,
+            db=None,
+            job_id=None,
+            render_job=None,
+        )
+        if result.success or idx == len(attempt_configs) - 1:
+            break
+        logger.warning("Hardware render failed (%s), retrying with software fallback", result.error_message)
+
+    assert result is not None
+    if result.success:
+        existing_cache = (
+            await db.execute(
+                select(RenderCache).where(
+                    RenderCache.project_id == render_job.project_id,
+                    RenderCache.timeline_id == timeline.id,
+                    RenderCache.cache_key == cache_key,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_cache:
+            existing_cache.storage_key = output_storage_key
+            existing_cache.size_bytes = result.file_size
+            existing_cache.is_valid = True
+        else:
+            db.add(
+                RenderCache(
+                    project_id=render_job.project_id,
+                    timeline_id=timeline.id,
+                    cache_key=cache_key,
+                    storage_key=output_storage_key,
+                    size_bytes=result.file_size,
+                    is_valid=True,
+                )
+            )
+        await db.commit()
+    return result
 
 
 def build_db_progress_callback(
@@ -225,54 +394,31 @@ class PreviewService:
                 output_storage_key = f"projects/{render_job.project_id}/renders/{render_job.id}/preview.mp4"
                 output_path = self._storage.get_path(output_storage_key)
 
-                # Get preview settings
+                # Get preview settings (auto-use usable runtime GPU hwaccel if available)
                 preview_settings = get_preview_settings().to_dict()
+                try:
+                    from app.api.rendering import _probe_ffmpeg_encoders
+                    caps = _probe_ffmpeg_encoders()
+                    if not preview_settings.get("hwaccel") and caps.get("recommended_hwaccel"):
+                        preview_settings["hwaccel"] = caps["recommended_hwaccel"]
+                except Exception:
+                    pass
 
-                # Compile FFmpeg command
-                compile_result = self._compiler.compile(
-                    timeline_json=canonical_timeline,
-                    resolved_clips=resolved_clips,
-                    output_settings=preview_settings,
-                )
-
-                # Store FFmpeg command
-                render_job.ffmpeg_cmd = " ".join([
-                    "ffmpeg", "-y",
-                    *[opt for clip_opts in compile_result.ffmpeg_inputs.input_options for opt in clip_opts],
-                    *[f"-i {inp}" for inp in compile_result.ffmpeg_inputs.inputs],
-                    f"-filter_complex {compile_result.ffmpeg_inputs.filter_complex}",
-                    *compile_result.ffmpeg_inputs.output_mapping,
-                    *compile_result.ffmpeg_inputs.output_options,
-                    output_path,
-                ])
-                await db.commit()
-
-                renderer = create_ffmpeg_renderer(
-                    settings.FFMPEG_PATH or "ffmpeg",
-                    settings.FFPROBE_PATH or "ffprobe",
-                )
-                self._renderer = renderer
-
-                progress_wrapper = build_db_progress_callback(
+                # Execute cached hit or FFmpeg render with automatic software fallback
+                result = await execute_cached_or_hw_fallback_render(
                     db=db,
+                    storage=self._storage,
+                    compiler=self._compiler,
+                    service_obj=self,
                     render_job=render_job,
-                    renderer=renderer,
-                    external_callback=progress_callback,
-                )
-
-                # Execute render
-                result = await renderer.render(
-                    inputs=compile_result.ffmpeg_inputs.inputs,
-                    input_options=compile_result.ffmpeg_inputs.input_options,
-                    filter_complex=compile_result.ffmpeg_inputs.filter_complex,
-                    output_mapping=compile_result.ffmpeg_inputs.output_mapping,
-                    output_options=compile_result.ffmpeg_inputs.output_options,
+                    timeline=timeline,
+                    canonical_timeline=canonical_timeline,
+                    resolved_clips=resolved_clips,
+                    render_settings=preview_settings,
+                    job_type_label="preview",
+                    output_storage_key=output_storage_key,
                     output_path=output_path,
-                    total_duration=compile_result.total_duration,
-                    progress_callback=progress_wrapper,
-                    db=None,
-                    job_id=None,
-                    render_job=None,
+                    progress_callback=progress_callback,
                 )
 
                 if result.success:

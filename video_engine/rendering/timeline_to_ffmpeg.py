@@ -660,31 +660,35 @@ class TimelineCompiler:
         """Build FFmpeg output options from settings."""
         opts = []
 
-        # Hardware acceleration
+        # Hardware acceleration (avoid passing software default "libx264" to hw encoders)
         hwaccel = settings.get("hwaccel")
-        if hwaccel == "nvenc":
-            opts.extend(["-c:v", settings.get("video_codec", "h264_nvenc")])
+        req_codec = settings.get("video_codec")
+        hw_codec_map = {
+            "nvenc": "h264_nvenc",
+            "qsv": "h264_qsv",
+            "amf": "h264_amf",
+            "videotoolbox": "h264_videotoolbox",
+        }
+        if hwaccel in hw_codec_map:
+            hw_codec = hw_codec_map[hwaccel] if not req_codec or req_codec == "libx264" else req_codec
+            opts.extend(["-c:v", hw_codec])
             if settings.get("video_bitrate"):
                 opts.extend(["-b:v", settings["video_bitrate"]])
-            else:
+            elif hwaccel == "nvenc":
                 opts.extend(["-cq", str(settings.get("crf", 23))])
-            opts.extend(["-preset", settings.get("preset", "p4")])
-        elif hwaccel == "qsv":
-            opts.extend(["-c:v", settings.get("video_codec", "h264_qsv")])
-            if settings.get("video_bitrate"):
-                opts.extend(["-b:v", settings["video_bitrate"]])
-            else:
+            elif hwaccel == "qsv":
                 opts.extend(["-global_quality", str(settings.get("crf", 23))])
-            opts.extend(["-preset", settings.get("preset", "medium")])
-        elif hwaccel == "videotoolbox":
-            opts.extend(["-c:v", settings.get("video_codec", "h264_videotoolbox")])
-            if settings.get("video_bitrate"):
-                opts.extend(["-b:v", settings["video_bitrate"]])
+            elif hwaccel == "amf":
+                opts.extend(["-rc", "cqp", "-qp_i", str(settings.get("crf", 23))])
             else:
                 opts.extend(["-q:v", str(settings.get("crf", 50))])
+            if hwaccel == "nvenc":
+                opts.extend(["-preset", settings.get("preset", "p4") if settings.get("preset") not in {None, "ultrafast", "veryfast"} else "p4"])
+            elif hwaccel in {"qsv", "amf"}:
+                opts.extend(["-preset", "balanced" if hwaccel == "amf" else "medium"])
         else:
             # Video codec (software)
-            opts.extend(["-c:v", settings.get("video_codec", "libx264")])
+            opts.extend(["-c:v", req_codec or "libx264"])
 
             # CRF or bitrate
             if settings.get("video_bitrate"):

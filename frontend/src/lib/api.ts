@@ -1093,9 +1093,13 @@ export const nleAdvancedApi = {
       body: JSON.stringify(payload),
     }),
   renderCapabilities: () =>
-    apiJson<{ ffmpeg_available: boolean; hardware_encoders: Record<string, boolean>; recommended_hwaccel: string | null }>(
-      '/api/v1/rendering/capabilities'
-    ),
+    apiJson<{
+      ffmpeg_available: boolean;
+      hardware_encoders: Record<string, boolean>;
+      compiled_encoders?: Record<string, boolean>;
+      recommended_hwaccel: string | null;
+      fallback_encoder?: string;
+    }>('/api/v1/rendering/capabilities'),
   autoShorts: (timeline_id: string, platform = 'youtube_shorts', max_clips = 3, max_seconds = 45) =>
     apiJson<{ shorts: any[]; count: number }>('/api/v1/social-ai/auto-shorts', {
       method: 'POST',

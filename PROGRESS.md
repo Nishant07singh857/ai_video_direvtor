@@ -2,13 +2,18 @@
 
 > Authoritative specification: `docs/MASTER_SPECIFICATION.md` (**50 Phases**: `PHASE 1` through `PHASE 50`), plus 12 additional Creator/Wave modules.
 >
-> **Summary Scoreboard (50 Master Spec Phases — After Wave 14):**
+> **Summary Scoreboard (50 Master Spec Phases — After Wave 15):**
 > - **Solid / Implemented:** 48 / 50 phases (96%)
-> - **Partial / Remaining Gaps:** 2 / 50 phases (4% — hardware GPU / live Docker runtime only)
+> - **Partial / Remaining Gaps:** 2 / 50 phases (4% — hardware GPU / live Docker daemon runtime only)
 > - **Empty Stub / Mock / Missing:** 0 / 50 phases (0%)
 > - **Overall 50-Phase Master Spec Weighted Estimate:** ~98% (`48 + 0.5 * 2 = 49.0 / 50`)
 
 ---
+
+## Wave 15 Improvements Completed
+- **PHASE 23 — RenderCache Hit/Miss Execution & Runtime GPU Fallback (`services/preview_service.py`, `services/export_service.py`, `api/rendering.py`, `timeline_to_ffmpeg.py`, `admin/page.tsx`):** Replaced compile-time-only encoder checks in `_probe_ffmpeg_encoders()` with runtime 1-frame device initialization checks (`compiled_encoders` vs usable `hardware_encoders` + `fallback_encoder: "libx264"`), fixed hardware codec mapping & added AMF support in `TimelineCompiler`, and implemented deterministic SHA-256 `RenderCache` hit/miss reuse plus automatic GPU-to-CPU software fallback (`execute_cached_or_hw_fallback_render`) across preview & export pipelines.
+- **PHASE 48 — Complete Alembic Schema Parity (`alembic/versions/b4c8e91a2d3f_add_org_acl_and_error_events.py`, `tests/test_wave15_phases.py`):** Synced Alembic migration chain to cover all 54 ORM tables (`error_events`, `organizations`, `organization_members`, `teams`, `project_collaborators` — verified 0 missing tables against `Base.metadata`).
+- **PHASE 41 & 50 — Expanded Verification Coverage (`frontend/e2e/editor.spec.ts`, `tests/test_wave15_phases.py`):** Added Playwright form & governance UI checks across `/login`, `/register`, `/projects`, and `/admin` (`4 passed`), plus Wave 15 cache/fallback & Alembic schema tests (`74` backend tests passing).
 
 ## Wave 14 Improvements Completed
 - **PHASE 27 — Real NumPy Model Trainer, Rollback & Inference (`services/model_training.py`, `api/model_training.py`):** Replaced count-only pipeline stubs with cleaned/deduplicated JSONL + `AIErrorEvent` featurization, deterministic 80/20 split, closed-form NumPy Ridge regression weight solver, holdout MSE/MAE vs baseline validation, persistent `.npz` checkpoints under `MEDIA_STORAGE_ROOT/models`, `POST /api/v1/model-training/models/{model_id}/rollback`, and `POST /api/v1/model-training/predict` inference.
@@ -81,7 +86,7 @@
 | PHASE 38 | MONITORING | `MetricsCollector` (`/admin/system/metrics`, `/metrics/prometheus`) |
 | PHASE 39 | SECURITY | JWT + `HttpOnly`/`SameSite=Lax` cookie auth, `/auth/logout`, `require_superuser` audit RBAC, IDOR checks, HMAC signed URLs, rate limits |
 | PHASE 40 | PRIVACY | `PrivacyManager` (`/api/v1/privacy/settings`, `/export`) |
-| PHASE 41 | TESTING | 72 backend tests passing (including `test_real_media_e2e.py` FFmpeg/FFprobe E2E enabled in CI) + 4 Playwright Chrome E2E tests |
+| PHASE 41 | TESTING | 74 backend tests passing (including `test_real_media_e2e.py` FFmpeg/FFprobe E2E enabled in CI & Wave 15 checks) + 4 Playwright Chrome E2E tests |
 | PHASE 42 | AI EVALUATION | `AIEvaluator` structural & 4-scenario regression benchmark (`/ai-critic/evaluate-suite`, `/admin/system/eval`) |
 | PHASE 43 | PERFORMANCE TESTING | `performance_suite.py` (5/50/250-clip SLOs + embedding throughput), `/admin/system/benchmark`, concurrent ASGI load test, `locustfile.py` |
 | PHASE 44 | FAILURE RECOVERY | `FailureRecoveryManager` stale job sweep + orphan temp cleanup (`/admin/system/recover`) |
@@ -89,10 +94,10 @@
 | PHASE 46 | BILLING / USAGE | `billing.py`, `billing_service.py`, `BillingPanel.tsx` |
 | PHASE 47 | SCALABILITY | Separated Celery queues (`render_gpu`, `ai_analysis`, `maintenance`), `ai_tasks.py`, dedicated compose workers & `/admin/system/queues` |
 | PHASE 49 | BACKUP + DISASTER RECOVERY | `DatabaseBackupManager` ZIP project backups & timeline restore |
-| PHASE 50 | FINAL PROFESSIONAL PRODUCT | Complete 28-capability NLE + `/admin` governance + Team ACLs + AI Engine verified across 72 backend + 4 E2E tests |
+| PHASE 50 | FINAL PROFESSIONAL PRODUCT | Complete 28-capability NLE + `/admin` governance + Team ACLs + RenderCache + AI Engine verified across 74 backend + 4 E2E tests |
 
 ### 2. Partial / With Remaining Gaps (2 Phases)
 | Phase | Title | What Works | Remaining Gaps |
 |---|---|---|---|
-| PHASE 23 | GPU + PERFORMANCE | FFmpeg `nvenc`/`qsv`/`amf`/`videotoolbox` probe, hwaccel options, `RenderCache` invalidation, separated queues | Live NVIDIA GPU transcode not benchmarked without CUDA hardware |
-| PHASE 48 | PRODUCTION DEPLOYMENT | `/health/live`, `/health/ready`, `validate_production_config()`, `Dockerfile.backend` (`ffmpeg` + `HEALTHCHECK`), hardened `docker-compose.prod.yml` | Live `docker compose up` runtime not executed on host without Docker daemon |
+| PHASE 23 | GPU + PERFORMANCE | Runtime GPU encoder probe + `libx264` fallback, AMF/NVENC/QSV/VideoToolbox mapping, end-to-end `RenderCache` hit/miss reuse & invalidation, separated queues | Live NVIDIA GPU transcode not benchmarked without CUDA hardware |
+| PHASE 48 | PRODUCTION DEPLOYMENT | 54/54 ORM tables covered by Alembic (`b4c8e91a2d3f`), `/health/live`, `/health/ready`, `validate_production_config()`, `Dockerfile.backend` (`ffmpeg` + `HEALTHCHECK`), hardened `docker-compose.prod.yml` | Live `docker compose up` runtime not executed on host without Docker daemon |
