@@ -23,21 +23,12 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      const response = await authApi.login(email, password);
-      const token = response.data.access_token;
-      
-      // Temporarily set the token in localStorage so authApi.me() uses it
-      localStorage.setItem('access_token', token);
-      
+      await authApi.login(email, password);
       const meResponse = await authApi.me();
-      
-      // Save full auth state
-      setAuth(meResponse.data, token);
-      
+      setAuth(meResponse.data);
       router.push('/projects');
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to login');
-      localStorage.removeItem('access_token');
     } finally {
       setIsLoading(false);
     }

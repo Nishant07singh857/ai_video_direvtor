@@ -473,7 +473,6 @@ class StoryGeneratorService:
     
     def _extract_topics_from_transcripts(self, transcripts: List[TranscriptSegment]) -> List[str]:
         """Extract educational topics from transcript text."""
-        # Simple noun phrase extraction placeholder
         text = " ".join(t.text.lower() for t in transcripts)
         topics = []
         

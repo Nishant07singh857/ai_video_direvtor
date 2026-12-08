@@ -19,7 +19,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./backend/
 COPY video_engine/ ./video_engine/
 
+# Create dedicated non-root user and shared storage directories
+RUN groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser \
+    && mkdir -p /data/media /data/backups \
+    && chown -R appuser:appgroup /app /data
+
 WORKDIR /app/backend
+USER appuser
 
 # Expose port
 EXPOSE 8000

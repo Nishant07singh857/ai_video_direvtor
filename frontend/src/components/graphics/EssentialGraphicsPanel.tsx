@@ -193,26 +193,31 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
     if (!projectId || !activeTimelineId) return;
     setIsSynced(false);
 
+    const payload = {
+      essential_graphics: {
+        text,
+        font,
+        fontSize,
+        color,
+        positionX: positionX / 100,
+        positionY: positionY / 100,
+      },
+      subtitles: {
+        enabled: subtitlesEnabled,
+        style: subtitleStyle,
+        position: subtitlePosition,
+        fontSize: subtitleFontSize,
+        hasBox: subtitleBox,
+      },
+    };
+
     const timeout = setTimeout(() => {
       aiDirectorApi
-        .updateTimeline(projectId, activeTimelineId, {
-          essential_graphics: {
-            text,
-            font,
-            fontSize,
-            color,
-            positionX: positionX / 100,
-            positionY: positionY / 100,
-          },
-          subtitles: {
-            enabled: subtitlesEnabled,
-            style: subtitleStyle,
-            position: subtitlePosition,
-            fontSize: subtitleFontSize,
-            hasBox: subtitleBox,
-          },
+        .updateTimeline(projectId, activeTimelineId, payload)
+        .then(() => {
+          setIsSynced(true);
+          onUpdate?.(payload);
         })
-        .then(() => setIsSynced(true))
         .catch((err) => console.error('Failed to sync graphics/subtitles:', err));
     }, 800);
 
@@ -231,6 +236,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
     subtitlePosition,
     subtitleFontSize,
     subtitleBox,
+    onUpdate,
   ]);
 
   const SUBTITLE_STYLES = [
@@ -248,9 +254,19 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
       await aiDirectorApi.promptEdit(projectId, 'Generate animated viral subtitles with yellow highlight text', activeTimelineId);
       setSubtitlesStatus('Auto-captions generated and synced to timeline!');
       setSubtitlesEnabled(true);
+      onUpdate?.({
+        subtitles: {
+          enabled: true,
+          style: subtitleStyle,
+          position: subtitlePosition,
+          fontSize: subtitleFontSize,
+          hasBox: subtitleBox,
+        },
+      });
     } catch (e: any) {
-      setSubtitlesStatus('Using AI Speech-to-text fallback: Captions ready');
-      setSubtitlesEnabled(true);
+      setSubtitlesEnabled(false);
+      const errMsg = e?.response?.data?.detail || e?.message || 'Caption generation failed';
+      setSubtitlesStatus(`Error: ${errMsg}`);
     } finally {
       setGeneratingSubtitles(false);
     }
@@ -638,7 +654,11 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 {generatingSubtitles ? 'Transcribing...' : 'Generate Auto Captions'}
               </button>
               {subtitlesStatus && (
-                <div className="text-[10px] text-primary-300 font-mono pt-1">
+                <div
+                  className={`text-[10px] font-mono pt-1 ${
+                    subtitlesStatus.startsWith('Error:') ? 'text-rose-400' : 'text-primary-300'
+                  }`}
+                >
                   {subtitlesStatus}
                 </div>
               )}

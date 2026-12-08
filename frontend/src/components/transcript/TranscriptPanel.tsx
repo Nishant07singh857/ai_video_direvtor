@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Loader2, Scissors, RefreshCw, AlertCircle, Sparkles, Volume2 } from 'lucide-react';
-import { analysisApi, editingApi } from '@/lib/api';
+import { analysisApi, editingApi, analyzeSmartCuts } from '@/lib/api';
 
 export interface TranscriptWord {
   id: string;
@@ -59,33 +59,42 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     }
   }, [initialWords, mediaId]);
 
-  // Parse raw backend transcript segments into granular words
+  // Use real Whisper word timings when provided; otherwise emit segment-level entries honestly without fabricating word timings
   const parseSegmentsToWords = useCallback((segments: any[]): TranscriptWord[] => {
     const parsedWords: TranscriptWord[] = [];
 
     segments.forEach((seg, segIdx) => {
+      if (Array.isArray(seg.words) && seg.words.length > 0) {
+        seg.words.forEach((wObj: any, wIdx: number) => {
+          const wordText = String(wObj.word ?? wObj.text ?? '').trim();
+          if (!wordText) return;
+          const cleanWord = wordText.toLowerCase().replace(/[^a-z0-9']/g, '');
+          parsedWords.push({
+            id: `${seg.id || segIdx}_${wIdx}`,
+            text: wordText,
+            start: Number(Number(wObj.start ?? seg.start_time ?? seg.start ?? 0).toFixed(2)),
+            end: Number(Number(wObj.end ?? seg.end_time ?? seg.end ?? 0).toFixed(2)),
+            isFiller: COMMON_FILLERS.has(cleanWord),
+            speakerId: seg.speaker_id,
+            confidence: wObj.probability ?? seg.confidence,
+          });
+        });
+        return;
+      }
+
       const segText = (seg.text || '').trim();
       if (!segText) return;
-
-      const segWords = segText.split(/\s+/).filter(Boolean);
-      const totalSegDuration = Math.max(0.1, (seg.end_time || 0) - (seg.start_time || 0));
-      const wordDuration = totalSegDuration / Math.max(1, segWords.length);
-
-      segWords.forEach((w: string, wIdx: number) => {
-        const cleanWord = w.toLowerCase().replace(/[^a-z0-9']/g, '');
-        const isFiller = COMMON_FILLERS.has(cleanWord);
-        const wStart = (seg.start_time || 0) + (wIdx * wordDuration);
-        const wEnd = wStart + wordDuration;
-
-        parsedWords.push({
-          id: `${seg.id || segIdx}_${wIdx}`,
-          text: w,
-          start: Number(wStart.toFixed(2)),
-          end: Number(wEnd.toFixed(2)),
-          isFiller,
-          speakerId: seg.speaker_id,
-          confidence: seg.confidence,
-        });
+      const segStart = Number(seg.start_time ?? seg.start ?? 0);
+      const segEnd = Math.max(segStart, Number(seg.end_time ?? seg.end ?? segStart));
+      const cleanSeg = segText.toLowerCase().replace(/[^a-z0-9']/g, '');
+      parsedWords.push({
+        id: `${seg.id || segIdx}_seg`,
+        text: segText,
+        start: Number(segStart.toFixed(2)),
+        end: Number(segEnd.toFixed(2)),
+        isFiller: COMMON_FILLERS.has(cleanSeg),
+        speakerId: seg.speaker_id,
+        confidence: seg.confidence,
       });
     });
 
@@ -201,17 +210,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       setTimeout(() => setCutMessage(null), 3000);
     } catch (err: any) {
       console.error('Cut failed:', err);
-      // Even if backend editing endpoint fails or is in mock mode, allow fallback to onDeleteSegment
-      if (onDeleteSegment) {
-        onDeleteSegment(minStart, maxEnd);
-        setWords((prev) => prev.filter((w) => !selectedWordIds.has(w.id)));
-        setSelectedWordIds(new Set());
-        setCutMessage(`Cut locally applied [${minStart.toFixed(1)}s - ${maxEnd.toFixed(1)}s]`);
-        setTimeout(() => setCutMessage(null), 3000);
-      } else {
-        const msg = err.response?.data?.detail || err.message || 'Cut operation failed';
-        setError(msg);
-      }
+      const msg = err?.response?.data?.detail || err?.message || 'Cut operation failed';
+      setError(msg);
     } finally {
       setIsCutting(false);
     }
@@ -230,16 +230,49 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     }
   };
 
-  // Quick action: Remove silences
-  const handleRemoveSilences = () => {
-    const silenceWords = words.filter((w) => w.isSilence);
-    if (silenceWords.length === 0) return;
+  // Quick action: Detect real silence intervals from FFmpeg SmartCut and select them
+  const handleRemoveSilences = async () => {
+    const existingSilences = words.filter((w) => w.isSilence);
+    if (existingSilences.length > 0) {
+      setSelectedWordIds(new Set(existingSilences.map((w) => w.id)));
+      onRemoveSilences?.();
+      return;
+    }
 
-    const silenceIds = new Set(silenceWords.map((w) => w.id));
-    setSelectedWordIds(silenceIds);
+    if (!mediaId) {
+      setError('Select a media asset to detect silence intervals.');
+      return;
+    }
 
-    if (onRemoveSilences) {
-      onRemoveSilences();
+    setError(null);
+    setIsLoading(true);
+    try {
+      const analysis = await analyzeSmartCuts(mediaId);
+      const regions = Array.isArray(analysis?.silence_regions) ? analysis.silence_regions : [];
+      if (regions.length === 0) {
+        setCutMessage('No silent segments detected in this media asset.');
+        setTimeout(() => setCutMessage(null), 3000);
+        return;
+      }
+
+      const silenceItems: TranscriptWord[] = regions.map((r, idx) => ({
+        id: `silence_${idx}_${r.start.toFixed(2)}`,
+        text: `[silence ${r.duration.toFixed(1)}s]`,
+        start: Number(r.start.toFixed(2)),
+        end: Number(r.end.toFixed(2)),
+        isSilence: true,
+      }));
+
+      setWords((prev) => {
+        const nonSilence = prev.filter((w) => !w.isSilence);
+        return [...nonSilence, ...silenceItems].sort((a, b) => a.start - b.start);
+      });
+      setSelectedWordIds(new Set(silenceItems.map((s) => s.id)));
+      onRemoveSilences?.();
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Failed to detect silence segments');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -290,8 +323,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </button>
 
           <button
-            onClick={handleRemoveSilences}
-            disabled={words.length === 0 || isLoading}
+            onClick={() => void handleRemoveSilences()}
+            disabled={(!mediaId && words.length === 0) || isLoading}
             className="px-2.5 py-1 bg-emerald-900/40 hover:bg-emerald-800/60 text-emerald-300 border border-emerald-700/50 rounded text-xs font-medium transition-colors disabled:opacity-40"
           >
             Select Silences

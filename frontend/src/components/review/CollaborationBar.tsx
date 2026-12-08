@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, Shield, Trash2, Unlock, UserPlus, Users } from 'lucide-react';
-import { nleAdvancedApi } from '@/lib/api';
+import { getApiBaseUrl, nleAdvancedApi } from '@/lib/api';
 
 interface CollaborationBarProps {
   projectId: string;
@@ -60,12 +60,12 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
 
   useEffect(() => {
     if (!projectId || typeof window === 'undefined') return;
-    const token = localStorage.getItem('access_token');
-    if (!token) return;
 
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
-    const wsBase = apiBase.replace(/^http/i, 'ws').replace(/\/$/, '');
-    const url = `${wsBase}/collaboration/ws/projects/${projectId}?token=${encodeURIComponent(token)}`;
+    const apiBase = getApiBaseUrl().replace(/\/$/, '');
+    const wsOrigin = apiBase.startsWith('http')
+      ? apiBase.replace(/^http/i, 'ws')
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${apiBase}`;
+    const url = `${wsOrigin}/collaboration/ws/projects/${projectId}`;
 
     let ws: WebSocket | null = null;
     try {

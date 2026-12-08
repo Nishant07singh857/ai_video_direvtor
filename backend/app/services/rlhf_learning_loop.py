@@ -204,13 +204,11 @@ class ContinuousLearningEngine:
         else:
             return f"Review configuration for {error_type}. Ensure inputs are valid and restart render with safe preset defaults."
 
-    def trigger_background_retraining(self) -> None:
-        """
-        Placeholder: in a production system this would enqueue a fine-tune job.
-        For now, log a structured entry so operators can see it.
-        """
+    def summarize_pending_corrections(self) -> Dict[str, int]:
+        """Count pending corrections in the JSONL log without claiming automatic model retraining."""
         count = len([e for e in self._read_all() if e.get("status") == "pending_review"])
-        logger.info("RLHF: %d pending corrections available for retraining", count)
+        logger.info("RLHF: %d pending corrections available for offline review/training", count)
+        return {"pending_corrections": count}
 
 
 # Module-level singleton

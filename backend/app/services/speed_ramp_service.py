@@ -1,9 +1,11 @@
 """
 SpeedRampService — apply speed changes and freeze frames using FFmpeg setpts/atempo.
 """
-import asyncio, logging, os, uuid
-from pathlib import Path
-from typing import List, Tuple
+import asyncio, logging, os
+from typing import Tuple
+
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 class SpeedRampService:
@@ -51,7 +53,7 @@ class SpeedRampService:
         vf, af = self.build_speed_filter(speed)
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         cmd = [
-            'ffmpeg', '-y', '-i', input_path,
+            settings.FFMPEG_PATH or 'ffmpeg', '-y', '-i', input_path,
             '-vf', vf, '-af', af,
             '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
             '-c:a', 'aac', output_path
@@ -59,7 +61,7 @@ class SpeedRampService:
         proc = await asyncio.create_subprocess_exec(*cmd,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f'FFmpeg speed ramp failed: {stderr.decode()[-500:]}')
         return output_path
 

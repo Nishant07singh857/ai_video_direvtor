@@ -4,28 +4,17 @@ import { User, Project } from '@/types';
 
 interface AuthState {
   user: User | null;
-  token: string | null;
-  setAuth: (user: User, token: string) => void;
+  setAuth: (user: User) => void;
   clearAuth: () => void;
 }
 
+// Non-sensitive user profile state only. Auth tokens live strictly in HttpOnly cookies.
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({
       user: null,
-      token: null,
-      setAuth: (user, token) => {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('access_token', token);
-        }
-        set({ user, token });
-      },
-      clearAuth: () => {
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('access_token');
-        }
-        set({ user: null, token: null });
-      },
+      setAuth: (user) => set({ user }),
+      clearAuth: () => set({ user: null }),
     }),
     {
       name: 'auth-storage',

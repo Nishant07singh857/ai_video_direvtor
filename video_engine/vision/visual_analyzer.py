@@ -203,15 +203,24 @@ class VisualAnalyzer:
                     except Exception:
                         pass
 
-            # Aggregate shot metrics
-            avg_sharp = np.mean(shot_sharpness) if shot_sharpness else 100.0
-            sharp_lbl = "crisp" if avg_sharp > 200 else ("normal" if avg_sharp > 50 else "blurry")
+            # Aggregate shot metrics (0.0 / unknown when no frames sampled)
+            avg_sharp = float(np.mean(shot_sharpness)) if shot_sharpness else 0.0
+            sharp_lbl = (
+                "unknown" if not shot_sharpness
+                else ("crisp" if avg_sharp > 200 else ("normal" if avg_sharp > 50 else "blurry"))
+            )
 
-            avg_bright = np.mean(shot_brightness) if shot_brightness else 128.0
-            bright_lbl = "dark" if avg_bright < 50 else ("overexposed" if avg_bright > 210 else "good")
+            avg_bright = float(np.mean(shot_brightness)) if shot_brightness else 0.0
+            bright_lbl = (
+                "unknown" if not shot_brightness
+                else ("dark" if avg_bright < 50 else ("overexposed" if avg_bright > 210 else "good"))
+            )
 
-            avg_diff = np.mean(motion_diffs) if motion_diffs else 10.0
-            motion_lbl = "high" if avg_diff > 35 else ("medium" if avg_diff > 15 else ("low" if avg_diff > 5 else "static"))
+            avg_diff = float(np.mean(motion_diffs)) if motion_diffs else 0.0
+            motion_lbl = (
+                "unknown" if not motion_diffs
+                else ("high" if avg_diff > 35 else ("medium" if avg_diff > 15 else ("low" if avg_diff > 5 else "static")))
+            )
 
             # Determine dominant face and smart crop center
             dominant_face = None
@@ -245,8 +254,11 @@ class VisualAnalyzer:
         # Video-level summary
         a_roll = sum(1 for s in shot_results if s.shot_type == "A-ROLL")
         b_roll = sum(1 for s in shot_results if s.shot_type == "B-ROLL")
-        overall_sharp = float(np.mean(sharpness_list)) if sharpness_list else 100.0
-        overall_qual = "high" if overall_sharp > 200 else ("medium" if overall_sharp > 50 else "poor")
+        overall_sharp = float(np.mean(sharpness_list)) if sharpness_list else 0.0
+        overall_qual = (
+            "unknown" if not sharpness_list
+            else ("high" if overall_sharp > 200 else ("medium" if overall_sharp > 50 else "poor"))
+        )
 
         # Global recommended reframe center (median of A-roll face centers, or 0.5)
         a_roll_centers = [s.smart_crop_center_x for s in shot_results if s.shot_type == "A-ROLL"]

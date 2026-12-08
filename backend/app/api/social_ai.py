@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models import Project, User
@@ -42,7 +43,7 @@ class SocialTextRequest(BaseModel):
 
 
 @router.get("/platforms")
-def list_platforms():
+def list_platforms(current_user: User = Depends(get_current_user)):
     return {"platforms": PLATFORMS}
 
 
@@ -53,7 +54,8 @@ async def generate_caption(
 ):
     """Generate a platform-specific social caption."""
     caption = await get_social_ai_engine().generate_caption(body.description, body.platform)
-    return {"caption": caption, "platform": body.platform}
+    mode = "llm" if settings.LLM_ENABLED else "deterministic_formatter"
+    return {"caption": caption, "platform": body.platform, "generation_mode": mode}
 
 
 @router.post("/hashtags")
@@ -63,7 +65,8 @@ async def generate_hashtags(
 ):
     """Generate relevant hashtags for the target social platform."""
     hashtags = await get_social_ai_engine().generate_hashtags(body.description, body.platform)
-    return {"hashtags": hashtags, "platform": body.platform}
+    mode = "llm" if settings.LLM_ENABLED else "keyword_extractor"
+    return {"hashtags": hashtags, "platform": body.platform, "generation_mode": mode}
 
 
 @router.post("/platform-optimize")
@@ -73,7 +76,8 @@ async def platform_optimize(
 ):
     """Return concrete platform-specific editing and publishing tips."""
     tips = await get_social_ai_engine().platform_optimize(body.description, body.platform)
-    return {"tips": tips, "platform": body.platform}
+    mode = "llm" if settings.LLM_ENABLED else "platform_guidelines"
+    return {"tips": tips, "platform": body.platform, "generation_mode": mode}
 
 
 @router.post("/reframe")

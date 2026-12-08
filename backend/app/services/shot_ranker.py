@@ -166,78 +166,66 @@ class ShotRankerService:
         )
     
     def _calculate_quality_score(self, shot: VideoShot, media: Optional[MediaAsset]) -> float:
-        """Technical quality based on available metadata."""
-        score = 0.5  # baseline
-        
-        # Resolution factor (if available)
+        """Deterministic 0..1 technical quality computed strictly from resolution, duration, and confidence."""
+        score = 0.0
         if media and media.width and media.height:
             pixel_count = media.width * media.height
-            # Normalize: 1920x1080 = 0.8, 3840x2160 = 1.0
-            max_pixels = 3840 * 2160
-            score += min(0.3, (pixel_count / max_pixels) * 0.3)
-        
-        # Duration factor - very short shots may be artifacts
-        if shot.duration < 0.5:
-            score -= 0.2
-        elif shot.duration > 2.0:
-            score += 0.1
-        
-        # Confidence from detection
-        if shot.confidence:
-            score = (score + shot.confidence) / 2
-        
-        return max(0.0, min(1.0, score))
-    
+            score += min(0.45, (pixel_count / (3840 * 2160)) * 0.45)
+        dur = float(shot.duration or 0.0)
+        if dur >= 2.0:
+            score += 0.25
+        elif dur >= 0.5:
+            score += 0.15
+        if shot.confidence is not None:
+            score += max(0.0, min(1.0, float(shot.confidence))) * 0.30
+        return round(max(0.0, min(1.0, score)), 4)
+
     async def _calculate_relevance_score(
         self, db: AsyncSession, shot: VideoShot, media: Optional[MediaAsset]
     ) -> float:
-        """Relevance based on position, duration, scene context."""
-        score = 0.5  # baseline
-        
-        # Scene membership boost
+        """Deterministic 0..1 relevance score using real scene-overlap containment query, index, and pacing fit."""
+        score = 0.0
         scenes_result = await db.execute(
             select(VideoScene).where(
                 VideoScene.media_asset_id == shot.media_asset_id,
-                VideoScene.start_time <= shot.start_time,
-                VideoScene.end_time >= shot.end_time,
+                VideoScene.start_time <= shot.end_time,
+                VideoScene.end_time >= shot.start_time,
             )
         )
-        # We'll approximate - in real implementation we'd check overlap
-        score += 0.1
-        
-        # First and last shots often have special relevance (intro/outro)
+        if scenes_result.scalars().all():
+            score += 0.35
         if shot.shot_index == 0:
-            score += 0.15  # hook potential
-        elif shot.shot_index > 10:  # assuming reasonable shot count
-            ...
-        
-        # Moderate duration shots are often most useful
-        if 2.0 <= shot.duration <= 10.0:
-            score += 0.1
-        
-        return max(0.0, min(1.0, score))
-    
+            score += 0.30
+        elif shot.shot_index <= 10:
+            score += 0.20
+        else:
+            score += 0.10
+        dur = float(shot.duration or 0.0)
+        if 2.0 <= dur <= 10.0:
+            score += 0.35
+        elif dur >= 0.5:
+            score += 0.15
+        return round(max(0.0, min(1.0, score)), 4)
+
     async def _calculate_visual_appeal(self, db: AsyncSession, shot: VideoShot) -> float:
-        """Visual appeal based on keyframes and resolution."""
-        score = 0.5
-        
-        # Keyframe count indicates visual interest
+        """Deterministic 0..1 visual score strictly from extracted keyframes and resolution (0.0 if none)."""
         keyframes_result = await db.execute(
             select(Keyframe).where(Keyframe.shot_id == shot.id)
         )
         keyframes = keyframes_result.scalars().all()
-        
-        if keyframes:
-            score += min(0.3, len(keyframes) * 0.1)
-            
-            # Average resolution of keyframes
-            avg_width = sum(k.width for k in keyframes) / len(keyframes)
-            avg_height = sum(k.height for k in keyframes) / len(keyframes)
-            if avg_width * avg_height >= 640 * 360:
-                score += 0.1
-        
-        return max(0.0, min(1.0, score))
-    
+        if not keyframes:
+            return 0.0
+        score = min(0.60, len(keyframes) * 0.20)
+        avg_width = sum((k.width or 0) for k in keyframes) / len(keyframes)
+        avg_height = sum((k.height or 0) for k in keyframes) / len(keyframes)
+        if avg_width * avg_height >= 1280 * 720:
+            score += 0.40
+        elif avg_width * avg_height >= 640 * 360:
+            score += 0.25
+        elif avg_width * avg_height > 0:
+            score += 0.10
+        return round(max(0.0, min(1.0, score)), 4)
+
     async def _calculate_audio_appeal(
         self, db: AsyncSession, shot: VideoShot, media: Optional[MediaAsset]
     ) -> float:

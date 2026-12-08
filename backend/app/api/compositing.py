@@ -8,11 +8,13 @@ Endpoints:
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Union
-from uuid import UUID
 import asyncio
 import io
 import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -20,8 +22,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.models.phase4 import Timeline
+from app.models.project import Project
+from app.models.user import User
+from app.services.media_resolver import _is_under_root
 from app.services.compositing_service import (
     CompositingService,
     apply_blend_mode,
@@ -67,11 +74,13 @@ class PictureInPictureRequest(BaseModel):
 async def render_timeline_preview_frame(timeline: Timeline, time_seconds: float) -> bytes:
     """
     Render a single JPEG frame at time_seconds for the given timeline using FFmpeg.
-    If the timeline has active clips with accessible video media files on disk,
-    the active clip frame is extracted with any chroma-key filters applied.
-    Otherwise, generates a clean 1280x720 video frame using FFmpeg lavfi color source.
+    Requires a playable video media file on disk contained under MEDIA_STORAGE_ROOT.
     """
-    target_clip = None
+    from app.services.storage import get_storage_service
+
+    storage = get_storage_service()
+    storage_root = Path(getattr(storage, "root", None) or settings.MEDIA_STORAGE_ROOT).resolve()
+
     target_source_path = None
     target_offset = 0.0
     chroma_filter = None
@@ -86,32 +95,37 @@ async def render_timeline_preview_frame(timeline: Timeline, time_seconds: float)
             continue
         for clip in track.get("clips", []):
             start = float(clip.get("timeline_start", clip.get("start", 0.0)))
-            end = float(clip.get("timeline_end", clip.get("end", 0.0)))
+            dur = float(clip.get("timeline_duration", clip.get("duration", 0.0)))
+            end = float(clip.get("timeline_end", clip.get("end", start + dur)))
             if start <= time_seconds <= end:
                 source = clip.get("source", {})
-                possible_paths = [
-                    source.get("file_path"),
-                    source.get("storage_key"),
-                    clip.get("file_path"),
-                    clip.get("source_path"),
-                    clip.get("path"),
-                ]
                 found_path = None
-                for p in possible_paths:
-                    if p and os.path.isfile(str(p)):
-                        found_path = str(p)
-                        break
-                if not found_path and source.get("storage_key"):
-                    try:
-                        from app.services.storage import get_storage_service
-                        sp = get_storage_service().get_path(source["storage_key"])
-                        if os.path.isfile(sp):
-                            found_path = sp
-                    except Exception:
-                        pass
+                if source.get("storage_key"):
+                    sp = Path(storage.get_path(source["storage_key"])).resolve()
+                    if _is_under_root(sp, storage_root) and sp.is_file():
+                        found_path = str(sp)
+                if not found_path:
+                    for raw_p in (
+                        source.get("file_path"),
+                        clip.get("file_path"),
+                        clip.get("source_path"),
+                        clip.get("path"),
+                    ):
+                        if not raw_p:
+                            continue
+                        try:
+                            cand = Path(str(raw_p))
+                            if not cand.is_absolute():
+                                cand = (storage_root / cand).resolve()
+                            else:
+                                cand = cand.resolve()
+                            if _is_under_root(cand, storage_root) and cand.is_file():
+                                found_path = str(cand)
+                                break
+                        except (OSError, ValueError):
+                            continue
 
                 if found_path:
-                    target_clip = clip
                     target_source_path = found_path
                     source_start = float(clip.get("source_start", 0.0))
                     target_offset = max(0.0, source_start + (time_seconds - start))
@@ -120,63 +134,43 @@ async def render_timeline_preview_frame(timeline: Timeline, time_seconds: float)
                     if not ck and clip.get("chroma_key_color"):
                         ck = {"color": clip.get("chroma_key_color")}
                     if ck and ck.get("color"):
-                        c = str(ck["color"]).replace("#", "0x")
-                        sim = ck.get("similarity", 0.3)
-                        bl = ck.get("blend", 0.1)
-                        chroma_filter = f"colorkey={c}:{sim}:{bl}"
+                        raw_col = str(ck["color"]).strip()
+                        if re.fullmatch(r"#?[0-9a-fA-F]{6}", raw_col):
+                            c_hex = raw_col.lstrip("#")
+                            sim = max(0.01, min(1.0, float(ck.get("similarity", 0.3))))
+                            bl = max(0.0, min(1.0, float(ck.get("blend", 0.1))))
+                            chroma_filter = f"colorkey=0x{c_hex}:{sim:.3f}:{bl:.3f}"
                     break
         if target_source_path:
             break
 
-    # If valid media file on disk found, extract single frame using FFmpeg
-    if target_source_path:
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{target_offset:.4f}",
-            "-i", target_source_path,
-        ]
-        if chroma_filter:
-            cmd.extend(["-vf", chroma_filter])
-        cmd.extend([
-            "-vframes", "1",
-            "-update", "1",
-            "-f", "image2",
-            "-vcodec", "mjpeg",
-            "pipe:1",
-        ])
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await proc.communicate()
-            if proc.returncode == 0 and stdout:
-                return stdout
-        except Exception:
-            pass
+    if not target_source_path:
+        raise FileNotFoundError("No playable clip media file found for timeline preview")
 
-    # Fallback: Generate 1280x720 JPEG frame via FFmpeg lavfi color source
-    fallback_cmd = [
+    cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi",
-        "-i", "color=c=black:s=1280x720:d=1",
+        "-ss", f"{target_offset:.4f}",
+        "-i", target_source_path,
+    ]
+    if chroma_filter:
+        cmd.extend(["-vf", chroma_filter])
+    cmd.extend([
         "-vframes", "1",
         "-update", "1",
         "-f", "image2",
         "-vcodec", "mjpeg",
         "pipe:1",
-    ]
+    ])
     proc = await asyncio.create_subprocess_exec(
-        *fallback_cmd,
+        *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, _ = await proc.communicate()
-    if stdout:
+    stdout, stderr = await proc.communicate()
+    if proc.returncode == 0 and stdout:
         return stdout
 
-    raise RuntimeError("FFmpeg failed to generate preview frame")
+    raise RuntimeError(f"FFmpeg failed to generate preview frame: {stderr.decode(errors='replace')[-200:]}")
 
 
 
@@ -185,7 +179,7 @@ async def render_timeline_preview_frame(timeline: Timeline, time_seconds: float)
 # ---------------------------------------------------------------------------
 
 @router.get("/", summary="Compositing service info")
-def get_compositing_info():
+def get_compositing_info(current_user: User = Depends(get_current_user)):
     """Return compositing subsystem status."""
     return service.get_info()
 
@@ -194,6 +188,7 @@ def get_compositing_info():
 async def update_clip_blend_mode(
     body: BlendModeRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Apply a blend mode and opacity to a clip on the timeline,
@@ -205,10 +200,11 @@ async def update_clip_blend_mode(
             blend_mode=body.blend_mode,
             opacity=body.opacity,
             db=db,
+            user_id=current_user.id,
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
     except Exception as exc:
@@ -242,6 +238,7 @@ async def update_clip_blend_mode(
 async def create_picture_in_picture(
     body: PictureInPictureRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Apply Picture-in-Picture relationship between an overlay clip and a main clip,
@@ -255,10 +252,11 @@ async def create_picture_in_picture(
             position=body.position,
             size=body.size,
             db=db,
+            user_id=current_user.id,
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
     except Exception as exc:
@@ -274,6 +272,7 @@ async def create_picture_in_picture(
 async def update_clip_chroma_key(
     body: ChromaKeyRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Set chroma key parameters (color, similarity, blend) for a clip on the timeline,
@@ -286,10 +285,11 @@ async def update_clip_chroma_key(
             similarity=body.similarity if body.similarity is not None else 0.3,
             blend=body.blend if body.blend is not None else 0.1,
             db=db,
+            user_id=current_user.id,
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
     except Exception as exc:
@@ -328,6 +328,7 @@ async def get_timeline_preview_frame(
     timeline_id: str,
     time_seconds: float = Query(0.0, ge=0.0, description="Timeline timestamp in seconds"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Render and return a single JPEG frame preview of the specified timeline at time_seconds
@@ -336,19 +337,18 @@ async def get_timeline_preview_frame(
     timeline = None
     try:
         val_uuid = UUID(str(timeline_id))
-        stmt = select(Timeline).where(Timeline.id == val_uuid)
+        stmt = (
+            select(Timeline)
+            .join(Project, Project.id == Timeline.project_id)
+            .where(Timeline.id == val_uuid, Project.user_id == current_user.id)
+        )
         res = await db.execute(stmt)
         timeline = res.scalar_one_or_none()
     except (ValueError, AttributeError):
-        pass
-
-    if not timeline:
-        stmt = select(Timeline)
-        res = await db.execute(stmt)
-        for tl in res.scalars().all():
-            if str(tl.id) == str(timeline_id):
-                timeline = tl
-                break
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid timeline_id UUID",
+        )
 
     if not timeline:
         raise HTTPException(
@@ -358,6 +358,11 @@ async def get_timeline_preview_frame(
 
     try:
         frame_bytes = await render_timeline_preview_frame(timeline, time_seconds)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -371,10 +376,11 @@ async def get_timeline_preview_frame(
 async def get_clip_compositing_endpoint(
     clip_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve compositing and transform parameters for a specified clip."""
     try:
-        comp_data = await get_clip_compositing(clip_id=clip_id, db=db)
+        comp_data = await get_clip_compositing(clip_id=clip_id, db=db, user_id=current_user.id)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

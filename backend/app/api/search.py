@@ -4,42 +4,22 @@ import math
 import re
 from collections import Counter
 from fastapi import APIRouter, Depends, Query, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from pydantic import BaseModel, Field
 import logging
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.core.security import decode_access_token
 from app.models import MediaAsset, Project, TranscriptSegment, User, VideoShot, VideoScene, Keyframe
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["search"])
 
-oauth2_optional = OAuth2PasswordBearer(
-    tokenUrl=f"{settings.API_V1_PREFIX}/auth/login",
-    auto_error=False,
-)
 
-async def get_optional_user(
-    token: Optional[str] = Depends(oauth2_optional),
-    db: AsyncSession = Depends(get_db),
-) -> Optional[User]:
-    if not token:
-        return None
-    subject = decode_access_token(token)
-    if not subject:
-        return None
-    try:
-        user_id = UUID(subject)
-    except (TypeError, ValueError):
-        return None
-    result = await db.execute(select(User).where(User.id == user_id))
-    return result.scalar_one_or_none()
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 # ---------------------------------------------------------------------------
@@ -155,11 +135,10 @@ def _compute_keyword_score(query: str, doc_text: str, all_docs: List[str]) -> fl
 # ---------------------------------------------------------------------------
 
 @router.post("/search/shots", response_model=ShotSearchResponse)
-@router.post("/shots", response_model=ShotSearchResponse)
 async def search_shots(
     payload: ShotSearchRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """
     TASK 10A: Embedding-based / semantic shot search.
@@ -176,9 +155,8 @@ async def search_shots(
             select(VideoShot, MediaAsset.original_filename)
             .join(MediaAsset, MediaAsset.id == VideoShot.media_asset_id)
             .join(Project, Project.id == MediaAsset.project_id)
+            .where(Project.user_id == current_user.id)
         )
-        if current_user:
-            stmt = stmt.where(Project.user_id == current_user.id)
         if payload.project_id is not None:
             stmt = stmt.where(Project.id == payload.project_id)
 
@@ -327,11 +305,10 @@ async def search_shots(
 # ---------------------------------------------------------------------------
 
 @router.post("/search/transcript", response_model=TranscriptSearchResponse)
-@router.post("/transcript", response_model=TranscriptSearchResponse)
 async def search_transcript(
     payload: TranscriptSearchRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ):
     """
     TASK 10B: Transcript text search.
@@ -346,14 +323,14 @@ async def search_transcript(
             select(TranscriptSegment)
             .join(MediaAsset, MediaAsset.id == TranscriptSegment.media_asset_id)
             .join(Project, Project.id == MediaAsset.project_id)
+            .where(Project.user_id == current_user.id)
         )
-        if current_user:
-            stmt = stmt.where(Project.user_id == current_user.id)
         if payload.project_id is not None:
             stmt = stmt.where(Project.id == payload.project_id)
 
         # Exact phrase ILIKE search
-        exact_stmt = stmt.where(TranscriptSegment.text.ilike(f"%{query_str}%"))
+        escaped_q = _escape_like(query_str)
+        exact_stmt = stmt.where(TranscriptSegment.text.ilike(f"%{escaped_q}%", escape="\\"))
         exact_stmt = exact_stmt.order_by(TranscriptSegment.start_time).limit(payload.limit or 10)
         res = await db.execute(exact_stmt)
         segments = res.scalars().all()
@@ -363,7 +340,7 @@ async def search_transcript(
             words = [w for w in query_str.split() if len(w) > 2]
             if words:
                 word_stmt = stmt.where(
-                    or_(*[TranscriptSegment.text.ilike(f"%{w}%") for w in words])
+                    or_(*[TranscriptSegment.text.ilike(f"%{_escape_like(w)}%", escape="\\") for w in words])
                 )
                 word_stmt = word_stmt.order_by(TranscriptSegment.start_time).limit(payload.limit or 10)
                 word_res = await db.execute(word_stmt)
@@ -408,6 +385,7 @@ async def search_video_segments(
     """
     try:
         normalized_query = query.strip().lower()
+        escaped_query = _escape_like(normalized_query)
         stmt = (
             select(VideoShot)
             .join(MediaAsset, MediaAsset.id == VideoShot.media_asset_id)
@@ -415,7 +393,7 @@ async def search_video_segments(
             .join(TranscriptSegment, TranscriptSegment.media_asset_id == MediaAsset.id)
             .where(
                 Project.user_id == current_user.id,
-                TranscriptSegment.text.ilike(f"%{normalized_query}%"),
+                TranscriptSegment.text.ilike(f"%{escaped_query}%", escape="\\"),
             )
         )
         if project_id is not None:
@@ -423,9 +401,32 @@ async def search_video_segments(
         stmt = stmt.order_by(VideoShot.start_time).limit(limit).distinct()
         result = await db.execute(stmt)
         shots = result.scalars().all()
-        
+
+        media_ids = list({s.media_asset_id for s in shots})
+        trans_rows = []
+        if media_ids:
+            t_res = await db.execute(
+                select(TranscriptSegment).where(TranscriptSegment.media_asset_id.in_(media_ids))
+            )
+            trans_rows = t_res.scalars().all()
+
+        all_texts = [t.text for t in trans_rows if t.text] or [normalized_query]
         search_results = []
         for shot in shots:
+            shot_texts = [
+                t.text for t in trans_rows
+                if t.media_asset_id == shot.media_asset_id
+                and t.text
+                and t.start_time <= shot.end_time
+                and t.end_time >= shot.start_time
+            ]
+            if not shot_texts:
+                shot_texts = [
+                    t.text for t in trans_rows
+                    if t.media_asset_id == shot.media_asset_id and t.text
+                ]
+            combined = " ".join(shot_texts)
+            sim = _compute_keyword_score(normalized_query, combined, all_texts) if combined else 0.0
             search_results.append(
                 SearchResult(
                     id=shot.id,
@@ -435,10 +436,10 @@ async def search_video_segments(
                     duration=shot.duration,
                     shot_index=shot.shot_index,
                     confidence=shot.confidence,
-                    similarity=1.0
+                    similarity=sim,
                 )
             )
-            
+        search_results.sort(key=lambda r: r.similarity, reverse=True)
         return SearchResponse(query=query, results=search_results)
         
     except Exception as e:

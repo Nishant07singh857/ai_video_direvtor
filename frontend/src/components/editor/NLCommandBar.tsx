@@ -28,7 +28,8 @@ interface CommandResponse {
   proposed_changes?: string;
   explanation?: string;
   status?: string;
-  diff?: any;
+  diff?: any[];
+  operations?: any[];
 }
 
 const PRESET_PROMPTS = [
@@ -122,23 +123,44 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
         project_id: projectId,
         timeline_id: timelineId,
         command: query,
+        apply: false,
       });
 
       const data = response.data;
-      const explanation = data?.message || (data?.intent?.action 
-        ? `Intent: ${data.intent.action}${data.intent.target ? ` on ${data.intent.target}` : ''}.`
-        : 'Natural language command processed successfully.');
+      const operations = Array.isArray(data?.operations) ? data.operations : [];
+      const jsonPatch = Array.isArray(data?.json_patch) ? data.json_patch : [];
 
-      const proposedChanges = data?.operations?.length 
-        ? `Operations (${data.operations.length}): ${data.operations.map((op: any) => `${op.type || op.op || 'operation'}`).join(', ')}`
-        : (data?.proposed_changes || data?.message || `AI Director prepared adjustments for: "${query}"`);
+      if (operations.length === 0 && jsonPatch.length === 0) {
+        setAiResult(null);
+        setError(
+          data?.message ||
+            `No timeline operations could be generated for "${query}". Try specifying speed, fade/crossfade, trim, or clip delete.`
+        );
+        return;
+      }
+
+      const explanation =
+        data?.message ||
+        (data?.intent?.intent_type
+          ? `Intent: ${data.intent.intent_type}${
+              data.intent.target_elements?.length ? ` on ${data.intent.target_elements.join(', ')}` : ''
+            }.`
+          : 'Proposed edits ready for confirmation.');
+
+      const proposedChanges =
+        operations.length > 0
+          ? `Operations (${operations.length}): ${operations
+              .map((op: any) => `${op.operation_type || op.type || 'edit'}`)
+              .join(', ')}`
+          : `JSON Patch (${jsonPatch.length} operation${jsonPatch.length === 1 ? '' : 's'})`;
 
       setAiResult({
-        message: data?.message || `Prepared changes for: "${query}"`,
+        message: data?.message || proposedChanges,
         proposed_changes: proposedChanges,
-        explanation: explanation,
-        status: data?.status || 'success',
-        diff: data?.json_patch || data?.modified_timeline,
+        explanation,
+        status: 'pending_confirmation',
+        diff: jsonPatch,
+        operations,
       });
     } catch (err: any) {
       console.error('NL command error:', err);
@@ -151,22 +173,41 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
   };
 
   const handleConfirmChanges = async () => {
+    if (!timelineId) {
+      setError('Select or load a timeline before applying edits.');
+      return;
+    }
+    const patchOps = Array.isArray(aiResult?.diff) ? aiResult.diff : [];
+    const operations = Array.isArray(aiResult?.operations) ? aiResult.operations : [];
+    if (patchOps.length === 0 && operations.length === 0) {
+      setError('No pending edit operations to apply.');
+      return;
+    }
+
     setIsApplying(true);
     setError(null);
     try {
-      // Refresh the timeline
+      const primaryOp = operations[0] || {};
+      await editingApi.applyEdit(
+        projectId,
+        timelineId,
+        primaryOp.operation_type || 'move',
+        {
+          ...(primaryOp.parameters || {}),
+          json_patch: patchOps,
+          operations,
+        },
+        primaryOp.target_item_id || undefined
+      );
+
       if (onTimelineRefresh) {
         await onTimelineRefresh();
       }
-
-      setSuccessNotice('Changes applied successfully to timeline!');
-      setTimeout(() => {
-        handleClose();
-        setSuccessNotice(null);
-      }, 1200);
+      handleClose();
     } catch (err: any) {
       console.error('Error applying edit:', err);
-      setError('Failed to refresh timeline after applying edit.');
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to apply edit to timeline.';
+      setError(msg);
     } finally {
       setIsApplying(false);
     }

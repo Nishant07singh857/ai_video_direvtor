@@ -164,7 +164,24 @@ async def test_phase39_httponly_cookie_auth_logout_and_superuser_rbac(client, te
     assert ok_audit.status_code == 200
     assert "events" in ok_audit.json()
 
-    logout_resp = await client.post("/api/v1/auth/logout")
+    # Cookie-authenticated state change without CSRF token is rejected
+    no_csrf = await client.post("/api/v1/auth/logout")
+    assert no_csrf.status_code == 403
+
+    csrf_token = login_resp.cookies.get("csrf_token")
+    assert csrf_token
+    bearer_token = login_resp.json()["access_token"]
+
+    logout_resp = await client.post(
+        "/api/v1/auth/logout",
+        headers={"X-CSRF-Token": csrf_token},
+    )
     assert logout_resp.status_code == 200
     me_after = await client.get("/api/v1/auth/me")
     assert me_after.status_code == 401
+    # Even the previously returned Bearer JWT must be rejected due to JTI revocation
+    bearer_replay = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {bearer_token}"},
+    )
+    assert bearer_replay.status_code == 401

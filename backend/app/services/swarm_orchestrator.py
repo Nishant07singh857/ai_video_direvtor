@@ -96,22 +96,7 @@ class BaseVideoAgent:
         api_url = settings.LLM_API_URL
         model = settings.LLM_MODEL
 
-        def get_mock_fallback() -> dict:
-            name = self.__class__.__name__
-            if "AudioIntelligenceAgent" in name:
-                return {"transcript": "Mock transcript", "keywords": ["mock", "test"], "emotions": [{"label": "happy", "score": 0.9}]}
-            elif "MasterStoryEditorAgent" in name:
-                return {"narrative_arc": {"setup": "intro"}, "selected_clips": [{"start": 0, "end": 5, "reason": "mock"}, {"start": 10, "end": 15, "reason": "action"}]}
-            elif "PostProductionAgent" in name:
-                return {"post_processing": {"color_grade": "vibrant"}}
-            elif "ExecutiveProducerAgent" in name:
-                return {"export_plan": {"resolution": "1080p"}}
-            return {}
-
         if not settings.LLM_ENABLED or not api_url or not model:
-            if settings.ALLOW_MOCK_AI:
-                logger.warning("LLM is not configured; mock AI is explicitly enabled")
-                return get_mock_fallback()
             raise RuntimeError(
                 "LLM is not configured. Set LLM_ENABLED=true, LLM_API_URL and LLM_MODEL in the environment."
             )
@@ -159,9 +144,6 @@ class BaseVideoAgent:
                     logger.warning("LLM request failed on attempt %s", attempt + 1)
                     if attempt < max(1, retries) - 1:
                         await asyncio.sleep(2 ** attempt)
-        if settings.ALLOW_MOCK_AI:
-            logger.warning("LLM provider failed; mock AI is explicitly enabled")
-            return get_mock_fallback()
         raise RuntimeError(f"LLM provider failed: {last_error or 'invalid response'}")
 
 
@@ -196,7 +178,7 @@ class VisionDirectorAgent(BaseVideoAgent):
                 message.metadata["framerate"] = stream.get("r_frame_rate")
                 message.metadata["codec"] = stream.get("codec_name")
         except Exception as e:
-            ...
+            logger.warning("VisionDirectorAgent probe failed: %s", e)
 
         # ffprobe scene cuts
         cmd_scene = [
@@ -215,7 +197,7 @@ class VisionDirectorAgent(BaseVideoAgent):
             else:
                 message.metadata["scene_cuts"] = []
         except Exception as e:
-            ...
+            logger.warning("VisionDirectorAgent probe failed: %s", e)
             message.metadata["scene_cuts"] = []
 
         # Fetch extra style metadata from video_cloner
@@ -227,7 +209,7 @@ class VisionDirectorAgent(BaseVideoAgent):
             message.metadata["audio_lufs"] = style_data.get("audio_lufs")
             message.metadata["pacing"] = style_data.get("estimated_pacing")
         except Exception as e:
-            ...
+            logger.warning("VisionDirectorAgent probe failed: %s", e)
 
         # Deep Computer Vision Analysis (YuNet Face & Speaker Detection, A-Roll/B-Roll, Sharpness, Smart Crop)
         try:
@@ -390,22 +372,37 @@ class SwarmOrchestrator:
                 current_state.metadata['agents_failed'] = []
             current_state.metadata['agents_failed'].append(task_name)
             
-            # Fallback per agent type if timeline/metadata needs defaults:
+            # Graceful degradation when LLM step fails: derive from real visual CV shots if present, never fabricate canned clips
+            logger.warning(f"Agent {task_name} failed all retries; preserving only verified analysis data.")
+            if 'agents_failed' not in current_state.metadata:
+                current_state.metadata['agents_failed'] = []
+            current_state.metadata['agents_failed'].append(task_name)
+
             if isinstance(agent, AudioIntelligenceAgent):
                 current_state.metadata.setdefault("transcript", "")
                 current_state.metadata.setdefault("keywords", [])
                 current_state.metadata.setdefault("emotions", [])
             elif isinstance(agent, MasterStoryEditorAgent):
-                current_state.metadata.setdefault("narrative_arc", {"setup": "intro", "climax": "core"})
-                current_state.metadata.setdefault("selected_clips", [{"start": 0, "end": 5, "reason": "fallback"}])
+                vis_shots = (current_state.metadata.get("visual_analysis") or {}).get("shots") or []
+                derived_clips = [
+                    {
+                        "start": s.get("start_time", 0.0),
+                        "end": s.get("end_time", 5.0),
+                        "type": s.get("shot_type", "A-ROLL"),
+                        "reason": "Derived from visual sharpness analysis (LLM unavailable)",
+                    }
+                    for s in vis_shots
+                    if s.get("sharpness_label") != "blurry"
+                ]
+                current_state.metadata.setdefault("selected_clips", derived_clips)
                 current_state.timeline_state = normalize_timeline({
                     **current_state.timeline_state,
-                    "clips": current_state.metadata["selected_clips"],
+                    "clips": derived_clips,
                 })
             elif isinstance(agent, PostProductionAgent):
-                current_state.timeline_state.setdefault("post_processing", {"color_grade": "standard"})
+                current_state.timeline_state.setdefault("post_processing", {})
             elif isinstance(agent, ExecutiveProducerAgent):
-                current_state.timeline_state.setdefault("export_plan", {"resolution": "1080p"})
+                current_state.timeline_state.setdefault("export_plan", {})
 
             return current_state
         

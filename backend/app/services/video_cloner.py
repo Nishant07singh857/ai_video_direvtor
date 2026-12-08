@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -9,6 +10,9 @@ from app.services.template_engine import TemplateEngine
 from app.core import database
 from app.core.config import settings
 from video_engine.ingestion.processor import MediaProcessor
+
+
+logger = logging.getLogger(__name__)
 
 
 class VideoStyleCloner:
@@ -56,8 +60,8 @@ class VideoStyleCloner:
                     pts_time = frame.get("pkt_pts_time")
                     if pts_time is not None:
                         scene_cuts.append(float(pts_time))
-        except Exception:
-            ...
+        except Exception as exc:
+            logger.warning("VideoStyleCloner probe skipped: %s", exc)
 
         scene_cuts = sorted(list(set(scene_cuts)))
         
@@ -90,8 +94,8 @@ class VideoStyleCloner:
                 match = re.search(r"mean_volume:\s*([-.\d]+)\s*dB", out_str)
                 if match:
                     audio_lufs = float(match.group(1))
-        except Exception:
-            ...
+        except Exception as exc:
+            logger.warning("VideoStyleCloner probe skipped: %s", exc)
 
         color_style = "neutral"
         try:
@@ -120,8 +124,8 @@ class VideoStyleCloner:
                     color_style = "bright"
                 else:
                     color_style = "neutral"
-        except Exception:
-            ...
+        except Exception as exc:
+            logger.warning("VideoStyleCloner probe skipped: %s", exc)
 
         try:
             metadata = await MediaProcessor().extract_metadata(str(path.absolute()))

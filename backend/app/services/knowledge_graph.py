@@ -115,10 +115,23 @@ class KnowledgeGraphService:
         
         node_id_map = {}  # Track nodes for edge creation
         
-        # Create shot nodes
+        # Attach real keyframes directly as shot metadata instead of inventing ENTITY nodes
+        keyframes_by_shot: Dict[uuid.UUID, List[Dict[str, Any]]] = {}
+        for kf in keyframes:
+            if kf.shot_id:
+                keyframes_by_shot.setdefault(kf.shot_id, []).append({
+                    "id": str(kf.id),
+                    "timestamp": kf.timestamp,
+                    "frame_index": kf.frame_index,
+                    "storage_key": kf.storage_key,
+                    "width": kf.width,
+                    "height": kf.height,
+                })
+
         for shot in shots:
             node_id = uuid.uuid4()
             node_id_map[f"shot_{shot.id}"] = node_id
+            shot_keyframes = keyframes_by_shot.get(shot.id, [])
             nodes.append({
                 "id": node_id,
                 "node_type": KnowledgeNodeType.SHOT,
@@ -131,11 +144,12 @@ class KnowledgeGraphService:
                     "shot_index": shot.shot_index,
                     "detection_method": shot.detection_method,
                     "confidence": shot.confidence,
+                    "keyframe_count": len(shot_keyframes),
+                    "keyframes": shot_keyframes,
                 },
                 "confidence": shot.confidence,
             })
-        
-        # Create scene nodes and link shots to scenes
+
         for scene in scenes:
             node_id = uuid.uuid4()
             node_id_map[f"scene_{scene.id}"] = node_id
@@ -154,8 +168,6 @@ class KnowledgeGraphService:
                 },
                 "confidence": scene.confidence,
             })
-            
-            # Link shots that fall within this scene
             for shot in shots:
                 if shot.start_time >= scene.start_time and shot.end_time <= scene.end_time:
                     edges.append({
@@ -165,36 +177,22 @@ class KnowledgeGraphService:
                         "weight": 1.0,
                         "properties": {"relationship": "shot_in_scene"},
                     })
-        
-        # Create keyframe nodes (link to shots)
-        for kf in keyframes:
-            if kf.shot_id:
-                node_id = uuid.uuid4()
+
+        speaker_nodes: Dict[str, uuid.UUID] = {}
+        for ts in transcripts:
+            if ts.speaker_id and str(ts.speaker_id) not in speaker_nodes:
+                sp_id = str(ts.speaker_id)
+                sp_nid = uuid.uuid4()
+                speaker_nodes[sp_id] = sp_nid
                 nodes.append({
-                    "id": node_id,
-                    "node_type": KnowledgeNodeType.ENTITY,
-                    "source_id": kf.id,
-                    "label": f"Keyframe @ {kf.timestamp:.1f}s",
-                    "properties": {
-                        "timestamp": kf.timestamp,
-                        "frame_index": kf.frame_index,
-                        "storage_key": kf.storage_key,
-                        "width": kf.width,
-                        "height": kf.height,
-                    },
-                    "confidence": 0.8,
+                    "id": sp_nid,
+                    "node_type": KnowledgeNodeType.PERSON,
+                    "source_id": None,
+                    "label": sp_id,
+                    "properties": {"speaker_id": sp_id},
+                    "confidence": 0.9,
                 })
-                
-                # Link to shot
-                if f"shot_{kf.shot_id}" in node_id_map:
-                    edges.append({
-                        "source_node_id": node_id_map[f"shot_{kf.shot_id}"],
-                        "target_node_id": node_id,
-                        "edge_type": KnowledgeEdgeType.TEMPORAL,
-                        "weight": 0.9,
-                        "properties": {"relationship": "keyframe_of"},
-                    })
-        
+
         # Create transcript nodes
         for ts in transcripts:
             node_id = uuid.uuid4()

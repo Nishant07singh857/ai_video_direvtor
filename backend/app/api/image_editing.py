@@ -58,7 +58,7 @@ class KenBurnsRequest(BaseModel):
 
 
 @router.get("/")
-def get_image_editing_info():
+def get_image_editing_info(current_user: User = Depends(get_current_user)):
     return service.get_info()
 
 

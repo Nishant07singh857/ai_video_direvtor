@@ -22,10 +22,46 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.models.graphics import GraphicsLayer, GraphicsLayerType
 from app.models.phase4 import Timeline
+from app.models.project import Project
+from app.models.user import User
 
 router = APIRouter()
+
+
+async def _get_owned_timeline(timeline_id: str, current_user: User, db: AsyncSession) -> Timeline:
+    try:
+        tl_uuid = UUID(str(timeline_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid timeline_id UUID") from exc
+    res = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == tl_uuid, Project.user_id == current_user.id)
+    )
+    timeline = res.scalar_one_or_none()
+    if not timeline:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Timeline {timeline_id} not found")
+    return timeline
+
+
+async def _get_owned_layer(layer_id: str, current_user: User, db: AsyncSession) -> tuple[GraphicsLayer, Timeline]:
+    try:
+        layer_uuid = UUID(str(layer_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
+    res = await db.execute(
+        select(GraphicsLayer, Timeline)
+        .join(Timeline, Timeline.id == GraphicsLayer.timeline_id)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(GraphicsLayer.id == layer_uuid, Project.user_id == current_user.id)
+    )
+    row = res.first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    return row[0], row[1]
 
 
 # ---------------------------------------------------------------------------
@@ -174,20 +210,13 @@ async def _sync_timeline_json(timeline: Timeline, db: AsyncSession) -> None:
 async def add_text_layer(
     body: AddTextRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Add a text overlay layer to the specified timeline."""
-    try:
-        tl_uuid = UUID(str(body.timeline_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid timeline_id UUID") from exc
-
-    tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_uuid))
-    timeline = tl_res.scalar_one_or_none()
-    if not timeline:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Timeline {body.timeline_id} not found")
+    timeline = await _get_owned_timeline(body.timeline_id, current_user, db)
 
     new_layer = GraphicsLayer(
-        timeline_id=tl_uuid,
+        timeline_id=timeline.id,
         layer_type=GraphicsLayerType.TEXT,
         content=body.text,
         start_time=body.start_time,
@@ -217,22 +246,15 @@ async def add_text_layer(
 async def add_lower_third(
     body: AddLowerThirdRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Create two stacked text layers (speaker name + title banner) for lower-third broadcast overlay."""
-    try:
-        tl_uuid = UUID(str(body.timeline_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid timeline_id UUID") from exc
-
-    tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_uuid))
-    timeline = tl_res.scalar_one_or_none()
-    if not timeline:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Timeline {body.timeline_id} not found")
+    timeline = await _get_owned_timeline(body.timeline_id, current_user, db)
 
     # Layer 1: Speaker Name (Top line, bolder/larger)
     name_pos_y = max(0.05, body.position_y - 0.05)
     name_layer = GraphicsLayer(
-        timeline_id=tl_uuid,
+        timeline_id=timeline.id,
         layer_type=GraphicsLayerType.LOWER_THIRD,
         content=body.name,
         start_time=body.start_time,
@@ -249,7 +271,7 @@ async def add_lower_third(
 
     # Layer 2: Speaker Title / Subtitle (Bottom line, slightly smaller)
     title_layer = GraphicsLayer(
-        timeline_id=tl_uuid,
+        timeline_id=timeline.id,
         layer_type=GraphicsLayerType.LOWER_THIRD,
         content=body.title,
         start_time=body.start_time,
@@ -280,23 +302,21 @@ async def add_lower_third(
 async def list_graphics_layers(
     timeline_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve all graphics and text overlay layers for the given timeline."""
-    try:
-        tl_uuid = UUID(str(timeline_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid timeline_id UUID") from exc
+    timeline = await _get_owned_timeline(timeline_id, current_user, db)
 
     stmt = (
         select(GraphicsLayer)
-        .where(GraphicsLayer.timeline_id == tl_uuid)
+        .where(GraphicsLayer.timeline_id == timeline.id)
         .order_by(GraphicsLayer.start_time, GraphicsLayer.created_at)
     )
     res = await db.execute(stmt)
     layers = res.scalars().all()
 
     return {
-        "timeline_id": str(tl_uuid),
+        "timeline_id": str(timeline.id),
         "total": len(layers),
         "layers": [_layer_to_dict(l) for l in layers],
     }
@@ -307,17 +327,10 @@ async def update_graphics_layer(
     layer_id: str,
     body: UpdateLayerRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Update properties of an existing text or lower third graphics layer."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, timeline = await _get_owned_layer(layer_id, current_user, db)
 
     # Update supplied fields
     content_val = body.content if body.content is not None else body.text
@@ -361,24 +374,13 @@ async def update_graphics_layer(
 async def delete_graphics_layer(
     layer_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Delete a graphics layer by its ID."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
-
-    tl_id = layer.timeline_id
+    layer, timeline = await _get_owned_layer(layer_id, current_user, db)
+    layer_uuid = layer.id
     await db.delete(layer)
 
-    # Sync to timeline
-    tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_id))
-    timeline = tl_res.scalar_one_or_none()
     if timeline:
         await _sync_timeline_json(timeline, db)
 
@@ -399,17 +401,10 @@ async def add_layer_keyframe(
     layer_id: str,
     body: GraphicsKeyframeRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Save a keyframe to a graphics layer and return the updated layer."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, timeline = await _get_owned_layer(layer_id, current_user, db)
 
     t_val = body.time_seconds if body.time_seconds is not None else body.time_offset
     if t_val is None:
@@ -454,17 +449,10 @@ async def add_layer_keyframe(
 async def list_layer_keyframes(
     layer_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """List all keyframes associated with a graphics layer."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, _ = await _get_owned_layer(layer_id, current_user, db)
 
     keyframes = _get_layer_keyframes(layer)
     return {
@@ -479,17 +467,10 @@ async def delete_layer_keyframe(
     layer_id: str,
     keyframe_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Delete a single keyframe from a graphics layer by its keyframe ID."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, timeline = await _get_owned_layer(layer_id, current_user, db)
 
     keyframes = _get_layer_keyframes(layer)
     orig_len = len(keyframes)
@@ -521,17 +502,10 @@ async def save_layer_animation(
     layer_id: str,
     body: GraphicsAnimationRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Save animation configuration (fade/slide/scale, in/out durations) on a graphics layer."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, timeline = await _get_owned_layer(layer_id, current_user, db)
 
     anim_config = {
         "animation_type": body.animation_type,
@@ -567,17 +541,10 @@ async def save_layer_animation(
 async def get_layer_animation_config(
     layer_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve the animation configuration for a graphics layer."""
-    try:
-        layer_uuid = UUID(str(layer_id))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid layer_id UUID") from exc
-
-    res = await db.execute(select(GraphicsLayer).where(GraphicsLayer.id == layer_uuid))
-    layer = res.scalar_one_or_none()
-    if not layer:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Graphics layer {layer_id} not found")
+    layer, _ = await _get_owned_layer(layer_id, current_user, db)
 
     return {
         "layer_id": str(layer.id),

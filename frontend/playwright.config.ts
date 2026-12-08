@@ -22,7 +22,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: process.env.PW_USE_START ? 'npm run start' : 'npm run dev',
+    command: process.env.PW_USE_START === 'true' ? 'npm run start' : 'npm run dev',
     url: 'http://localhost:3000',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000,

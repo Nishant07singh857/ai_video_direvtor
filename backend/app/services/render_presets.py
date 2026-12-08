@@ -144,30 +144,25 @@ def build_export_ffmpeg_cmd(
 ) -> list[str]:
     """
     Build complete FFmpeg command for export with preset + optional watermark/subtitles.
-    Returns a list of strings suitable for subprocess.
+    Single source of truth driven by EXPORT_PRESETS.
     """
-    PRESETS = {
-        "youtube_1080p":  {"vf": "scale=1920:1080", "crf": "18", "preset": "slow",   "acodec": "aac", "ab": "192k"},
-        "youtube_4k":     {"vf": "scale=3840:2160", "crf": "15", "preset": "slow",   "acodec": "aac", "ab": "320k"},
-        "instagram_reels":{"vf": "scale=1080:1920", "crf": "20", "preset": "medium", "acodec": "aac", "ab": "128k"},
-        "tiktok":         {"vf": "scale=1080:1920", "crf": "22", "preset": "medium", "acodec": "aac", "ab": "128k"},
-        "twitter":        {"vf": "scale=1280:720",  "crf": "23", "preset": "medium", "acodec": "aac", "ab": "128k"},
-        "podcast_audio":  {"audio_only": True, "acodec": "libmp3lame", "ab": "192k"},
-    }
-    p = PRESETS.get(preset_name, PRESETS["youtube_1080p"])
+    from app.core.config import settings
+    from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler
 
-    cmd = ["ffmpeg", "-y", "-i", input_file]
+    p = EXPORT_PRESETS.get(preset_name, EXPORT_PRESETS["youtube_1080p"])
+    ffmpeg_bin = settings.FFMPEG_PATH or "ffmpeg"
+    cmd = [ffmpeg_bin, "-y", "-i", input_file]
 
     if p.get("audio_only"):
-        cmd += ["-vn", "-c:a", p["acodec"], "-b:a", p["ab"], output_file]
+        cmd += ["-vn", "-c:a", p["audio_codec"], "-b:a", p["audio_bitrate"], output_file]
         return cmd
 
-    # Build video filter chain
-    vf_parts = [p["vf"]]
+    vf_parts = [f"scale={p['width']}:{p['height']}"]
     if burn_subtitles_path:
-        vf_parts.append(f"subtitles='{burn_subtitles_path}'")
+        sub_escaped = TimelineCompiler._escape_filter_path(burn_subtitles_path)
+        vf_parts.append(f"subtitles='{sub_escaped}'")
     if watermark_text:
-        safe = watermark_text.replace("'", "")
+        safe = TimelineCompiler._escape_drawtext(watermark_text)
         vf_parts.append(
             f"drawtext=text='{safe}':fontsize=24:fontcolor=white@0.7:"
             f"x=w-tw-10:y=h-th-10"
@@ -175,8 +170,8 @@ def build_export_ffmpeg_cmd(
 
     cmd += [
         "-vf", ",".join(vf_parts),
-        "-c:v", "libx264", "-crf", p["crf"], "-preset", p["preset"],
-        "-c:a", p["acodec"], "-b:a", p["ab"],
+        "-c:v", p["video_codec"], "-crf", str(p["crf"]), "-preset", str(p["preset"]),
+        "-c:a", p["audio_codec"], "-b:a", p["audio_bitrate"],
         output_file,
     ]
     return cmd
@@ -221,7 +216,8 @@ async def ensure_default_render_presets() -> int:
     async with database.async_session_maker() as db:
         existing = await db.execute(select(RenderPreset.name))
         existing_names = set(existing.scalars().all())
-        for values in DEFAULT_PRESETS:
+        for raw_values in DEFAULT_PRESETS:
+            values = dict(raw_values)
             if values["name"] in existing_names:
                 continue
             audio_bitrate = values.pop("audio_bitrate", "128k")

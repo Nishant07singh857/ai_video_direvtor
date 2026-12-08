@@ -9,10 +9,13 @@ _preferred_temp = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / 
 _test_storage = tempfile.TemporaryDirectory(
     prefix="director-pytest-", dir=_preferred_temp if _preferred_temp.is_dir() else None,
 )
+_test_backups = tempfile.TemporaryDirectory(
+    prefix="director-backups-", dir=_preferred_temp if _preferred_temp.is_dir() else None,
+)
 os.environ.update({
     "ENVIRONMENT": "test", "DEBUG": "false", "SECRET_KEY": secrets.token_urlsafe(48),
     "DATABASE_URL": "sqlite+aiosqlite:///:memory:", "DATABASE_URL_SYNC": "sqlite:///:memory:",
-    "MEDIA_STORAGE_ROOT": _test_storage.name, "STORAGE_PROVIDER": "local",
+    "MEDIA_STORAGE_ROOT": _test_storage.name, "BACKUPS_ROOT": _test_backups.name, "STORAGE_PROVIDER": "local",
     "CELERY_ENABLED": "false", "RENDER_SYNC_FALLBACK": "true",
     "LLM_ENABLED": "false", "ALLOW_MOCK_AI": "false",
 })

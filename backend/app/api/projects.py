@@ -1,99 +1,18 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_password_hash, verify_password, create_access_token
 from app.core.dependencies import get_current_user, get_owned_project
 from app.models import User, Project
-from app.schemas import UserCreate, UserResponse, Token, ProjectCreate, ProjectResponse, ProjectUpdate, ProjectListResponse
+from app.schemas import ProjectCreate, ProjectResponse, ProjectUpdate, ProjectListResponse
 
 router = APIRouter()
 
-# Backwards-compatible name used by the editing and legacy API modules.
+# Backwards-compatible dependency alias imported by sibling routers.
 get_project = get_owned_project
-
-
-# Auth routes
-@router.post("/auth/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
-    # Check if user exists
-    result = await db.execute(select(User).where(User.email == user_data.email))
-    if result.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered"
-        )
-    
-    # Create new user
-    hashed_password = get_password_hash(user_data.password)
-    user = User(
-        email=user_data.email,
-        hashed_password=hashed_password,
-        full_name=user_data.full_name,
-    )
-    db.add(user)
-    try:
-        await db.commit()
-        await db.refresh(user)
-    except Exception as e:
-        await db.rollback()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
-    
-    return user
-
-
-@router.post("/auth/login", response_model=Token)
-async def login(
-    response: Response,
-    username: str = Form(...),
-    password: str = Form(...),
-    db: AsyncSession = Depends(get_db),
-):
-    # Authenticate user
-    result = await db.execute(select(User).where(User.email == username))
-    user = result.scalar_one_or_none()
-    if not user or not user.is_active or not verify_password(password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Create token and also set HttpOnly session cookie for browser clients
-    access_token = create_access_token(subject=str(user.id))
-    is_prod = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,
-        samesite="lax",
-        secure=is_prod,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        path="/",
-    )
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
-@router.post("/auth/logout")
-async def logout(response: Response):
-    is_prod = settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
-    response.delete_cookie(
-        key="access_token",
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=is_prod,
-    )
-    return {"status": "logged_out"}
-
-
-@router.get("/auth/me", response_model=UserResponse)
-async def get_me(current_user: User = Depends(get_current_user)):
-    return current_user
 
 
 # Project routes
@@ -152,7 +71,7 @@ async def list_projects(
 
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
-async def get_project(
+async def get_project_detail(
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -332,6 +251,50 @@ async def list_project_versions(
         raise HTTPException(status_code=404, detail="Project not found")
 
     return _get_versions_from_project(project)
+
+
+class VersionUpdateRequest(_BaseModel):
+    label: str
+
+
+@router.patch("/projects/{project_id}/versions/{version_id}")
+async def update_project_version_label(
+    project_id: str,
+    version_id: str,
+    body: VersionUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        pid = _uuid_module.UUID(project_id)
+        uid = current_user.id if isinstance(current_user.id, _uuid_module.UUID) else _uuid_module.UUID(str(current_user.id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid project_id UUID")
+
+    result = await db.execute(
+        _select(Project).where(Project.id == pid, Project.user_id == uid)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    versions = _get_versions_from_project(project)
+    updated_item = None
+    cleaned_label = body.label.strip()
+    if not cleaned_label:
+        raise HTTPException(status_code=400, detail="Label cannot be empty")
+    for v in versions:
+        if v.get("version_id") == version_id:
+            v["label"] = cleaned_label
+            v["user_instruction"] = cleaned_label
+            updated_item = v
+            break
+    if not updated_item:
+        raise HTTPException(status_code=404, detail="Version not found")
+
+    _save_versions_to_project(project, versions)
+    await db.commit()
+    return updated_item
 
 
 @router.post("/projects/{project_id}/versions/{version_id}/restore")

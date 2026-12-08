@@ -210,7 +210,7 @@ async def test_phase22_interchange_export_and_import_roundtrip(client, auth_head
         f"/api/v1/interchange/timelines/{tl.id}/export?format=aaf",
         headers=auth_headers,
     )
-    assert aaf_res.status_code == 501
+    assert aaf_res.status_code == 400
 
     imp_edl = await client.post(
         f"/api/v1/interchange/projects/{test_project.id}/import",
@@ -307,7 +307,7 @@ async def test_phase31_review_links_and_public_approval(client, auth_headers, te
 
 @pytest.mark.asyncio
 async def test_security_observability_privacy_dataset_registry_backup(
-    client, auth_headers, test_project, db_session
+    client, auth_headers, test_project, db_session, tmp_path, monkeypatch
 ):
     # Auth required on previously open endpoints + security/trace headers present
     err_unauth = await client.get("/api/v1/errors")
@@ -341,8 +341,27 @@ async def test_security_observability_privacy_dataset_registry_backup(
     assert gdpr.status_code == 200
     assert gdpr.json()["user"]["email"] == "test@example.com"
 
-    # ModelRegistry pipeline + promote
-    run_res = await client.post("/api/v1/model-training/run_pipeline", json={"model_type": "CRITIC"}, headers=auth_headers)
+    # ModelRegistry pipeline rejects empty dataset cleanly, then trains on real JSONL samples
+    from app.api import model_training as mt_api
+    import json as _json
+    ds_dir = tmp_path / "wave11_datasets"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(mt_api.trainer, "dataset_path", ds_dir)
+
+    empty_res = await client.post("/api/v1/model-training/run_pipeline", json={"model_type": "CRITIC"}, headers=auth_headers)
+    assert empty_res.status_code == 400
+
+    samples = [
+        {"clip_count": 8, "avg_shot_duration": 2.0, "motion_score": 0.7, "audio_energy": 0.65, "pacing_variance": 0.2, "error_penalty": 0.05, "target_score": 0.88},
+        {"clip_count": 12, "avg_shot_duration": 1.6, "motion_score": 0.8, "audio_energy": 0.72, "pacing_variance": 0.18, "error_penalty": 0.04, "target_score": 0.91},
+        {"clip_count": 4, "avg_shot_duration": 5.0, "motion_score": 0.3, "audio_energy": 0.35, "pacing_variance": 0.45, "error_penalty": 0.35, "target_score": 0.57},
+        {"clip_count": 3, "avg_shot_duration": 7.0, "motion_score": 0.2, "audio_energy": 0.25, "pacing_variance": 0.6, "error_penalty": 0.6, "target_score": 0.40},
+        {"clip_count": 10, "avg_shot_duration": 2.2, "motion_score": 0.65, "audio_energy": 0.6, "pacing_variance": 0.22, "error_penalty": 0.1, "target_score": 0.82},
+        {"clip_count": 6, "avg_shot_duration": 3.2, "motion_score": 0.5, "audio_energy": 0.48, "pacing_variance": 0.3, "error_penalty": 0.2, "target_score": 0.71},
+    ]
+    (ds_dir / "critic_train.jsonl").write_text("\n".join(_json.dumps(s) for s in samples), encoding="utf-8")
+
+    run_res = await client.post("/api/v1/model-training/run_pipeline", json={"model_type": "CRITIC", "dataset_filename": "critic_train.jsonl"}, headers=auth_headers)
     assert run_res.status_code == 200
     model_id = run_res.json()["model"]["model_id"]
 

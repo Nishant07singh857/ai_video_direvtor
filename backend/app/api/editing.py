@@ -414,9 +414,14 @@ async def add_clip_to_timeline(
     data: AddClipPayload,
     project_id: Optional[uuid.UUID] = None,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Add a clip from a media asset to a timeline."""
-    query = select(Timeline).where(Timeline.id == timeline_id)
+    query = (
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == timeline_id, Project.user_id == current_user.id)
+    )
     if project_id:
         query = query.where(Timeline.project_id == project_id)
     result = await db.execute(query)
@@ -424,7 +429,11 @@ async def add_clip_to_timeline(
     if not timeline:
         raise HTTPException(status_code=404, detail="Timeline not found")
 
-    media_query = select(MediaAsset).where(MediaAsset.id == data.media_id)
+    media_query = (
+        select(MediaAsset)
+        .join(Project, Project.id == MediaAsset.project_id)
+        .where(MediaAsset.id == data.media_id, Project.user_id == current_user.id)
+    )
     media_res = await db.execute(media_query)
     media = media_res.scalar_one_or_none()
     if not media:
@@ -465,10 +474,11 @@ async def add_clip_to_timeline(
     else:
         start_time = max([float(c.get("timeline_end", 0.0)) for c in existing_clips] + [0.0])
 
+    clip_type = str(target_track.get("type") or target_track_type)
     new_clip = {
         "id": f"clip-{uuid.uuid4().hex[:8]}",
         "name": media.original_filename,
-        "type": target_track_type,
+        "type": clip_type,
         "source": {
             "storage_key": media.storage_key,
             "media_asset_id": str(media.id),
@@ -504,9 +514,14 @@ async def patch_timeline_clip(
     payload: Dict[str, Any],
     project_id: Optional[uuid.UUID] = None,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Update clip properties such as volume."""
-    query = select(Timeline).where(Timeline.id == timeline_id)
+    query = (
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == timeline_id, Project.user_id == current_user.id)
+    )
     if project_id:
         query = query.where(Timeline.project_id == project_id)
     result = await db.execute(query)
@@ -541,71 +556,99 @@ async def patch_timeline_clip(
     return {"status": "success", "clip": found_clip, "timeline": timeline.timeline_json}
 
 
+class ApplyEditRequest(BaseModel):
+    operation_type: EditOperationType = EditOperationType.MOVE
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    target_item_id: Optional[str] = None
+    json_patch: Optional[List[Dict[str, Any]]] = None
+    operations: Optional[List[Dict[str, Any]]] = None
+
+
 @router.post("/projects/{project_id}/timelines/{timeline_id}/edits")
 async def apply_edit_operation(
     project_id: uuid.UUID,
     timeline_id: uuid.UUID,
-    operation_type: EditOperationType,
-    parameters: Dict[str, Any],
-    target_item_id: Optional[str] = None,
+    body: ApplyEditRequest,
     project: Project = Depends(get_project),
     timeline: Timeline = Depends(get_timeline),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Apply an edit operation (TRIM, SPLIT, DELETE, MOVE) to a timeline.
+    Apply an edit operation (TRIM, SPLIT, DELETE, MOVE, ADD) or RFC 6902 JSON patch to a timeline.
     """
-    # Get the max sequence order to append the new operation
+    from app.services.nlp_editor import apply_rfc6902_patch
+
     result = await db.execute(
         select(func.max(EditOperation.sequence_order)).where(
             EditOperation.timeline_id == timeline_id
         )
     )
     max_seq = result.scalar() or 0
-    
-    # Create the operation
+
+    before_snapshot = copy.deepcopy(timeline.timeline_json or {})
+
+    patch_ops = body.json_patch or (
+        body.parameters.get("json_patch") if isinstance(body.parameters, dict) else None
+    )
+
+    if patch_ops:
+        updated_json = apply_rfc6902_patch(timeline.timeline_json or {}, patch_ops)
+        updated_json = normalize_timeline(updated_json)
+        timeline.timeline_json = updated_json
+        timeline.total_duration = float(updated_json.get("total_duration", 0.0))
+    else:
+        if not body.target_item_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="target_item_id or non-empty json_patch is required",
+            )
+        updated_json = apply_edit_to_timeline(
+            timeline.timeline_json or {},
+            body.operation_type,
+            body.parameters,
+            body.target_item_id,
+        )
+        timeline.timeline_json = updated_json
+        timeline.total_duration = float(updated_json.get("total_duration", 0.0))
+
     edit_op = EditOperation(
         project_id=project_id,
         timeline_id=timeline_id,
-        target_item_id=target_item_id,
-        operation_type=operation_type,
-        parameters=parameters,
+        target_item_id=body.target_item_id,
+        operation_type=body.operation_type,
+        parameters={
+            **(body.parameters if isinstance(body.parameters, dict) else {}),
+            **({"json_patch": patch_ops} if patch_ops else {}),
+            "__before_timeline": before_snapshot,
+        },
         sequence_order=max_seq + 1,
     )
     db.add(edit_op)
-    
-    # Apply to timeline_json
-    if timeline.timeline_json:
-        # sqlalchemy JSON tracking requires assignment to register change
-        # dict mutation directly doesn't always trigger update
-        updated_json = apply_edit_to_timeline(
-            timeline.timeline_json,
-            operation_type,
-            parameters,
-            target_item_id
-        )
-        # Re-assign to trigger dirty tracking
-        # Wait, for SQLAlchemy to track JSON mutations reliably, we create a new dict, which we did inside apply_edit_to_timeline
-        # Just assign the copy back
-        timeline.timeline_json = updated_json
-    
-    # Update timeline version
+
     timeline.version_number += 1
-    
+    await db.execute(
+        update(RenderCache)
+        .where(RenderCache.timeline_id == timeline.id)
+        .values(is_valid=False)
+    )
+
     try:
         await db.commit()
         await db.refresh(edit_op)
+        await db.refresh(timeline)
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
-    
+
     return {
         "id": edit_op.id,
         "operation_type": edit_op.operation_type,
         "parameters": edit_op.parameters,
         "sequence_order": edit_op.sequence_order,
         "target_item_id": edit_op.target_item_id,
+        "version_number": timeline.version_number,
+        "timeline": timeline.timeline_json,
     }
 
 @router.get("/projects/{project_id}/timelines/{timeline_id}/edits")
@@ -667,15 +710,35 @@ async def undo_last_edit(
             detail="No edit operations to undo",
         )
         
+    params = dict(last_edit.parameters or {})
+    if "__before_timeline" in params and isinstance(params["__before_timeline"], dict):
+        restored_json = copy.deepcopy(params["__before_timeline"])
+        timeline.timeline_json = restored_json
+        timeline.total_duration = float(restored_json.get("total_duration", 0.0))
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(timeline, "timeline_json")
+
     last_edit.is_undone = True
     timeline.version_number += 1
-    
+
+    await db.execute(
+        update(RenderCache)
+        .where(RenderCache.timeline_id == timeline.id)
+        .values(is_valid=False)
+    )
+
     try:
         await db.commit()
+        await db.refresh(timeline)
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
-    return {"status": "success", "undone_operation_id": last_edit.id}
+    return {
+        "status": "success",
+        "undone_operation_id": last_edit.id,
+        "version_number": timeline.version_number,
+        "timeline": timeline.timeline_json,
+    }
 
 
 from app.services.nlp_editor import get_nlp_editor_service
@@ -687,6 +750,7 @@ class NLCommandRequest(BaseModel):
     timeline: Optional[Dict[str, Any]] = None
     timeline_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
+    apply: bool = False
 
 
 class TranscriptCutRequest(BaseModel):
@@ -706,24 +770,43 @@ class TranscriptCutRequest(BaseModel):
 async def execute_nl_command(
     request: NLCommandRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Phase 8: Natural Language Video Editing endpoint.
-    
-    Translates commands like 'make the first 30 seconds faster',
-    'add a crossfade between clip 2 and 3', 'remove all clips with low sharpness score'
-    into RFC 6902 JSON Patch operations and structured EDL edits.
+
+    Translates natural language instructions into RFC 6902 JSON Patch operations
+    and structured EDL edits. When ``apply=False`` (default), returns a preview
+    diff for explicit user confirmation via ``/edits``.
     """
     target_timeline = request.timeline
     timeline_record = None
 
-    if not target_timeline and request.timeline_id:
+    if request.timeline_id:
         result = await db.execute(
             select(Timeline).where(Timeline.id == request.timeline_id)
         )
         timeline_record = result.scalar_one_or_none()
         if not timeline_record:
             raise HTTPException(status_code=404, detail="Timeline not found")
-        target_timeline = timeline_record.timeline_json
+        proj_res = await db.execute(
+            select(Project).where(
+                Project.id == timeline_record.project_id,
+                Project.user_id == current_user.id,
+            )
+        )
+        if not proj_res.scalar_one_or_none():
+            raise HTTPException(status_code=403, detail="Not authorized to access this timeline")
+        if not target_timeline:
+            target_timeline = timeline_record.timeline_json
+    elif request.project_id:
+        proj_res = await db.execute(
+            select(Project).where(
+                Project.id == request.project_id,
+                Project.user_id == current_user.id,
+            )
+        )
+        if not proj_res.scalar_one_or_none():
+            raise HTTPException(status_code=403, detail="Not authorized to access this project")
 
     if not target_timeline:
         raise HTTPException(
@@ -734,13 +817,21 @@ async def execute_nl_command(
     service = get_nlp_editor_service()
     edit_result = await service.process_command(request.command, target_timeline)
 
-    if timeline_record:
+    applied = False
+    has_changes = bool(edit_result.operations or edit_result.json_patch)
+    if timeline_record and request.apply and has_changes:
         timeline_record.timeline_json = edit_result.modified_timeline
         timeline_record.total_duration = float(edit_result.modified_timeline.get("total_duration", 0.0))
         timeline_record.version_number += 1
+        await db.execute(
+            update(RenderCache)
+            .where(RenderCache.timeline_id == timeline_record.id)
+            .values(is_valid=False)
+        )
         try:
             await db.commit()
             await db.refresh(timeline_record)
+            applied = True
         except Exception as exc:
             await db.rollback()
             raise HTTPException(status_code=500, detail=f"Database update failed: {exc}")
@@ -752,6 +843,7 @@ async def execute_nl_command(
         "json_patch": edit_result.json_patch,
         "modified_timeline": edit_result.modified_timeline,
         "message": edit_result.message,
+        "applied": applied,
     }
 
 
@@ -760,23 +852,33 @@ async def execute_nl_command(
 async def execute_transcript_cut(
     request: TranscriptCutRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Phase 9: Transcript-Based Video Editing endpoint.
-    
+
     Cuts selected word/sentence ranges from the transcript and ripples
     the timeline JSON to eliminate the corresponding video segment.
     """
     target_timeline = request.timeline
     timeline_record = None
 
-    if not target_timeline and request.timeline_id:
+    if request.timeline_id:
         result = await db.execute(
             select(Timeline).where(Timeline.id == request.timeline_id)
         )
         timeline_record = result.scalar_one_or_none()
         if not timeline_record:
             raise HTTPException(status_code=404, detail="Timeline not found")
-        target_timeline = timeline_record.timeline_json
+        proj_res = await db.execute(
+            select(Project).where(
+                Project.id == timeline_record.project_id,
+                Project.user_id == current_user.id,
+            )
+        )
+        if not proj_res.scalar_one_or_none():
+            raise HTTPException(status_code=403, detail="Not authorized to access this timeline")
+        if not target_timeline:
+            target_timeline = timeline_record.timeline_json
 
     if not target_timeline:
         raise HTTPException(
@@ -804,6 +906,11 @@ async def execute_transcript_cut(
         timeline_record.timeline_json = cut_result.modified_timeline
         timeline_record.total_duration = float(cut_result.modified_timeline.get("total_duration", 0.0))
         timeline_record.version_number += 1
+        await db.execute(
+            update(RenderCache)
+            .where(RenderCache.timeline_id == timeline_record.id)
+            .values(is_valid=False)
+        )
         try:
             await db.commit()
             await db.refresh(timeline_record)

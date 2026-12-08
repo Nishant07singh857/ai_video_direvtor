@@ -6,10 +6,40 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.models.multicam import MulticamAngle, MulticamSequence
+from app.models.project import Project
+from app.models.user import User
 from app.services.multicam_service import multicam_service
 
 router = APIRouter()
+
+
+async def _get_owned_project_id(project_id: str, current_user: User, db: AsyncSession) -> uuid.UUID:
+    from sqlalchemy import select
+    try:
+        proj_uuid = uuid.UUID(str(project_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid project_id UUID") from exc
+    proj = (
+        await db.execute(select(Project).where(Project.id == proj_uuid, Project.user_id == current_user.id))
+    ).scalar_one_or_none()
+    if not proj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    return proj_uuid
+
+
+async def _verify_sequence_ownership(sequence_id: str, current_user: User, db: AsyncSession) -> MulticamSequence:
+    seq = await multicam_service.get_sequence(sequence_id=sequence_id, db=db)
+    if not seq:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sequence {sequence_id} not found")
+    from sqlalchemy import select
+    proj = (
+        await db.execute(select(Project).where(Project.id == seq.project_id, Project.user_id == current_user.id))
+    ).scalar_one_or_none()
+    if not proj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sequence {sequence_id} not found")
+    return seq
 
 
 class AngleInput(BaseModel):
@@ -73,7 +103,7 @@ def serialize_sequence(seq: MulticamSequence) -> Dict[str, Any]:
 
 
 @router.get("/")
-def get_multicam_info():
+def get_multicam_info(current_user: User = Depends(get_current_user)):
     return multicam_service.get_info()
 
 
@@ -81,7 +111,9 @@ def get_multicam_info():
 async def create_multicam_sequence(
     payload: CreateSequenceRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    await _get_owned_project_id(payload.project_id, current_user, db)
     try:
         raw_angles = [a.model_dump() for a in payload.angles]
         seq = await multicam_service.create_multicam_sequence(
@@ -104,7 +136,9 @@ async def cut_to_angle(
     sequence_id: str,
     payload: CutAngleRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    await _verify_sequence_ownership(sequence_id, current_user, db)
     at_time = payload.at_time if payload.at_time is not None else payload.timestamp
     if at_time is None:
         at_time = 0.0
@@ -134,7 +168,9 @@ async def flatten_multicam_sequence(
     sequence_id: str,
     payload: Optional[FlattenRequest] = None,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    await _verify_sequence_ownership(sequence_id, current_user, db)
     timeline_id = payload.timeline_id if payload else None
     try:
         flattened_timeline = await multicam_service.flatten_multicam(
@@ -161,13 +197,9 @@ async def flatten_multicam_sequence(
 async def get_multicam_sequence_detail(
     sequence_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    seq = await multicam_service.get_sequence(sequence_id=sequence_id, db=db)
-    if not seq:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Sequence {sequence_id} not found",
-        )
+    seq = await _verify_sequence_ownership(sequence_id, current_user, db)
     return serialize_sequence(seq)
 
 
@@ -175,7 +207,9 @@ async def get_multicam_sequence_detail(
 async def list_multicam_sequences(
     project_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    await _get_owned_project_id(project_id, current_user, db)
     try:
         sequences = await multicam_service.list_sequences(project_id=project_id, db=db)
         return [serialize_sequence(s) for s in sequences]

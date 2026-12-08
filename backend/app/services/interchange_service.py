@@ -118,11 +118,6 @@ class InterchangeService:
         normalized_fmt = fmt.lower().strip()
         if normalized_fmt == "xml":
             normalized_fmt = "fcpxml"
-        if normalized_fmt == "aaf":
-            raise HTTPException(
-                status_code=501,
-                detail="Native binary AAF export requires external libaaf/pyaaf2 C++ bindings; use OTIO, FCPXML, XMEML, or EDL.",
-            )
         if normalized_fmt not in SUPPORTED_EXPORT_FORMATS:
             raise HTTPException(
                 status_code=400,

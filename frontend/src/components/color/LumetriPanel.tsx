@@ -52,19 +52,15 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
       .finally(() => setLoadingPresets(false));
   }, []);
 
-  // Debounced sync of basic sliders to API via PATCH /timelines/{id} (300ms)
+  // Debounced sync of basic sliders to API via PATCH /projects/{id}/timelines/{timeline_id} (300ms)
   useEffect(() => {
-    if (!activeTimelineId) return;
+    if (!projectId || !activeTimelineId) return;
     const timeout = setTimeout(() => {
-      api.patch(`/timelines/${activeTimelineId}`, {
-        color_grading: { exposure, contrast, highlights, shadows, lut },
-      }).catch(() => {
-        if (projectId) {
-          return aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
-            color_grading: { exposure, contrast, highlights, shadows, lut },
-          });
-        }
-      }).catch((err: any) => console.error('Failed to sync color', err));
+      aiDirectorApi
+        .updateTimeline(projectId, activeTimelineId, {
+          color_grading: { exposure, contrast, highlights, shadows, lut },
+        })
+        .catch((err: any) => console.error('Failed to sync color', err));
     }, 300);
     return () => clearTimeout(timeout);
   }, [exposure, contrast, highlights, shadows, lut, projectId, activeTimelineId]);
@@ -291,7 +287,25 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
       {/* Color Wheels Section                                                */}
       {/* ------------------------------------------------------------------ */}
       <div className="border-t border-gray-800 pt-6">
-        <ColorWheels />
+        <ColorWheels
+          activeTimelineId={activeTimelineId}
+          exposure={exposure}
+          contrast={contrast}
+          onChange={(wheelState) => {
+            if (projectId && activeTimelineId) {
+              void aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
+                color_grading: {
+                  exposure,
+                  contrast,
+                  highlights,
+                  shadows,
+                  lut,
+                  color_wheels: wheelState,
+                },
+              });
+            }
+          }}
+        />
       </div>
     </div>
   );

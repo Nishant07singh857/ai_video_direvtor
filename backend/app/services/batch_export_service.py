@@ -1,18 +1,13 @@
 """
 BatchExportService — export one timeline to multiple formats simultaneously.
 """
-import asyncio, logging, os, uuid, json
+import asyncio, logging, os
 from typing import List, Dict, Any
-from pathlib import Path
-logger = logging.getLogger(__name__)
 
-PRESET_ARGS = {
-    'youtube_1080p':   ['-vf', 'scale=1920:1080', '-c:v', 'libx264', '-crf', '18', '-preset', 'fast', '-c:a', 'aac', '-b:a', '192k'],
-    'instagram_reels': ['-vf', 'scale=1080:1920', '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'aac', '-b:a', '128k'],
-    'tiktok':          ['-vf', 'scale=1080:1920', '-c:v', 'libx264', '-crf', '22', '-preset', 'fast', '-c:a', 'aac', '-b:a', '128k'],
-    'twitter':         ['-vf', 'scale=1280:720',  '-c:v', 'libx264', '-crf', '23', '-preset', 'fast', '-c:a', 'aac', '-b:a', '128k'],
-    'podcast_audio':   ['-vn', '-c:a', 'libmp3lame', '-b:a', '192k'],
-}
+from app.core.config import settings
+from app.services.export_presets_service import PRESET_FFMPEG_ARGS as PRESET_ARGS, get_ffmpeg_args_for_preset
+
+logger = logging.getLogger(__name__)
 
 EXT_MAP = {
     'podcast_audio': '.mp3',
@@ -26,18 +21,20 @@ class BatchExportService:
         preset: str,
     ) -> Dict[str, Any]:
         """Run FFmpeg for one preset. Returns result dict."""
-        args = PRESET_ARGS.get(preset, PRESET_ARGS['youtube_1080p'])
-        cmd = ['ffmpeg', '-y', '-i', input_path] + args + [output_path]
+        args = get_ffmpeg_args_for_preset(preset)
+        ffmpeg_bin = settings.FFMPEG_PATH or 'ffmpeg'
+        cmd = [ffmpeg_bin, '-y', '-i', input_path] + args + [output_path]
         proc = await asyncio.create_subprocess_exec(*cmd,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
-            success = proc.returncode == 0
+            file_ok = os.path.isfile(output_path) and os.path.getsize(output_path) > 0
+            success = proc.returncode == 0 and file_ok
             return {
                 'preset': preset,
                 'output_path': output_path,
                 'success': success,
-                'error': None if success else stderr.decode(errors='replace')[-300:],
+                'error': None if success else (stderr.decode(errors='replace')[-300:] or 'Empty output file'),
             }
         except asyncio.TimeoutError:
             proc.kill()

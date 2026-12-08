@@ -35,14 +35,10 @@ async def clone_video_style(
     tmp_path.write_bytes(content)
 
     beatmap: List[float] = []
-    try:
-        cuts = SmartCutService().detect_scene_changes(str(tmp_path))
-        if isinstance(cuts, list):
-            beatmap = [float(c.get("timestamp", c.get("time", 0.0))) for c in cuts if isinstance(c, dict)]
-    except Exception:
-        beatmap = []
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    cuts = await SmartCutService().detect_scene_changes(str(tmp_path))
+    if isinstance(cuts, list):
+        beatmap = [float(c.get("timestamp", c.get("time", 0.0))) for c in cuts if isinstance(c, dict)]
+    tmp_path.unlink(missing_ok=True)
 
     media_ids = [mid.strip() for mid in user_media_ids.split(",") if mid.strip()]
     template = VideoTemplate(

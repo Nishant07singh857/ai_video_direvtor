@@ -424,7 +424,7 @@ class PreviewService:
                 if result.success:
                     # Update render job
                     transition = await db.execute(update(RenderJob).where(
-                        RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
+                        RenderJob.id == render_job_id, RenderJob.status == RenderJobStatus.RUNNING
                     ).values(status=RenderJobStatus.COMPLETED, progress=100,
                              completed_at=datetime.now(UTC), output_storage_key=output_storage_key,
                              output_size=result.file_size, duration=result.duration,
@@ -434,7 +434,7 @@ class PreviewService:
                     if transition.rowcount != 1:
                         await self._cleanup_output(output_storage_key)
                         await db.rollback()
-                        await db.refresh(render_job)
+                        render_job = (await db.execute(select(RenderJob).where(RenderJob.id == render_job_id))).scalar_one()
                         return PreviewResult(success=False, render_job=render_job,
                                              error=f"Render ended with job status {render_job.status.value}")
                     await db.refresh(render_job)
@@ -452,7 +452,7 @@ class PreviewService:
                     )
                 else:
                     transition = await db.execute(update(RenderJob).where(
-                        RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
+                        RenderJob.id == render_job_id, RenderJob.status == RenderJobStatus.RUNNING
                     ).values(status=RenderJobStatus.FAILED, error_message=result.error_message,
                              completed_at=datetime.now(UTC)))
                     await self._cleanup_output(output_storage_key)
@@ -467,22 +467,23 @@ class PreviewService:
 
             except Exception as e:
                 logger.exception("Preview render %s failed", render_job_id)
+                error_msg = str(e)
                 try:
                     await db.rollback()
                 except Exception:
                     pass
                 transition = await db.execute(update(RenderJob).where(
-                    RenderJob.id == render_job.id, RenderJob.status == RenderJobStatus.RUNNING
-                ).values(status=RenderJobStatus.FAILED, error_message=str(e),
+                    RenderJob.id == render_job_id, RenderJob.status == RenderJobStatus.RUNNING
+                ).values(status=RenderJobStatus.FAILED, error_message=error_msg,
                          completed_at=datetime.now(UTC)))
                 await self._cleanup_output(output_storage_key)
                 await db.commit()
-                await db.refresh(render_job)
+                render_job = (await db.execute(select(RenderJob).where(RenderJob.id == render_job_id))).scalar_one_or_none()
 
                 return PreviewResult(
                     success=False,
                     render_job=render_job,
-                    error=str(e),
+                    error=error_msg,
                 )
 
     async def _cleanup_output(self, storage_key: Optional[str]) -> None:

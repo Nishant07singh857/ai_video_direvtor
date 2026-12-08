@@ -10,12 +10,14 @@ import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 
 class VoiceDubbingService:
-    def __init__(self, output_dir: str = 'media_storage/dubbed'):
-        self._output_dir = Path(output_dir)
+    def __init__(self, output_dir: Optional[str] = None):
+        self._output_dir = Path(output_dir) if output_dir else (Path(settings.MEDIA_STORAGE_ROOT) / 'dubbed')
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
     async def replace_audio(
@@ -35,10 +37,11 @@ class VoiceDubbingService:
             output_path = str(self._output_dir / f'dubbed_{uuid.uuid4().hex[:8]}.mp4')
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
+        ffmpeg_bin = settings.FFMPEG_PATH or 'ffmpeg'
         if keep_original_volume <= 0.01:
             # Full replacement: take video from input, audio from new file
             cmd = [
-                'ffmpeg', '-y',
+                ffmpeg_bin, '-y',
                 '-i', video_path,
                 '-i', audio_path,
                 '-c:v', 'copy',
@@ -50,7 +53,7 @@ class VoiceDubbingService:
         else:
             # Mix: blend original + new audio
             cmd = [
-                'ffmpeg', '-y',
+                ffmpeg_bin, '-y',
                 '-i', video_path,
                 '-i', audio_path,
                 '-filter_complex',
@@ -68,7 +71,7 @@ class VoiceDubbingService:
             stderr=asyncio.subprocess.PIPE
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f'Audio replacement failed: {stderr.decode()[-500:]}')
         return output_path
 
@@ -78,10 +81,10 @@ class VoiceDubbingService:
             output_path = str(self._output_dir / f'audio_{uuid.uuid4().hex[:8]}.wav')
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
-        cmd = ['ffmpeg', '-y', '-i', video_path, '-vn', '-acodec', 'pcm_s16le', '-ar', '44100', output_path]
+        cmd = [settings.FFMPEG_PATH or 'ffmpeg', '-y', '-i', video_path, '-vn', '-acodec', 'pcm_s16le', '-ar', '44100', output_path]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f'Audio extraction failed: {stderr.decode()[-500:]}')
         return output_path
 
@@ -91,10 +94,10 @@ class VoiceDubbingService:
             output_path = str(self._output_dir / f'muted_{uuid.uuid4().hex[:8]}.mp4')
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
-        cmd = ['ffmpeg', '-y', '-i', video_path, '-an', '-c:v', 'copy', output_path]
+        cmd = [settings.FFMPEG_PATH or 'ffmpeg', '-y', '-i', video_path, '-an', '-c:v', 'copy', output_path]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f'Muting failed: {stderr.decode()[-500:]}')
         return output_path
 

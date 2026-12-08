@@ -103,11 +103,10 @@ class LocalStorageService(StorageService):
 
 
 class StorageManager:
-    """Lazy wrapper around optional cloud storage backends (S3, Google Drive)."""
+    """Lazy wrapper around optional cloud storage backends (S3)."""
 
     def __init__(self):
         self._s3 = None
-        self._gdrive = None
 
     @property
     def s3(self):
@@ -115,13 +114,6 @@ class StorageManager:
             from app.services.storage.s3_storage import S3StorageService
             self._s3 = S3StorageService()
         return self._s3
-
-    @property
-    def gdrive(self):
-        if self._gdrive is None:
-            from app.services.storage.gdrive_storage import GoogleDriveStorageService
-            self._gdrive = GoogleDriveStorageService()
-        return self._gdrive
 
 
 _local_storage = LocalStorageService()
@@ -138,8 +130,6 @@ def get_storage_manager() -> StorageManager:
 
 def get_storage_service() -> StorageService:
     provider = os.environ.get("STORAGE_PROVIDER", settings.STORAGE_PROVIDER).lower()
-    if provider == "gdrive":
-        return get_storage_manager().gdrive
     if provider == "s3":
         return get_storage_manager().s3
     return _local_storage

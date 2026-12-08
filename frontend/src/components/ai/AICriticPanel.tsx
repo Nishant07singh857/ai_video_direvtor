@@ -89,7 +89,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
         try {
           const res = await aiCriticApi.analyze(timelineId, timelineData);
           const rep: CriticReport = res.data;
-          const s = rep.score ?? 75;
+          const s = rep.score ?? 0;
           setScore(s);
           setGrade(s > 70 ? 'A' : s >= 40 ? 'B' : 'C');
           setIssues(

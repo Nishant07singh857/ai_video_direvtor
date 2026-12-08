@@ -59,13 +59,8 @@ class ConfiguredAIProvider(AIProvider):
                 return resp
             return json.dumps(resp)
 
-        # Deterministic local planning summary when external LLM is not configured
-        words = clean.split()
-        summary = " ".join(words[:18])
-        return (
-            f"Editorial action plan ({len(words)} prompt words): "
-            f"Focus on '{summary}' with balanced pacing, clean J/L-cut transitions, "
-            "and -14 LUFS loudness normalization."
+        raise RuntimeError(
+            "Text generation requires a configured LLM (set LLM_ENABLED=true and LLM_API_URL)"
         )
 
     async def analyze_vision(
@@ -163,7 +158,3 @@ class ConfiguredAIProvider(AIProvider):
             "channels": channels,
             "transcript": "",
         }
-
-
-# Backwards-compatible alias
-MockAIProvider = ConfiguredAIProvider

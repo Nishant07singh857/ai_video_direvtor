@@ -89,9 +89,13 @@ class TimelineBuilder:
             vs = video_shots.get(str(ss.video_shot_id))
             if not vs:
                 continue
-            
+
             media_asset = media_assets.get(str(vs.media_asset_id))
-            
+            # Skip copying audio track for video assets confirmed to have no audio stream
+            if media_asset and hasattr(media_asset, "audio_codec") and media_asset.audio_codec in ("", "none"):
+                continue
+
+            seg_dur = max(0.0, ss.end_time - ss.start_time)
             audio_clips.append({
                 "id": f"{ss.id}_audio",
                 "type": "audio",
@@ -103,11 +107,13 @@ class TimelineBuilder:
                 },
                 "source_start": ss.start_time,
                 "source_end": ss.end_time,
+                "source_duration": seg_dur,
                 "timeline_start": audio_timeline_time,
-                "timeline_end": audio_timeline_time + (ss.end_time - ss.start_time),
+                "timeline_end": audio_timeline_time + seg_dur,
+                "timeline_duration": seg_dur,
                 "sequence_order": ss.sequence_order + 1000,
             })
-            audio_timeline_time += ss.end_time - ss.start_time
+            audio_timeline_time += seg_dur
         
         if audio_clips:
             tracks.append({

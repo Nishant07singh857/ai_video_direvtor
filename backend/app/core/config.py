@@ -1,7 +1,11 @@
+import logging
+import secrets
 from functools import lru_cache
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_config_logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -19,23 +23,25 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
     PUBLIC_API_URL: str = "http://127.0.0.1:8000"
 
-    # Database - PostgreSQL as primary (per spec)
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ai_video_director"
-    DATABASE_URL_SYNC: str = "postgresql://postgres:postgres@127.0.0.1:5432/ai_video_director"
+    # Database - require explicit configuration (no hardcoded credentials)
+    DATABASE_URL: str = ""
+    DATABASE_URL_SYNC: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Security
+    # Security - no hardcoded default key
     SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    CSRF_ENABLED: bool = True
 
     # CORS
     BACKEND_CORS_ORIGINS: str | list[str] = "http://localhost:3000"
 
-    # Media Storage
+    # Media & Private Backups Storage (backups are strictly outside public/media roots)
     MEDIA_STORAGE_ROOT: str = "./media"
+    BACKUPS_ROOT: str = "./backups"
 
     # FFmpeg/FFprobe paths
     FFMPEG_PATH: Optional[str] = None
@@ -51,8 +57,7 @@ class Settings(BaseSettings):
     S3_SECRET_KEY: Optional[str] = None
     S3_BUCKET: Optional[str] = None
 
-    # AI provider.  Credentials and model identifiers belong in the runtime
-    # environment, never in source code or a committed project file.
+    # AI provider
     LLM_API_URL: Optional[str] = None
     LLM_API_KEY: Optional[str] = None
     LLM_MODEL: str = ""
@@ -74,23 +79,55 @@ class Settings(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         environment = self.ENVIRONMENT.strip().lower()
         if not self.SECRET_KEY:
-            if environment in {"development", "test", "testing"}:
-                self.SECRET_KEY = "dev-only-secret-replace-before-production"
+            if environment == "development":
+                self.SECRET_KEY = secrets.token_urlsafe(48)
+                _config_logger.warning(
+                    "SECRET_KEY is not configured; generated an ephemeral development key for this process."
+                )
             else:
                 raise ValueError("SECRET_KEY must be set for non-development environments")
+
+        if not self.DATABASE_URL:
+            if environment == "development":
+                self.DATABASE_URL = "sqlite+aiosqlite:///./ai_video_director_dev.db"
+                _config_logger.warning(
+                    "DATABASE_URL is not configured; defaulting to local development SQLite database."
+                )
+            else:
+                raise ValueError("DATABASE_URL must be set for non-development environments")
+
+        if not self.DATABASE_URL_SYNC:
+            if self.DATABASE_URL.startswith("sqlite+aiosqlite:///"):
+                self.DATABASE_URL_SYNC = self.DATABASE_URL.replace("sqlite+aiosqlite:///", "sqlite:///", 1)
+            elif self.DATABASE_URL.startswith("postgresql+asyncpg://"):
+                self.DATABASE_URL_SYNC = self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+            else:
+                self.DATABASE_URL_SYNC = self.DATABASE_URL
+
         if environment in {"production", "prod"}:
-            if len(self.SECRET_KEY) < 32 or self.SECRET_KEY.startswith("dev-only-"):
+            if len(self.SECRET_KEY) < 32:
                 raise ValueError("SECRET_KEY must be a random value of at least 32 characters in production")
+            if self.SECRET_KEY.lower() in {
+                "changeme",
+                "secret",
+                "supersecretkey",
+                "dev-only-secret-replace-before-production",
+            }:
+                raise ValueError("SECRET_KEY must not use a known default placeholder in production")
             if self.DEBUG:
                 raise ValueError("DEBUG must be false in production")
             if "*" in self.cors_origins:
                 raise ValueError("Wildcard CORS is not allowed in production")
+            if "sqlite" in self.DATABASE_URL.lower():
+                raise ValueError("SQLite is not allowed in production; configure PostgreSQL DATABASE_URL")
+            if "postgres:postgres@" in self.DATABASE_URL or "postgres:postgres@" in self.DATABASE_URL_SYNC:
+                raise ValueError("DATABASE_URL must not use default postgres:postgres credentials in production")
 
     def validate_production_config(self) -> dict[str, object]:
         """Audit runtime settings against production deployment safety rules."""
         import shutil
         checks = {
-            "secret_key_strong": bool(self.SECRET_KEY and len(self.SECRET_KEY) >= 32 and not self.SECRET_KEY.startswith("dev-only-")),
+            "secret_key_strong": bool(self.SECRET_KEY and len(self.SECRET_KEY) >= 32),
             "debug_disabled": not bool(self.DEBUG),
             "postgres_configured": "postgresql" in str(self.DATABASE_URL).lower(),
             "redis_configured": str(self.REDIS_URL).lower().startswith(("redis://", "rediss://")),

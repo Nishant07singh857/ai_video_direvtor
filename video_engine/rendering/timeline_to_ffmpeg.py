@@ -603,9 +603,29 @@ class TimelineCompiler:
         apply_normalize = audio_meta.get("normalize", audio_settings.get("normalize", False))
         apply_ducking = audio_meta.get("ducking", audio_settings.get("ducking", False))
 
-        # Extract video color metadata
+        # Extract video color metadata (supports color_correction, color_settings, and color_grading / color_wheels)
         video_meta = metadata.get("video", {})
-        global_color_meta = video_meta.get("color_correction", video_meta.get("color", timeline_json.get("color_settings", {})))
+        global_color_meta = dict(
+            video_meta.get("color_correction")
+            or video_meta.get("color")
+            or timeline_json.get("color_settings")
+            or {}
+        )
+        color_grading = timeline_json.get("color_grading") or {}
+        if isinstance(color_grading, dict) and color_grading:
+            if "exposure" in color_grading and color_grading["exposure"] is not None:
+                exp = float(color_grading["exposure"])
+                if abs(exp) > 1e-4 and "brightness" not in global_color_meta:
+                    global_color_meta["brightness"] = max(-1.0, min(1.0, exp * 0.25))
+            if "contrast" in color_grading and color_grading["contrast"] is not None and "contrast" not in global_color_meta:
+                c_ui = float(color_grading["contrast"])
+                global_color_meta["contrast"] = max(0.1, min(3.0, 1.0 + (c_ui / 100.0)))
+            if "saturation" in color_grading and color_grading["saturation"] is not None and "saturation" not in global_color_meta:
+                global_color_meta["saturation"] = float(color_grading["saturation"])
+            if "color_wheels" in color_grading and isinstance(color_grading["color_wheels"], dict):
+                global_color_meta["color_wheels"] = color_grading["color_wheels"]
+            if color_grading.get("lut") and "lut" not in global_color_meta and "lut_path" not in global_color_meta:
+                global_color_meta["lut"] = color_grading["lut"]
 
         # Extract graphics layers for text overlays (Phase 14 & Task 3)
         if graphics_layers is None:
@@ -1149,26 +1169,53 @@ class TimelineCompiler:
             # Global color correction
             global_eq = []
             if "brightness" in global_color_meta:
-                global_eq.append(f"brightness={global_color_meta['brightness']}")
+                br = float(global_color_meta["brightness"])
+                if abs(br) > 1.0:
+                    br = br / 100.0
+                global_eq.append(f"brightness={max(-1.0, min(1.0, br)):.4f}")
             if "contrast" in global_color_meta:
-                global_eq.append(f"contrast={global_color_meta['contrast']}")
+                ct = float(global_color_meta["contrast"])
+                global_eq.append(f"contrast={max(0.0, min(3.0, ct)):.4f}")
             if "saturation" in global_color_meta:
-                global_eq.append(f"saturation={global_color_meta['saturation']}")
-            
-            global_color_filter = ""
+                sat = float(global_color_meta["saturation"])
+                if sat > 3.0 or sat < 0.0:
+                    sat = 1.0 + (sat / 100.0)
+                global_eq.append(f"saturation={max(0.0, min(3.0, sat)):.4f}")
+
+            global_filters: List[str] = []
             if global_eq:
-                global_color_filter += f"eq={':'.join(global_eq)}"
-                
+                global_filters.append(f"eq={':'.join(global_eq)}")
+
+            cw = global_color_meta.get("color_wheels")
+            if isinstance(cw, dict):
+                def _clamp_wheel(d: Any, ch: str) -> float:
+                    if not isinstance(d, dict):
+                        return 0.0
+                    return max(-1.0, min(1.0, float(d.get(ch, 0.0) or 0.0)))
+
+                lift = cw.get("lift") or {}
+                gamma = cw.get("gamma") or {}
+                gain = cw.get("gain") or {}
+                wheel_vals = (
+                    _clamp_wheel(lift, "r"), _clamp_wheel(lift, "g"), _clamp_wheel(lift, "b"),
+                    _clamp_wheel(gamma, "r"), _clamp_wheel(gamma, "g"), _clamp_wheel(gamma, "b"),
+                    _clamp_wheel(gain, "r"), _clamp_wheel(gain, "g"), _clamp_wheel(gain, "b"),
+                )
+                if any(abs(v) > 1e-4 for v in wheel_vals):
+                    global_filters.append(
+                        "colorbalance="
+                        f"rs={wheel_vals[0]:.3f}:gs={wheel_vals[1]:.3f}:bs={wheel_vals[2]:.3f}"
+                        f":rm={wheel_vals[3]:.3f}:gm={wheel_vals[4]:.3f}:bm={wheel_vals[5]:.3f}"
+                        f":rh={wheel_vals[6]:.3f}:gh={wheel_vals[7]:.3f}:bh={wheel_vals[8]:.3f}"
+                    )
+
             lut_file = global_color_meta.get("lut_path", global_color_meta.get("lut"))
-            if lut_file:
+            if lut_file and os.path.isfile(str(lut_file)):
                 lut_escaped = self._escape_filter_path(lut_file)
-                if global_color_filter:
-                    global_color_filter += f",lut3d=file='{lut_escaped}'"
-                else:
-                    global_color_filter = f"lut3d=file='{lut_escaped}'"
-                    
-            if global_color_filter:
-                filter_parts.append(f"[{current_bg}]{global_color_filter}[video_out]")
+                global_filters.append(f"lut3d=file='{lut_escaped}'")
+
+            if global_filters:
+                filter_parts.append(f"[{current_bg}]{','.join(global_filters)}[video_out]")
             else:
                 filter_parts.append(f"[{current_bg}]copy[video_out]")
 

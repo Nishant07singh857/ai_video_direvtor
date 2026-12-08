@@ -297,7 +297,10 @@ async def apply_project_template(
 
 
 @router.get("", status_code=status.HTTP_200_OK)
-async def list_public_templates(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+async def list_public_templates(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
     """List all public templates."""
     result = await db.execute(
         select(VideoTemplate).where(VideoTemplate.is_public.is_(True))

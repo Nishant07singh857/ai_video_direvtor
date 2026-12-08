@@ -97,6 +97,15 @@ async def create_project_backup(
     return await backup_manager.backup_project(db, project)
 
 
+@router.post("/backup/{project_id}")
+async def create_project_backup_alias(
+    project_id: UUID,
+    project: Project = Depends(get_owned_project),
+    db: AsyncSession = Depends(get_db),
+):
+    return await backup_manager.backup_project(db, project)
+
+
 @router.get("/projects/{project_id}/backups")
 async def list_project_backups(
     project_id: UUID,
@@ -112,7 +121,17 @@ async def restore_project_backup(
     project: Project = Depends(get_owned_project),
     db: AsyncSession = Depends(get_db),
 ):
-    return await backup_manager.restore_project_timelines(db, project, body.filename)
+    return await backup_manager.restore_full_project(db, project.user_id, body.filename, target_project=project)
+
+
+@router.post("/restore")
+async def restore_deleted_project_backup(
+    body: RestoreBackupRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore a full project archive (including deleted project row + media files) owned by caller."""
+    return await backup_manager.restore_full_project(db, current_user.id, body.filename)
 
 
 @router.get("/projects")

@@ -14,14 +14,21 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
-from app.models import Timeline, MediaAsset
+from app.core.dependencies import get_current_user
+from app.models import MediaAsset, Project, Timeline, User
+from app.services.media_resolver import resolve_media_path
 from app.services.storage import get_storage_service
-from video_engine.audio.engine import AudioEngine
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Audio Engine"])
-engine = AudioEngine()
+
+AUDIO_ENGINE_DEFAULTS = {
+    "ducking_target_volume": 0.15,
+    "ducking_attack_time": 0.2,
+    "ducking_release_time": 0.5,
+    "base_music_volume": 0.3,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -51,13 +58,8 @@ class WaveformResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 @router.get("/config")
-def get_config():
-    return {
-        "ducking_target_volume": engine.ducking_target_volume,
-        "ducking_attack_time": engine.ducking_attack_time,
-        "ducking_release_time": engine.ducking_release_time,
-        "base_music_volume": engine.base_music_volume,
-    }
+def get_config(current_user: User = Depends(get_current_user)):
+    return dict(AUDIO_ENGINE_DEFAULTS)
 
 
 # ---------------------------------------------------------------------------
@@ -65,19 +67,27 @@ def get_config():
 # ---------------------------------------------------------------------------
 
 @router.post("/add-music-track")
-@router.post("/audio/add-music-track")
 async def add_music_track(
     payload: AddMusicTrackRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Adds a background music clip to the timeline's audio track in Timeline JSON.
     Returns the updated timeline.
     """
-    result = await db.execute(select(Timeline).where(Timeline.id == payload.timeline_id))
+    result = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == payload.timeline_id, Project.user_id == current_user.id)
+    )
     timeline = result.scalar_one_or_none()
     if not timeline:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Timeline not found")
+
+    music_path = await resolve_media_path(
+        db=db, current_user=current_user, file_path=payload.music_file_path
+    )
 
     timeline_json = copy.deepcopy(dict(timeline.timeline_json or {}))
     tracks = list(timeline_json.get("tracks", []))
@@ -111,9 +121,9 @@ async def add_music_track(
     clip_id = f"clip-music-{uuid4().hex[:8]}"
     new_music_clip = {
         "id": clip_id,
-        "name": os.path.basename(payload.music_file_path) or "Background Music",
-        "media_path": payload.music_file_path,
-        "source_path": payload.music_file_path,
+        "name": os.path.basename(music_path) or "Background Music",
+        "media_path": music_path,
+        "source_path": music_path,
         "clip_type": "music",
         "type": "music",
         "timeline_start": 0.0,
@@ -196,16 +206,20 @@ def _split_music_clip_for_ducking(
 
 
 @router.post("/auto-duck")
-@router.post("/audio/auto-duck")
 async def auto_duck_timeline(
     payload: AutoDuckRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Scans timeline for voice and music clips. Sets music volume to 0.15 during voice
     segments and 0.8 during non-voice segments. Returns updated timeline.
     """
-    result = await db.execute(select(Timeline).where(Timeline.id == payload.timeline_id))
+    result = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == payload.timeline_id, Project.user_id == current_user.id)
+    )
     timeline = result.scalar_one_or_none()
     if not timeline:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Timeline not found")
@@ -276,64 +290,63 @@ async def auto_duck_timeline(
 # ---------------------------------------------------------------------------
 
 @router.get("/waveform/{media_id}", response_model=WaveformResponse)
-@router.get("/audio/waveform/{media_id}", response_model=WaveformResponse)
 async def get_audio_waveform(
     media_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Extracts amplitude data using FFmpeg astats:
     ffmpeg -i input.mp4 -af astats=metadata=1:reset=1 -f null -
     Returns {"samples": [0.2, 0.8, 0.4, ...], "duration": 120.0, "sample_rate": 100}
     """
-    result = await db.execute(select(MediaAsset).where(MediaAsset.id == media_id))
+    result = await db.execute(
+        select(MediaAsset)
+        .join(Project, Project.id == MediaAsset.project_id)
+        .where(MediaAsset.id == media_id, Project.user_id == current_user.id)
+    )
     media = result.scalar_one_or_none()
     if not media:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
 
     storage = get_storage_service()
     file_path = storage.get_path(media.storage_key) if media.storage_key else None
-    duration = float(media.duration or 60.0)
+    duration = float(media.duration or 0.0)
+    if not file_path or not os.path.isfile(file_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found on disk")
 
     samples: List[float] = []
     sample_rate = 100
 
-    if file_path and os.path.exists(file_path):
-        try:
-            cmd = [
-                "ffmpeg", "-y", "-i", file_path,
-                "-af", "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
-                "-f", "null", "-"
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await proc.communicate()
-            output = stdout.decode("utf-8", errors="ignore")
+    cmd = [
+        "ffmpeg", "-y", "-i", file_path,
+        "-af", "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+        "-f", "null", "-"
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Waveform extraction failed: {stderr.decode('utf-8', errors='ignore')[-300:]}",
+        )
+    output = stdout.decode("utf-8", errors="ignore")
 
-            for match in re.finditer(r"lavfi\.astats\.Overall\.RMS_level=(-?[\d\.]+|-inf)", output):
-                val_str = match.group(1)
-                if val_str == "-inf":
-                    samples.append(0.0)
-                else:
-                    try:
-                        db_val = float(val_str)
-                        amp = max(0.02, min(1.0, (db_val + 60.0) / 60.0))
-                        samples.append(round(amp, 3))
-                    except ValueError:
-                        pass
-        except Exception as e:
-            logger.warning("FFmpeg waveform extraction failed: %s", e)
-
-    # Fallback to realistic synthetic waveform if file audio not present or empty
-    if not samples:
-        target_count = 100
-        for i in range(target_count):
-            t = i / float(target_count)
-            amp = 0.2 + 0.35 * (math.sin(t * 14.0) ** 2) + 0.25 * (math.cos(t * 32.0) ** 2)
-            samples.append(round(max(0.05, min(0.95, amp)), 2))
+    for match in re.finditer(r"lavfi\.astats\.Overall\.RMS_level=(-?[\d\.]+|-inf)", output):
+        val_str = match.group(1)
+        if val_str == "-inf":
+            samples.append(0.0)
+        else:
+            try:
+                db_val = float(val_str)
+                amp = max(0.02, min(1.0, (db_val + 60.0) / 60.0))
+                samples.append(round(amp, 3))
+            except ValueError:
+                pass
 
     return WaveformResponse(
         samples=samples,
@@ -347,17 +360,21 @@ async def get_audio_waveform(
 # ---------------------------------------------------------------------------
 
 @router.patch("/timelines/{timeline_id}/clips/{clip_id}")
-@router.patch("/audio/timelines/{timeline_id}/clips/{clip_id}")
 async def patch_timeline_clip(
     timeline_id: UUID,
     clip_id: str,
     payload: Dict[str, Any],
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Updates properties (such as volume) for a specific clip on a timeline.
     """
-    result = await db.execute(select(Timeline).where(Timeline.id == timeline_id))
+    result = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == timeline_id, Project.user_id == current_user.id)
+    )
     timeline = result.scalar_one_or_none()
     if not timeline:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Timeline not found")

@@ -12,12 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import decode_access_token
+from app.core.security import is_jti_revoked, verify_token
 from app.models import Project, User
 
 
 oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl=f"{settings.API_V1_PREFIX}/auth/login",
+    tokenUrl="/api/v1/auth/login",
     auto_error=False,
 )
 
@@ -35,16 +35,20 @@ async def get_current_user(
     token: Optional[str] = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Decode a Bearer header or HttpOnly session cookie and require an active user."""
+    """Decode a Bearer header or HttpOnly session cookie, enforce JTI revocation, and require an active user."""
     raw_token = token or request.cookies.get("access_token")
     if not raw_token:
         raise _credentials_exception()
 
-    subject = decode_access_token(raw_token)
-    if not subject:
+    payload = verify_token(raw_token)
+    if not payload:
+        raise _credentials_exception()
+    subject = payload.get("sub")
+    jti = payload.get("jti")
+    if not subject or await is_jti_revoked(jti):
         raise _credentials_exception()
     try:
-        user_id = UUID(subject)
+        user_id = UUID(str(subject))
     except (TypeError, ValueError):
         raise _credentials_exception()
 

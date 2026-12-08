@@ -107,8 +107,8 @@ async def db_health_check(db: AsyncSession = Depends(get_db)):
         result = await db.execute(text("SELECT 1"))
         result.scalar_one()
         return {"status": "healthy", "database": "connected"}
-    except Exception as e:
-        return {"status": "unhealthy", "database": "disconnected", "error": str(e)}
+    except Exception:
+        return {"status": "unhealthy", "database": "disconnected", "error": "database unavailable"}
 
 
 @router.get("/health/redis")
@@ -120,9 +120,9 @@ async def redis_health_check():
         redis_url = getattr(settings, "REDIS_URL", None)
         if not redis_url:
             return {"status": "unhealthy", "redis": "not configured"}
-        r = aioredis.from_url(redis_url, socket_connect_timeout=1)
+        r = aioredis.from_url(redis_url, socket_connect_timeout=0.35, socket_timeout=0.5)
         await r.ping()
         await r.close()
         return {"status": "healthy", "redis": "connected"}
-    except Exception as exc:
-        return {"status": "unhealthy", "redis": str(exc)}
+    except Exception:
+        return {"status": "unhealthy", "redis": "unavailable"}

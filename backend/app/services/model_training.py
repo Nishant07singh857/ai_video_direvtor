@@ -118,19 +118,11 @@ class ModelTrainer:
             if err_rows and not any(fp.is_file() for fp in files):
                 data_source = "error_events"
 
-        if len(cleaned) < 6:
-            data_source = "calibration_bootstrap"
-            bootstrap = [
-                {"clip_count": 8, "avg_shot_duration": 2.0, "motion_score": 0.72, "audio_energy": 0.65, "pacing_variance": 0.18, "error_penalty": 0.05, "target_score": 0.88},
-                {"clip_count": 12, "avg_shot_duration": 1.6, "motion_score": 0.81, "audio_energy": 0.74, "pacing_variance": 0.22, "error_penalty": 0.08, "target_score": 0.90},
-                {"clip_count": 4, "avg_shot_duration": 5.5, "motion_score": 0.30, "audio_energy": 0.35, "pacing_variance": 0.45, "error_penalty": 0.35, "target_score": 0.58},
-                {"clip_count": 3, "avg_shot_duration": 7.0, "motion_score": 0.20, "audio_energy": 0.25, "pacing_variance": 0.60, "error_penalty": 0.65, "target_score": 0.41},
-                {"clip_count": 10, "avg_shot_duration": 2.2, "motion_score": 0.68, "audio_energy": 0.60, "pacing_variance": 0.15, "error_penalty": 0.10, "target_score": 0.84},
-                {"clip_count": 6, "avg_shot_duration": 3.0, "motion_score": 0.55, "audio_energy": 0.50, "pacing_variance": 0.25, "error_penalty": 0.20, "target_score": 0.74},
-                {"clip_count": 14, "avg_shot_duration": 1.4, "motion_score": 0.85, "audio_energy": 0.80, "pacing_variance": 0.19, "error_penalty": 0.04, "target_score": 0.92},
-                {"clip_count": 2, "avg_shot_duration": 9.0, "motion_score": 0.15, "audio_energy": 0.20, "pacing_variance": 0.70, "error_penalty": 0.80, "target_score": 0.31},
-            ]
-            cleaned.extend(bootstrap)
+        if len(cleaned) < 5:
+            raise HTTPException(
+                status_code=400,
+                detail="Insufficient real training samples: provide at least 5 records in dataset JSONL or resolved AI error events",
+            )
 
         stats = {
             "files_scanned": len([p for p in files if p.is_file()]),

@@ -1,97 +1,90 @@
-# 🎬 AI Video Director
+# AI Video Director
 
-> Professional AI-powered video editor with 40+ phases of features — built with FastAPI, Next.js 14, FFmpeg, and HuggingFace.
+AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 14**, **SQLAlchemy (async)**, **Alembic**, and **FFmpeg/FFprobe**.
 
-[![CI](https://github.com/your-username/ai-video-director/actions/workflows/ci.yml/badge.svg)](https://github.com/your-username/ai-video-director/actions)
+[![CI](https://github.com/Nishant07singh857/ai_video_direvtor/actions/workflows/ci.yml/badge.svg)](https://github.com/Nishant07singh857/ai_video_direvtor/actions)
 
-## ✨ Features
+## Capabilities
 
-### 🤖 AI-Powered
-- **AI Auto-Edit** — Automatically assembles footage using reference videos
-- **AI Critic** — Real-time analysis and suggestions for your timeline
-- **NL Command Bar** — Natural language editing commands ("make it faster", "add title")
-- **B-Roll Suggester** — AI suggests relevant cutaway footage
-- **AI Memory** — Learns your editing preferences over time
-- **Script-to-Video** — Automatically generate timelines from scripts
-- **Style Cloner** — Clone editing style from reference videos
-- **Social AI** — Generate captions, hashtags, and platform-optimized content
+### Security, Storage & Operations
+- **Authentication & RBAC:** JWT (`HS256`) with JTI token revocation (Redis denylist + process-local fallback), `HttpOnly` `access_token` cookies (`SameSite=Lax`, `Path=/`), double-submit `X-CSRF-Token` validation on cookie-authenticated mutations, Bearer token support, project ownership & team roles (`owner | admin | editor | reviewer | viewer`), and superuser-gated `/admin/system/*` operations.
+- **Private Media Delivery:** No public static `/media` mount. Uploads stream with SHA-256 verification and atomic writes; playback/download uses authenticated endpoints or expiring HMAC-signed URLs (`/api/v1/media/{id}/signed-url`, `/api/v1/media/{id}/signed`).
+- **Backup & Disaster Recovery:** Private `BACKUPS_ROOT` (outside `MEDIA_STORAGE_ROOT`) storing ZIP archives with full DB dumps (`pg_dump` / SQLite dump), project media files, and SHA-256 `manifest.json` verification on restore.
+- **Monitoring & Governance:** `/admin` console surfacing live HTTP metrics, encoder probes, queue topology (`render_gpu`, `ai_analysis`, `maintenance`), stalled job recovery, and GDPR export/privacy controls.
 
-### ✂️ Editing
-- **Multi-track Timeline** — Full drag-and-drop editing with clips and tracks
-- **Smart Cut** — AI-detected silence/scene cuts for instant rough cut
-- **Speed Ramp** — Slow motion, freeze frame, variable speed
-- **Multicam** — Angle viewer for multi-camera editing
-- **Auto Chapters** — Automatically detect and label chapter markers
-- **Transcript Editor** — Edit by text, cuts follow automatically
+### Editing, Video Engine & AI
+- **Multi-Track Canonical Timeline:** Normalized `tracks[].clips[]` schema with optimistic locking (`expected_version` -> `409 Conflict`), snapshot-based undo, split/ripple-delete, Ripple/Roll/Slip/Slide trims (`trim-advanced`), J/K/L shuttle controls, and frame stepping.
+- **FFmpeg Compilation & GPU/CPU Rendering:** List-form `FFmpeg`/`FFprobe` subprocess execution with escaped `drawtext`/`subtitles` filter inputs, runtime hardware encoder probing (`nvenc`, `qsv`, `amf`, `videotoolbox`) with `libx264` fallback, SHA-256 `RenderCache` hit/miss reuse, and queued `POST /api/v1/rendering/jobs` Celery or sync-fallback dispatch.
+- **Audio, Color, Graphics & Multicam:** Multi-track `AudioMixer` (dB gain normalization, fades, ducking), `ColorWheels` & Lumetri grading (`eq` + `colorbalance`), compositing transforms, `xfade` transitions, FFmpeg 8kHz mono PCM + NumPy FFT cross-correlation multicam audio sync, Pillow image/thumbnail processing, and EDL/FCPXML/XMEML/OTIO interchange.
+- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), `faster-whisper` transcription & WebVTT captions, deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
 
-### 🎨 Color & Audio
-- **Lumetri Color** — Professional color grading with wheels and curves
-- **LUT Support** — Apply and stack color lookup tables
-- **Audio Mixer** — Multi-track EQ, fades, normalization, ducking
-- **Voice Dubbing** — Replace, extract, or mute audio tracks
+## Repository Layout
 
-### 📤 Export & Delivery
-- **Batch Export** — Export to multiple formats simultaneously
-- **Export Presets** — YouTube, Instagram, TikTok, 4K presets
-- **Thumbnail Generator** — Extract best frames + text overlays
-- **Content Calendar** — Schedule and track social media posts
-
-### 🔧 Advanced
-- **Plugin System** — Load/unload/enable custom plugins with hooks
-- **Motion Tracking** — Detect, stabilize, and crop-track motion
-- **3D Title Cards** — 6 styles: minimal, cinematic, bold, lower-third, etc.
-- **Compositing** — Transform, opacity, blending modes
-- **Essential Graphics** — Text, shapes, overlays
-- **Project Templates** — Reusable edit templates
-- **Version History** — Timeline versioning and rollback
-
-## 🏗️ Architecture
-
-```
+```text
 ai-video-director/
-├── backend/                 # FastAPI + FFmpeg
+├── backend/                  # FastAPI application (48 API modules, 301 HTTP routes)
 │   ├── app/
-│   │   ├── api/            # 48 route modules (237 routes)
-│   │   ├── services/       # Business logic
-│   │   ├── models/         # SQLAlchemy models
-│   │   └── main.py         # App entry point
-│   └── requirements.txt
-├── frontend/               # Next.js 14 + TypeScript
+│   │   ├── api/              # Authenticated REST & WebSocket route modules
+│   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
+│   │   ├── models/           # 54 SQLAlchemy ORM tables
+│   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
+│   │   └── workers/          # Celery task definitions & separated queues
+│   ├── alembic/              # Frozen Alembic migration chain covering all 54 ORM tables
+│   └── tests/                # Pytest backend & FFmpeg E2E test suites
+├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
-│   │   ├── app/            # Next.js App Router pages
-│   │   ├── components/     # 53 React components
-│   │   ├── lib/            # API client, stores
-│   │   └── types/          # TypeScript types
-│   └── package.json
-├── video_engine/           # FFmpeg pipeline
-│   └── rendering/
-│       ├── timeline_to_ffmpeg.py
-│       └── ffmpeg_renderer.py
-└── .github/workflows/ci.yml
+│   │   ├── app/              # App Router pages (/login, /register, /projects, /projects/[id], /admin, ...)
+│   │   ├── components/       # 54 React UI components
+│   │   └── lib/              # Axios API client (CSRF + cookie auth), stores, types
+│   └── e2e/                  # Playwright Chromium/Chrome E2E tests
+├── video_engine/             # Standalone FFmpeg compiler, renderer, SmartCut & timeline builder
+├── docker/                   # Dockerfiles and dev Compose stack
+├── docker-compose.prod.yml   # Production Compose stack (shared media_data volume, non-root API)
+└── .env.example              # Documented environment configuration template
 ```
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | FastAPI, Python 3.11, SQLAlchemy, SQLite |
+| Backend | FastAPI, Python 3.11+, SQLAlchemy 2 (async), Alembic |
 | Frontend | Next.js 14, TypeScript, Tailwind CSS, Zustand |
-| Video | FFmpeg (subprocess), timeline compiler |
-| AI | HuggingFace (`Julmi45/AIVideoDirector-Model`) |
-| Auth | JWT Bearer tokens |
-| Storage | Local filesystem (dev), S3-compatible (prod) |
+| Video Engine | FFmpeg / FFprobe (list-form subprocesses), NumPy, Pillow |
+| AI / Speech | `faster-whisper`, rule-based/NumPy heuristics, optional OpenAI-compatible `LLM_API_URL` |
+| Database | PostgreSQL (production), SQLite + `aiosqlite` (tests / local dev) |
+| Queue / Cache | Redis + Celery (`render_gpu`, `ai_analysis`, `maintenance`) |
+| Auth | `HttpOnly` `access_token` cookie + `X-CSRF-Token` double-submit + Bearer JWT (`HS256`) |
 
-## 🚀 Setup
+## Local Development Setup
 
-### Backend
+Copy `.env.example` to `.env` (or export variables in your shell) before starting services.
+
+### 1. Required & Core Environment Variables
+
+See [`.env.example`](file:///d:/ai-video-director/.env.example) for the complete reference:
+
+- `SECRET_KEY`: Signing secret (`>= 32` chars; production startup rejects missing, short, or placeholder secrets).
+- `DATABASE_URL`: Async SQLAlchemy URL (`postgresql+asyncpg://...` in production, `sqlite+aiosqlite:///...` for local dev/tests).
+- `DATABASE_URL_SYNC`: Sync SQLAlchemy URL for Alembic and Celery workers (`postgresql://...` or `sqlite:///...`).
+- `MEDIA_STORAGE_ROOT`: Local storage directory for uploaded media and rendered outputs.
+- `BACKUPS_ROOT`: Private directory for project backup ZIPs (must be outside any public mount).
+- `REDIS_URL`: Redis connection string (`redis://localhost:6379/0`) for Celery and JTI revocation.
+- `BACKEND_CORS_ORIGINS`: Comma-separated allowed origins (e.g. `http://localhost:3000`).
+- `CELERY_ENABLED`: `true` in worker-backed deployments, `false` for local dev without Celery workers.
+- `RENDER_SYNC_FALLBACK`: `true` for local single-process preview/export fallback when Celery is disabled; set `false` in production so missing workers fail loudly with `503`.
+- `NEXT_PUBLIC_API_URL` *(frontend)*: Build/runtime API base URL. In browser on `localhost`/`127.0.0.1` it resolves to `http://<hostname>:8000/api/v1`; for remote TLS deployments set `https://api.example.com/api/v1` or put `/api/v1` behind a reverse proxy.
+- Optional: `STORAGE_PROVIDER` (`local` or `s3`), `S3_*`, `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `POSTGRES_*`.
+
+### 2. Backend
 
 ```bash
 cd backend
 pip install -r requirements.txt
+alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-### Frontend
+### 3. Frontend
 
 ```bash
 cd frontend
@@ -99,60 +92,30 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000
+Open `http://localhost:3000`. Interactive API docs are available at `http://localhost:8000/docs`.
 
-### Environment Variables
+### 4. Production Deployment Notes (`docker-compose.prod.yml`)
 
-```env
-# frontend/.env.local
-NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+- Mount the same named `media_data` volume at `MEDIA_STORAGE_ROOT` across `api`, `worker-render`, `worker-ai`, and `worker-maintenance`.
+- Keep `RENDER_SYNC_FALLBACK=false` and `CELERY_ENABLED=true` so rendering runs inside dedicated workers rather than API web workers.
+- Terminate TLS at a reverse proxy (Nginx/Caddy/Traefik) forwarding `/` -> frontend `:3000` and `/api/` + WebSockets -> backend `:8000` so `Secure`, `HttpOnly`, `SameSite=Lax` cookies work over HTTPS.
+- Inspect [`docker-compose.prod.yml`](file:///d:/ai-video-director/docker-compose.prod.yml) and ensure strong non-default `POSTGRES_PASSWORD`, `SECRET_KEY`, and `BACKEND_CORS_ORIGINS` before deploying.
 
-# backend/.env
-SECRET_KEY=your-secret-key
-DATABASE_URL=sqlite:///./app.db
-UPLOAD_DIR=./uploads
-```
-
-## 🧪 Testing
+## Testing & Verification
 
 ```bash
-# Backend tests
+# Backend suite (uses isolated SQLite DBs + real FFmpeg/FFprobe binaries)
 cd backend
-python -m pytest tests/ -q --tb=short
+python -u -m pytest tests/ -q --tb=short
 
-# TypeScript check
+# Backend static typecheck
+python -m mypy app --ignore-missing-imports --no-error-summary
+
+# Frontend typecheck & production build
 cd frontend
 npx tsc --noEmit
-
-# Frontend build
-cd frontend
 npm run build
+
+# Frontend Playwright E2E (requires live backend :8000, frontend build/start, and Chrome/Chromium)
+npx playwright test --reporter=list
 ```
-
-**Test Status:** 47/48 passing (1 flaky E2E test skipped — requires real media files)
-
-## 📊 API Overview
-
-237 routes across 48 modules. Base URL: `/api/v1/`
-
-Key endpoints:
-- `POST /projects/` — Create project
-- `POST /media/upload` — Upload media file
-- `POST /ai-director/auto-edit` — AI auto-edit
-- `POST /rendering/queue` — Queue render job
-- `GET /rendering/jobs/{id}/status` — Check render status
-- `POST /smart-cut/analyze` — Detect smart cuts
-- `POST /social-ai/generate-caption` — Generate caption
-
-Full API docs: `http://localhost:8000/docs` (Swagger UI)
-
-## 🤝 Contributing
-
-1. Fork the repo
-2. Create feature branch: `git checkout -b feat/my-feature`
-3. Commit: `git commit -m "feat: my feature"`
-4. Open a PR — CI will run automatically
-
-## 📄 License
-
-MIT

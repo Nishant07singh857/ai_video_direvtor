@@ -1,148 +1,266 @@
-import React, { useState } from 'react';
-import { SlidersHorizontal } from 'lucide-react';
-import { Card } from '@/components/Card';
-import { cn } from '@/lib/utils';
+'use client';
 
-interface TrackState {
+import React, { useState, useEffect, useCallback } from 'react';
+import { Volume2, VolumeX, AlertCircle, Loader2 } from 'lucide-react';
+import { aiDirectorApi } from '@/lib/api';
+
+interface MixerTrack {
   id: string;
-  name: string;
-  volume: number; // 0 to 100
+  label: string;
+  volume: number; // linear multiplier 0.0 - 2.0 (1.0 = 0.0 dB)
+  pan: number; // -1.0 .. 1.0
   muted: boolean;
   solo: boolean;
-  type: 'dialogue' | 'music' | 'sfx' | 'master';
+  clipCount: number;
 }
 
-const INITIAL_TRACKS: TrackState[] = [
-  { id: 't1', name: 'A1 (Dial)', volume: 75, muted: false, solo: false, type: 'dialogue' },
-  { id: 't2', name: 'A2 (Music)', volume: 40, muted: false, solo: false, type: 'music' },
-  { id: 't3', name: 'A3 (SFX)', volume: 60, muted: false, solo: false, type: 'sfx' },
-  { id: 'master', name: 'Master', volume: 80, muted: false, solo: false, type: 'master' },
-];
-import { aiDirectorApi } from '@/lib/api';
-import { useEffect } from 'react';
+interface AudioMixerProps {
+  projectId: string;
+  activeTimelineId?: string;
+}
 
-export function AudioMixer({ className, projectId, activeTimelineId }: { className?: string; projectId?: string; activeTimelineId?: string }) {
-  const [tracks, setTracks] = useState<TrackState[]>(INITIAL_TRACKS);
-  const [autoDuck, setAutoDuck] = useState(false);
+const linearToDbLabel = (gain: number): string => {
+  if (gain <= 0.001) return '-inf dB';
+  const db = 20 * Math.log10(gain);
+  return `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
+};
+
+const normalizeVolume = (raw: unknown): number => {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return 1.0;
+  // Support legacy 0..100 stored scales honestly by converting percentage only if > 2.0
+  const linear = num > 2.0 ? num / 100.0 : num;
+  return Math.max(0.0, Math.min(2.0, linear));
+};
+
+export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelineId }) => {
+  const [tracks, setTracks] = useState<MixerTrack[]>([]);
+  const [rawTimelineJson, setRawTimelineJson] = useState<Record<string, any> | null>(null);
+  const [masterVolume, setMasterVolume] = useState<number>(1.0);
+  const [masterMuted, setMasterMuted] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadTimelineAudio = useCallback(async () => {
+    if (!projectId || !activeTimelineId) {
+      setTracks([]);
+      setRawTimelineJson(null);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      // Read-only fetch on mount; never PATCH defaults automatically
+      const res = await aiDirectorApi.getTimeline(projectId, activeTimelineId);
+      const tJson = res.data?.timeline_json || {};
+      setRawTimelineJson(tJson);
+
+      const audioSettings = tJson.audio_settings || {};
+      setMasterVolume(normalizeVolume(audioSettings.master_volume ?? 1.0));
+      setMasterMuted(Boolean(audioSettings.master_muted ?? false));
+
+      const jsonTracks: any[] = Array.isArray(tJson.tracks) ? tJson.tracks : [];
+      const mapped: MixerTrack[] = jsonTracks
+        .filter((t) => t.type === 'audio' || (Array.isArray(t.clips) && t.clips.some((c: any) => c.type === 'audio')))
+        .map((t, idx) => ({
+          id: String(t.id || `audio-${idx}`),
+          label: String(t.name || t.id || `Audio Track ${idx + 1}`),
+          volume: normalizeVolume(t.volume ?? 1.0),
+          pan: Math.max(-1, Math.min(1, Number(t.pan ?? 0) || 0)),
+          muted: Boolean(t.muted),
+          solo: Boolean(t.solo),
+          clipCount: Array.isArray(t.clips) ? t.clips.length : 0,
+        }));
+
+      setTracks(mapped);
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Failed to load timeline audio tracks');
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, activeTimelineId]);
 
   useEffect(() => {
-    if (!projectId || !activeTimelineId) return;
-    const timeout = setTimeout(() => {
-      aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
-        audio_mix: { tracks, autoDuck }
-      }).catch((err: any) => console.error('Failed to sync audio mix', err));
-    }, 1000);
-    return () => clearTimeout(timeout);
-  }, [tracks, autoDuck, projectId, activeTimelineId]);
+    void loadTimelineAudio();
+  }, [loadTimelineAudio]);
 
-  const handleVolumeChange = (id: string, newVolume: number) => {
-    setTracks(tracks.map(t => t.id === id ? { ...t, volume: newVolume } : t));
-  };
+  const persistAudioState = useCallback(
+    async (nextTracks: MixerTrack[], nextMasterVol: number, nextMasterMute: boolean) => {
+      if (!projectId || !activeTimelineId || !rawTimelineJson) return;
+      setSaving(true);
+      setError(null);
+      try {
+        const trackMap = new Map(nextTracks.map((t) => [t.id, t]));
+        const updatedJsonTracks = (Array.isArray(rawTimelineJson.tracks) ? rawTimelineJson.tracks : []).map(
+          (t: any) => {
+            const m = trackMap.get(String(t.id));
+            if (!m) return t;
+            return {
+              ...t,
+              volume: m.volume,
+              pan: m.pan,
+              muted: m.muted,
+              solo: m.solo,
+            };
+          }
+        );
 
-  const toggleMute = (id: string) => {
-    setTracks(tracks.map(t => t.id === id ? { ...t, muted: !t.muted } : t));
-  };
+        const nextAudioSettings = {
+          ...(rawTimelineJson.audio_settings || {}),
+          master_volume: nextMasterVol,
+          master_muted: nextMasterMute,
+        };
 
-  const toggleSolo = (id: string) => {
-    setTracks(tracks.map(t => t.id === id ? { ...t, solo: !t.solo } : t));
+        const res = await aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
+          tracks: updatedJsonTracks,
+          audio_settings: nextAudioSettings,
+        });
+        if (res.data?.timeline_json) {
+          setRawTimelineJson(res.data.timeline_json);
+        } else {
+          setRawTimelineJson({
+            ...rawTimelineJson,
+            tracks: updatedJsonTracks,
+            audio_settings: nextAudioSettings,
+          });
+        }
+      } catch (err: any) {
+        setError(err?.response?.data?.detail || err?.message || 'Failed to save mixer settings');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [projectId, activeTimelineId, rawTimelineJson]
+  );
+
+  const handleTrackChange = (
+    trackId: string,
+    patch: Partial<Pick<MixerTrack, 'volume' | 'pan' | 'muted' | 'solo'>>,
+    commit = false
+  ) => {
+    const nextTracks = tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t));
+    setTracks(nextTracks);
+    if (commit) {
+      void persistAudioState(nextTracks, masterVolume, masterMuted);
+    }
   };
 
   return (
-    <Card className={cn("flex flex-col bg-gray-900 text-gray-100 p-4 w-full h-full border-gray-800", className)}>
-      <div className="flex items-center justify-between mb-6 border-b border-gray-800 pb-4">
-        <div className="flex items-center gap-2 text-primary-400">
-          <SlidersHorizontal className="w-5 h-5" />
-          <h2 className="text-lg font-semibold text-gray-100">Audio Mixer</h2>
+    <div className="bg-gray-900 border border-gray-800 rounded-lg p-3 text-gray-200 space-y-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-sm font-semibold text-white">Audio Track Mixer</h3>
+          <p className="text-[11px] text-gray-400">Gain in true decibels (dBFS relative to unity)</p>
         </div>
-        <div className="flex items-center gap-3">
-          <button 
-            onClick={() => setAutoDuck(!autoDuck)}
-            className={cn(
-              "px-3 py-1.5 text-sm font-medium rounded-md transition-colors border",
-              autoDuck 
-                ? "bg-primary-600/20 border-primary-500/50 text-primary-400" 
-                : "bg-gray-800 border-gray-700 text-gray-400 hover:bg-gray-700 hover:text-gray-300"
-            )}
-          >
-            Auto-Duck Music against Dialogue {autoDuck ? '(ON)' : '(OFF)'}
-          </button>
-        </div>
+        {saving && (
+          <span className="text-[10px] text-blue-400 flex items-center gap-1">
+            <Loader2 className="w-3 h-3 animate-spin" /> Saving
+          </span>
+        )}
       </div>
 
-      <div className="flex gap-6 overflow-x-auto pb-4 flex-1">
-        {tracks.map((track) => (
-          <div 
-            key={track.id} 
-            className={cn(
-              "flex flex-col items-center p-4 rounded-xl min-w-[100px] border",
-              track.type === 'master' ? 'border-primary-900/50 bg-primary-950/20' : 'border-gray-800 bg-gray-800/50'
-            )}
-          >
-            <div className="text-xs font-medium text-gray-400 mb-4 truncate w-full text-center">
-              {track.name}
-            </div>
+      {error && (
+        <div className="p-2 rounded bg-rose-950/60 border border-rose-700/60 text-rose-300 text-xs flex items-center gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
-            <div className="flex gap-2 mb-6">
-              {track.type !== 'master' && (
-                <button
-                  onClick={() => toggleSolo(track.id)}
-                  className={cn(
-                    "w-8 h-8 flex items-center justify-center rounded text-xs font-bold transition-colors",
-                    track.solo ? "bg-yellow-500 text-black" : "bg-gray-700 text-gray-400 hover:bg-gray-600"
-                  )}
-                  title="Solo"
-                >
-                  S
-                </button>
-              )}
+      {!activeTimelineId ? (
+        <p className="text-xs text-gray-500">Select a timeline to view audio tracks.</p>
+      ) : loading ? (
+        <div className="flex items-center gap-2 text-xs text-gray-400 py-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading timeline tracks...
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {tracks.length === 0 ? (
+            <p className="text-xs text-gray-500">No audio tracks on this timeline yet.</p>
+          ) : (
+            tracks.map((track) => (
+              <div key={track.id} className="bg-gray-800/70 border border-gray-700/70 rounded p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-white truncate">
+                    {track.label} <span className="text-gray-400 font-normal">({track.clipCount} clips)</span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleTrackChange(track.id, { muted: !track.muted }, true)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                        track.muted ? 'bg-rose-700 text-white' : 'bg-gray-700 text-gray-300'
+                      }`}
+                    >
+                      M
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTrackChange(track.id, { solo: !track.solo }, true)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                        track.solo ? 'bg-amber-600 text-white' : 'bg-gray-700 text-gray-300'
+                      }`}
+                    >
+                      S
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="w-10 text-[10px] text-gray-400">Gain</span>
+                  <input
+                    type="range"
+                    aria-label={`${track.label} gain`}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={track.volume}
+                    onChange={(e) => handleTrackChange(track.id, { volume: parseFloat(e.target.value) }, false)}
+                    onMouseUp={() => void persistAudioState(tracks, masterVolume, masterMuted)}
+                    onTouchEnd={() => void persistAudioState(tracks, masterVolume, masterMuted)}
+                    className="flex-1 h-1.5 bg-gray-700 rounded cursor-pointer accent-blue-500"
+                  />
+                  <span className="w-16 text-right font-mono text-[11px] text-gray-300">
+                    {track.muted ? 'Muted' : linearToDbLabel(track.volume)}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+
+          {/* Master Bus */}
+          <div className="bg-gray-950/80 border border-gray-700 rounded p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-white">Master Bus</span>
               <button
-                onClick={() => toggleMute(track.id)}
-                className={cn(
-                  "w-8 h-8 flex items-center justify-center rounded text-xs font-bold transition-colors",
-                  track.muted ? "bg-red-500 text-white" : "bg-gray-700 text-gray-400 hover:bg-gray-600"
-                )}
-                title={track.muted ? "Unmute" : "Mute"}
+                type="button"
+                onClick={() => {
+                  const nextMute = !masterMuted;
+                  setMasterMuted(nextMute);
+                  void persistAudioState(tracks, masterVolume, nextMute);
+                }}
+                className="text-gray-300 hover:text-white flex items-center gap-1 text-[11px]"
               >
-                M
+                {masterMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                {masterMuted ? 'Muted' : linearToDbLabel(masterVolume)}
               </button>
             </div>
-
-            <div className="relative flex-1 flex flex-col items-center justify-end w-full py-4 min-h-[150px]">
-              {/* Level meter placeholder */}
-              <div className="absolute left-2 top-0 bottom-0 w-1.5 bg-gray-900 rounded-full overflow-hidden flex flex-col-reverse">
-                <div 
-                  className={cn(
-                    "w-full transition-all duration-100", 
-                    track.muted ? "bg-gray-600" : track.volume > 90 ? "bg-red-500" : track.volume > 75 ? "bg-yellow-400" : "bg-green-500"
-                  )}
-                  style={{ height: `${track.muted ? 0 : track.volume}%` }}
-                />
-              </div>
-
-              {/* Volume Slider */}
-              <input
-                type="range"
-                min="0"
-                max="100"
-                {...{ orient: 'vertical' }}
-                value={track.volume}
-                onChange={(e) => handleVolumeChange(track.id, parseInt(e.target.value))}
-                className="w-2 h-32 bg-gray-700 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary-500 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0"
-                style={{
-                  writingMode: 'vertical-lr',
-                  WebkitAppearance: 'slider-vertical'
-                } as any}
-              />
-            </div>
-
-            <div className="mt-8 pt-4 border-t border-gray-700 w-full flex flex-col items-center gap-1">
-              <span className="text-sm font-mono text-gray-300">
-                {track.volume} <span className="text-xs text-gray-500">dB</span>
-              </span>
-            </div>
+            <input
+              type="range"
+              aria-label="Master bus gain"
+              min={0}
+              max={2}
+              step={0.05}
+              value={masterVolume}
+              onChange={(e) => setMasterVolume(parseFloat(e.target.value))}
+              onMouseUp={() => void persistAudioState(tracks, masterVolume, masterMuted)}
+              onTouchEnd={() => void persistAudioState(tracks, masterVolume, masterMuted)}
+              className="w-full h-1.5 bg-gray-700 rounded cursor-pointer accent-emerald-500"
+            />
           </div>
-        ))}
-      </div>
-    </Card>
+        </div>
+      )}
+    </div>
   );
-}
+};

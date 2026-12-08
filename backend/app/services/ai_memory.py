@@ -82,7 +82,7 @@ class AIMemoryEngine:
 
     def _analyze_failure(self, ai_decision: str, user_correction: str) -> str:
         """
-        Simulate analyzing why the AI failed and returning a root_cause.
+        Classify failure root_cause category from user correction text.
         """
         ai_lower = ai_decision.lower()
         corr_lower = user_correction.lower()
@@ -147,23 +147,13 @@ def format_context(prefs: dict, patterns: list) -> str:
         for k, v in other_prefs.items():
             lines.append(f"- {str(k).replace('_', ' ').title()}: {v}")
 
-    # 2. Negative Preferences / Dislikes
+    # 2. Negative Preferences / Dislikes (only emit explicitly recorded preferences)
     neg_prefs = prefs.get("negative_preferences") or prefs.get("dislikes") or prefs.get("avoid")
     if neg_prefs:
         if isinstance(neg_prefs, list):
             lines.append(f"- Negative Preferences (AVOID): {', '.join(str(x) for x in neg_prefs)}")
         else:
             lines.append(f"- Negative Preferences (AVOID): {neg_prefs}")
-    else:
-        # Default smart avoidance constraints based on user preferences
-        avoid_items = []
-        if color and any(c in str(color).lower() for c in ("film", "moody", "warm", "cinematic")):
-            avoid_items.append("avoids saturated color grading")
-        if pacing and str(pacing).lower() in ("fast", "snappy", "upbeat"):
-            avoid_items.append("dislikes overly long static shots")
-        if not avoid_items:
-            avoid_items.append("dislikes jump cuts, avoids saturated color grading")
-        lines.append(f"- Negative Preferences (AVOID): User {', '.join(avoid_items)}")
 
     # 3. Common Edit Patterns & Learned Tendencies
     derived_patterns = []

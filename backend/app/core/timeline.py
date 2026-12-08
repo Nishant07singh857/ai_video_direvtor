@@ -119,7 +119,7 @@ def normalize_timeline(timeline_json: Mapping[str, Any] | None) -> dict[str, Any
 
     data["tracks"] = tracks
     data.pop("clips", None)
-    data["version"] = int(data.get("version", 1) or 1)
+    data["version"] = int(_number(data.get("version", 1), 1.0)) or 1
     data["schema"] = TIMELINE_SCHEMA
     total_duration = max(
         [

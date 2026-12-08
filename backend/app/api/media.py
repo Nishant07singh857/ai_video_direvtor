@@ -3,7 +3,7 @@ import uuid
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import BackgroundTasks, APIRouter, Depends, File, HTTPException, UploadFile, status, Query
+from fastapi import BackgroundTasks, APIRouter, Depends, File, HTTPException, Request, UploadFile, status, Query
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -352,9 +352,9 @@ async def stream_media(
     return FileResponse(path, media_type=media.mime_type or "video/mp4", headers={"Accept-Ranges": "bytes"})
 
 
-def _sign_media_access(media_id: str, expires: int) -> str:
+def _sign_media_access(media_id: str, expires: int, kind: str = "source") -> str:
     import hmac
-    msg = f"{media_id}:{expires}".encode("utf-8")
+    msg = f"{media_id}:{kind}:{expires}".encode("utf-8")
     return hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
 
@@ -362,38 +362,53 @@ def _sign_media_access(media_id: str, expires: int) -> str:
 async def create_signed_media_url(
     media_id: UUID,
     ttl_seconds: int = Query(300, ge=30, le=3600),
+    kind: str = Query("source", pattern="^(source|proxy|thumbnail)$"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Issue a time-limited HMAC-SHA256 media URL without exposing JWT bearer tokens."""
-    import hmac
     import time
 
-    media = await get_media(media_id, db, current_user)
+    media = (
+        await db.execute(select(MediaAsset).where(MediaAsset.id == media_id))
+    ).scalar_one_or_none()
+    if not media:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
+
+    project = (
+        await db.execute(select(Project).where(Project.id == media.project_id))
+    ).scalar_one_or_none()
+    if not project or project.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this media")
+
     expires = int(time.time()) + ttl_seconds
-    sig = _sign_media_access(str(media.id), expires)
+    sig = _sign_media_access(str(media.id), expires, kind=kind)
     return {
         "media_id": str(media.id),
+        "kind": kind,
         "expires_at": expires,
-        "signed_url": f"{settings.API_V1_PREFIX}/media/{media.id}/signed?expires={expires}&sig={sig}",
+        "signed_url": f"{settings.API_V1_PREFIX}/media/{media.id}/signed?expires={expires}&kind={kind}&sig={sig}",
     }
 
 
 @router.get("/media/{media_id}/signed")
 async def stream_signed_media(
     media_id: UUID,
+    request: Request,
     expires: int = Query(...),
     sig: str = Query(...),
+    kind: str = Query("source", pattern="^(source|proxy|thumbnail)$"),
     db: AsyncSession = Depends(get_db),
 ):
     import hmac
     import os
     import time
     from fastapi.responses import FileResponse
+    from app.core.security import is_jti_revoked, verify_token
 
     if int(time.time()) > expires:
         raise HTTPException(status_code=403, detail="Signed media URL has expired")
-    expected = _sign_media_access(str(media_id), expires)
+    expected = _sign_media_access(str(media_id), expires, kind=kind)
     if not hmac.compare_digest(expected, sig):
         raise HTTPException(status_code=403, detail="Invalid media signature")
 
@@ -403,10 +418,39 @@ async def stream_signed_media(
     if not media:
         raise HTTPException(status_code=404, detail="Media not found")
 
-    path = get_storage_service().get_path(media.storage_key)
+    # If the caller presents an authenticated session/Bearer token, verify ownership
+    auth_header = request.headers.get("authorization") or ""
+    raw_token = (
+        auth_header.split(" ", 1)[1].strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.cookies.get("access_token")
+    )
+    if raw_token:
+        payload = verify_token(raw_token)
+        if not payload or not payload.get("sub"):
+            raise HTTPException(status_code=403, detail="Invalid credentials for signed media")
+        if payload.get("jti") and await is_jti_revoked(str(payload["jti"])):
+            raise HTTPException(status_code=403, detail="Revoked credentials for signed media")
+        proj = (
+            await db.execute(select(Project).where(Project.id == media.project_id))
+        ).scalar_one_or_none()
+        if not proj or str(proj.user_id) != str(payload["sub"]):
+            raise HTTPException(status_code=403, detail="Not authorized to access this media")
+
+    if kind == "proxy":
+        rel_key = f"projects/{media.project_id}/proxy/{media.id}_proxy.mp4"
+        media_type = "video/mp4"
+    elif kind == "thumbnail":
+        rel_key = f"projects/{media.project_id}/thumbnails/{media.id}.jpg"
+        media_type = "image/jpeg"
+    else:
+        rel_key = media.storage_key
+        media_type = media.mime_type or "video/mp4"
+
+    path = get_storage_service().get_path(rel_key)
     if not path or not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found on disk")
-    return FileResponse(path, media_type=media.mime_type or "video/mp4", headers={"Accept-Ranges": "bytes"})
+    return FileResponse(path, media_type=media_type, headers={"Accept-Ranges": "bytes"})
 
 @router.delete(
     "/media/{media_id}",
@@ -436,8 +480,11 @@ async def delete_media(
 async def get_proxy_status(
     media_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """Return proxy and thumbnail readiness and URLs for a media asset."""
+    """Return authenticated signed proxy and thumbnail readiness URLs for a media asset."""
+    import time
+
     query = select(MediaAsset).where(MediaAsset.id == media_id)
     result = await db.execute(query)
     media = result.scalar_one_or_none()
@@ -446,6 +493,7 @@ async def get_proxy_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Media asset not found",
         )
+    await get_project(media.project_id, db, current_user)
 
     project_id = str(media.project_id)
     m_id = str(media.id)
@@ -459,8 +507,17 @@ async def get_proxy_status(
     proxy_ready = proxy_disk.exists()
     thumb_ready = thumb_disk.exists()
 
-    proxy_url = f"/media/{proxy_rel}" if proxy_ready else None
-    thumbnail_url = f"/media/{thumb_rel}" if thumb_ready else None
+    expires = int(time.time()) + 300
+    proxy_url = (
+        f"{settings.API_V1_PREFIX}/media/{m_id}/signed?expires={expires}&kind=proxy&sig={_sign_media_access(m_id, expires, 'proxy')}"
+        if proxy_ready
+        else None
+    )
+    thumbnail_url = (
+        f"{settings.API_V1_PREFIX}/media/{m_id}/signed?expires={expires}&kind=thumbnail&sig={_sign_media_access(m_id, expires, 'thumbnail')}"
+        if thumb_ready
+        else None
+    )
 
     return {
         "media_id": m_id,
@@ -525,6 +582,7 @@ async def extract_waveform_data(source_path: str, points_per_sec: int = 100) -> 
 async def get_media_waveform(
     media_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return waveform amplitude points sampled at 100 points/second."""
     import json
@@ -534,6 +592,7 @@ async def get_media_waveform(
     media = result.scalar_one_or_none()
     if not media:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
+    await get_project(media.project_id, db, current_user)
 
     storage = get_storage_service()
     source_path = storage.get_path(media.storage_key)

@@ -42,6 +42,10 @@ env/
 .env_python/
 pip-log.txt
 *.log
+*.egg-info/
+logs/
+test-results/
+playwright-report/
 
 # ==============================
 # 4. Node.js / Next.js (Frontend)

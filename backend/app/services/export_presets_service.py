@@ -1,22 +1,35 @@
 """
-Export Presets Service — maps export presets to FFmpeg command line arguments.
+Export Presets Service — maps canonical export presets to FFmpeg command line arguments.
+Single source of truth derived from `app.services.render_presets.EXPORT_PRESETS`.
 """
-from typing import Dict, List
+from typing import Dict
+
+from app.services.render_presets import EXPORT_PRESETS
+
+
+def _preset_to_cli_args(p: Dict[str, object]) -> list[str]:
+    if p.get("audio_only"):
+        return ["-vn", "-c:a", str(p["audio_codec"]), "-b:a", str(p["audio_bitrate"])]
+    return [
+        "-vf", f"scale={p['width']}:{p['height']}",
+        "-c:v", str(p["video_codec"]),
+        "-crf", str(p["crf"]),
+        "-preset", str(p["preset"]),
+        "-c:a", str(p["audio_codec"]),
+        "-b:a", str(p["audio_bitrate"]),
+    ]
+
 
 PRESET_FFMPEG_ARGS: Dict[str, list[str]] = {
-    "youtube_1080p": ["-vf", "scale=1920:1080", "-c:v", "libx264", "-crf", "18", "-preset", "slow", "-c:a", "aac", "-b:a", "192k"],
-    "youtube_4k":    ["-vf", "scale=3840:2160", "-c:v", "libx264", "-crf", "15", "-preset", "slow", "-c:a", "aac", "-b:a", "320k"],
-    "instagram_reels": ["-vf", "scale=1080:1920", "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-c:a", "aac", "-b:a", "128k"],
-    "tiktok":        ["-vf", "scale=1080:1920", "-c:v", "libx264", "-crf", "22", "-preset", "medium", "-c:a", "aac", "-b:a", "128k"],
-    "twitter":       ["-vf", "scale=1280:720",  "-c:v", "libx264", "-crf", "23", "-preset", "medium", "-c:a", "aac", "-b:a", "128k"],
-    "podcast_audio": ["-vn", "-c:a", "libmp3lame", "-b:a", "192k"],
+    name: _preset_to_cli_args(spec)
+    for name, spec in EXPORT_PRESETS.items()
 }
 
 
 def get_ffmpeg_args_for_preset(preset_name: str) -> list[str]:
     if preset_name in PRESET_FFMPEG_ARGS:
         return list(PRESET_FFMPEG_ARGS[preset_name])
-    
+
     key = str(preset_name).lower().strip()
     if "4k" in key:
         return list(PRESET_FFMPEG_ARGS["youtube_4k"])
@@ -30,7 +43,7 @@ def get_ffmpeg_args_for_preset(preset_name: str) -> list[str]:
         return list(PRESET_FFMPEG_ARGS["podcast_audio"])
     if "1080" in key or "youtube" in key:
         return list(PRESET_FFMPEG_ARGS["youtube_1080p"])
-        
+
     return list(PRESET_FFMPEG_ARGS.get(preset_name, PRESET_FFMPEG_ARGS["youtube_1080p"]))
 
 

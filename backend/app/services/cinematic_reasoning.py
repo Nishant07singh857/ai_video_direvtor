@@ -104,10 +104,34 @@ class CinematicReasoningEngine:
         if not suggestions:
             suggestions.append("Cinematic shot progression, scale variety, and pacing arc are cohesive.")
 
-        score = 92.0
-        score -= min(30.0, 10.0 * len(jump_cut_warnings))
         if not video_clips:
             score = 0.0
+        else:
+            # Objective rubric from 0.0: arc diversity (up to 35) + shot-scale variety (up to 30) + audio bed presence (up to 25) + pacing balance (10)
+            populated_phases = sum(1 for vals in arc_buckets.values() if vals)
+            score = min(35.0, populated_phases * 8.75)
+
+            scales = {
+                (c.get("properties") or {}).get("shot_scale")
+                for c in video_clips
+                if (c.get("properties") or {}).get("shot_scale")
+            }
+            if len(scales) >= 3:
+                score += 30.0
+            elif len(scales) == 2:
+                score += 20.0
+            elif len(video_clips) == 1 or len(scales) == 1:
+                score += 10.0
+
+            if audio_clips:
+                score += 25.0
+            elif audio_bridge_opportunities:
+                score += 10.0
+
+            if not (arc_buckets["climax"] and arc_buckets["setup"] and _avg(arc_buckets["climax"]) > _avg(arc_buckets["setup"]) + 0.5):
+                score += 10.0
+
+            score -= min(40.0, 15.0 * len(jump_cut_warnings))
 
         return {
             "score": round(max(0.0, min(100.0, score)), 1),

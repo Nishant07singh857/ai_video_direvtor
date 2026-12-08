@@ -10,6 +10,8 @@ import re
 import os
 from typing import List, Dict, Any, Optional, Tuple
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,7 +23,7 @@ class MotionTrackingService:
         """
         threshold = max(0.01, min(1.0, sensitivity))
         cmd = [
-            'ffmpeg', '-i', file_path,
+            settings.FFMPEG_PATH or 'ffmpeg', '-i', file_path,
             '-vf', f'select=\'gt(scene,{threshold})\',showinfo',
             '-f', 'null', '-'
         ]
@@ -46,10 +48,10 @@ class MotionTrackingService:
     async def track_crop_region(self, file_path: str, start_time: float = 0, duration: float = 5) -> Dict[str, Any]:
         """
         Use cropdetect to find the active content region of a video segment.
-        Returns crop parameters {x, y, w, h} for the main content area.
+        Returns crop parameters {x, y, w, h, detected} or probes stream dimensions when full-frame.
         """
         cmd = [
-            'ffmpeg', '-ss', str(start_time), '-t', str(duration),
+            settings.FFMPEG_PATH or 'ffmpeg', '-ss', str(start_time), '-t', str(duration),
             '-i', file_path,
             '-vf', 'cropdetect=24:16:0',
             '-f', 'null', '-'
@@ -71,8 +73,32 @@ class MotionTrackingService:
                     'h': int(m.group(2)),
                     'x': int(m.group(3)),
                     'y': int(m.group(4)),
+                    'detected': True,
                 }
-        return last_crop or {'w': 1920, 'h': 1080, 'x': 0, 'y': 0}
+        if last_crop is not None:
+            return last_crop
+
+        probe_cmd = [
+            settings.FFPROBE_PATH or 'ffprobe', '-v', 'quiet', '-print_format', 'json',
+            '-show_streams', '-select_streams', 'v:0', file_path,
+        ]
+        probe_proc = await asyncio.create_subprocess_exec(
+            *probe_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        p_out, _ = await asyncio.wait_for(probe_proc.communicate(), timeout=30)
+        try:
+            streams = json.loads(p_out.decode('utf-8', errors='replace') or '{}').get('streams', [])
+            if streams:
+                return {
+                    'w': int(streams[0].get('width') or 0),
+                    'h': int(streams[0].get('height') or 0),
+                    'x': 0,
+                    'y': 0,
+                    'detected': False,
+                }
+        except Exception:
+            pass
+        return {'w': 0, 'h': 0, 'x': 0, 'y': 0, 'detected': False}
 
     def build_stabilize_filter(self, shakiness: int = 5, accuracy: int = 15, smoothing: int = 10) -> Tuple[str, str]:
         """
@@ -89,7 +115,7 @@ class MotionTrackingService:
         Returns {total_frames, static_frames, motion_ratio}.
         """
         cmd = [
-            'ffmpeg', '-i', file_path,
+            settings.FFMPEG_PATH or 'ffmpeg', '-i', file_path,
             '-vf', 'mpdecimate,metadata=print:file=-',
             '-f', 'null', '-'
         ]
@@ -110,8 +136,16 @@ class MotionTrackingService:
         # Count decimated (static) frames from stdout metadata
         decimated_output = stdout.decode('utf-8', errors='replace') if stdout else ''
         static_count = decimated_output.count('lavfi.decimated')
-        
-        motion_ratio = 1.0 - (static_count / max(total_frames, 1)) if total_frames > 0 else 0.5
+
+        if total_frames <= 0:
+            return {
+                'total_frames': 0,
+                'static_frames': 0,
+                'motion_ratio': 0.0,
+                'classification': 'unknown',
+            }
+
+        motion_ratio = max(0.0, min(1.0, 1.0 - (static_count / total_frames)))
 
         return {
             'total_frames': total_frames,

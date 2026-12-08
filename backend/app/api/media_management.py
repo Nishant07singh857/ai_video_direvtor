@@ -38,7 +38,7 @@ class MarkerCreateRequest(BaseModel):
 
 
 @router.get("/")
-def get_media_management_info():
+def get_media_management_info(current_user: User = Depends(get_current_user)):
     return service.get_info()
 
 

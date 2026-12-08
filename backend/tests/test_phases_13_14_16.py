@@ -1,14 +1,20 @@
+import shutil
+import subprocess
 import uuid
+from pathlib import Path
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.models import Timeline, Project
 from app.models.compositing import ClipCompositing, BlendMode
 from app.models.graphics import GraphicsLayer, GraphicsLayerType
 from app.models.effects import Effect, EffectType
 from app.api.effects import effects_to_ffmpeg_filters
+from app.services import storage as storage_mod
+from app.services.storage import LocalStorageService
 from app.services.compositing_service import (
     apply_blend_mode,
     set_clip_opacity,
@@ -19,7 +25,13 @@ from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, build_mu
 
 
 @pytest.fixture
-async def sample_project_and_timeline(db_session: AsyncSession, test_user):
+async def sample_project_and_timeline(
+    db_session: AsyncSession, test_user, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    isolated_storage = LocalStorageService(str(tmp_path / "media"))
+    monkeypatch.setattr(storage_mod, "_local_storage", isolated_storage)
+    monkeypatch.setattr(settings, "MEDIA_STORAGE_ROOT", str(tmp_path / "media"))
+
     project = Project(
         name="Test Project Phases 13 14 16",
         user_id=test_user.id,
@@ -27,6 +39,23 @@ async def sample_project_and_timeline(db_session: AsyncSession, test_user):
     db_session.add(project)
     await db_session.commit()
     await db_session.refresh(project)
+
+    storage_key = f"projects/{project.id}/alpha.mp4"
+    alpha_path = Path(isolated_storage.get_path(storage_key))
+    alpha_path.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=12:d=6",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                str(alpha_path),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     timeline = Timeline(
         project_id=project.id,
@@ -42,6 +71,7 @@ async def sample_project_and_timeline(db_session: AsyncSession, test_user):
                             "id": "clip-alpha",
                             "start": 0.0,
                             "duration": 5.0,
+                            "source": {"storage_key": storage_key},
                             "properties": {},
                         },
                         {
@@ -110,13 +140,14 @@ async def test_compositing_service_picture_in_picture(db_session: AsyncSession, 
 
 
 @pytest.mark.asyncio
-async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and_timeline):
+async def test_compositing_api_endpoints(client: AsyncClient, auth_headers: dict, sample_project_and_timeline):
     _, timeline = sample_project_and_timeline
 
     # 1. POST /api/v1/compositing/blend-mode
     resp = await client.post(
         "/api/v1/compositing/blend-mode",
         json={"clip_id": "clip-alpha", "blend_mode": "overlay", "opacity": 0.75},
+        headers=auth_headers,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -133,6 +164,7 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
             "position": "bottom-right",
             "size": 0.3,
         },
+        headers=auth_headers,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -141,7 +173,7 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
     assert data["scale_x"] == 0.3
 
     # 3. GET /api/v1/compositing/{clip_id}
-    resp = await client.get("/api/v1/compositing/clip-alpha")
+    resp = await client.get("/api/v1/compositing/clip-alpha", headers=auth_headers)
     assert resp.status_code == 200
     assert resp.json()["blend_mode"] == "overlay"
 
@@ -154,6 +186,7 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
             "similarity": 0.35,
             "blend": 0.15,
         },
+        headers=auth_headers,
     )
     assert resp.status_code == 200
     ck_data = resp.json()
@@ -161,10 +194,20 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
     assert ck_data["compositing"]["chroma_key_color"] == "#00FF00"
 
     # 5. GET /api/v1/compositing/preview-frame/{timeline_id}
-    resp = await client.get(f"/api/v1/compositing/preview-frame/{timeline.id}?time_seconds=1.5")
+    resp = await client.get(
+        f"/api/v1/compositing/preview-frame/{timeline.id}?time_seconds=1.5",
+        headers=auth_headers,
+    )
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/jpeg"
     assert len(resp.content) > 100
+
+    # Clip without playable media must 404 (no fake black frame)
+    no_media_resp = await client.get(
+        f"/api/v1/compositing/preview-frame/{timeline.id}?time_seconds=6.5",
+        headers=auth_headers,
+    )
+    assert no_media_resp.status_code == 404
 
 
 
@@ -173,7 +216,9 @@ async def test_compositing_api_endpoints(client: AsyncClient, sample_project_and
 # ===========================================================================
 
 @pytest.mark.asyncio
-async def test_graphics_api_add_text_and_crud(client: AsyncClient, sample_project_and_timeline, db_session: AsyncSession):
+async def test_graphics_api_add_text_and_crud(
+    client: AsyncClient, auth_headers: dict, sample_project_and_timeline, db_session: AsyncSession
+):
     _, timeline = sample_project_and_timeline
 
     # 1. Add single text layer
@@ -190,6 +235,7 @@ async def test_graphics_api_add_text_and_crud(client: AsyncClient, sample_projec
             "position_y": 0.2,
             "font_family": "Arial",
         },
+        headers=auth_headers,
     )
     assert resp.status_code == 200
     layer = resp.json()["layer"]
@@ -207,6 +253,7 @@ async def test_graphics_api_add_text_and_crud(client: AsyncClient, sample_projec
             "start_time": 2.0,
             "duration": 5.0,
         },
+        headers=auth_headers,
     )
     assert resp_lt.status_code == 200
     layers = resp_lt.json()["layers"]
@@ -215,7 +262,7 @@ async def test_graphics_api_add_text_and_crud(client: AsyncClient, sample_projec
     assert layers[1]["content"] == "Lead Cinematographer"
 
     # 3. List layers
-    list_resp = await client.get(f"/api/v1/graphics/{timeline.id}")
+    list_resp = await client.get(f"/api/v1/graphics/{timeline.id}", headers=auth_headers)
     assert list_resp.status_code == 200
     assert list_resp.json()["total"] == 3
 
@@ -223,18 +270,19 @@ async def test_graphics_api_add_text_and_crud(client: AsyncClient, sample_projec
     update_resp = await client.put(
         f"/api/v1/graphics/{layer_id}",
         json={"text": "Updated Title Header", "font_size": 64},
+        headers=auth_headers,
     )
     assert update_resp.status_code == 200
     assert update_resp.json()["layer"]["content"] == "Updated Title Header"
     assert update_resp.json()["layer"]["font_size"] == 64
 
     # 5. Delete layer
-    del_resp = await client.delete(f"/api/v1/graphics/{layer_id}")
+    del_resp = await client.delete(f"/api/v1/graphics/{layer_id}", headers=auth_headers)
     assert del_resp.status_code == 200
     assert del_resp.json()["deleted_id"] == layer_id
 
     # Verify list total decreased
-    list_resp2 = await client.get(f"/api/v1/graphics/{timeline.id}")
+    list_resp2 = await client.get(f"/api/v1/graphics/{timeline.id}", headers=auth_headers)
     assert list_resp2.json()["total"] == 2
 
 
@@ -277,11 +325,11 @@ def test_ffmpeg_effect_filters_mapping():
 
 
 @pytest.mark.asyncio
-async def test_effects_api_presets_and_crud(client: AsyncClient, sample_project_and_timeline):
+async def test_effects_api_presets_and_crud(client: AsyncClient, auth_headers: dict, sample_project_and_timeline):
     _, timeline = sample_project_and_timeline
 
     # 1. GET /api/v1/effects/presets
-    preset_resp = await client.get("/api/v1/effects/presets")
+    preset_resp = await client.get("/api/v1/effects/presets", headers=auth_headers)
     assert preset_resp.status_code == 200
     presets = preset_resp.json()["presets"]
     assert len(presets) >= 6
@@ -295,6 +343,7 @@ async def test_effects_api_presets_and_crud(client: AsyncClient, sample_project_
             "intensity": 5.0,
             "timeline_id": str(timeline.id),
         },
+        headers=auth_headers,
     )
     assert apply_resp.status_code == 200
     eff = apply_resp.json()["effect"]
@@ -311,20 +360,21 @@ async def test_effects_api_presets_and_crud(client: AsyncClient, sample_project_
             "intensity": 0.65,
             "timeline_id": str(timeline.id),
         },
+        headers=auth_headers,
     )
 
     # 3. GET /api/v1/effects/clip/{clip_id}
-    list_resp = await client.get("/api/v1/effects/clip/clip-alpha")
+    list_resp = await client.get("/api/v1/effects/clip/clip-alpha", headers=auth_headers)
     assert list_resp.status_code == 200
     assert list_resp.json()["total"] == 2
 
     # 4. DELETE /api/v1/effects/{effect_id}
-    del_resp = await client.delete(f"/api/v1/effects/{effect_id}")
+    del_resp = await client.delete(f"/api/v1/effects/{effect_id}", headers=auth_headers)
     assert del_resp.status_code == 200
     assert del_resp.json()["deleted_id"] == effect_id
 
     # Verify only 1 effect left
-    list_resp2 = await client.get("/api/v1/effects/clip/clip-alpha")
+    list_resp2 = await client.get("/api/v1/effects/clip/clip-alpha", headers=auth_headers)
     assert list_resp2.json()["total"] == 1
 
 
@@ -346,7 +396,7 @@ def test_effects_to_ffmpeg_filters_enabled_and_disabled():
 
 
 @pytest.mark.asyncio
-async def test_effects_toggle_and_preview(client: AsyncClient, sample_project_and_timeline):
+async def test_effects_toggle_and_preview(client: AsyncClient, auth_headers: dict, sample_project_and_timeline):
     _, timeline = sample_project_and_timeline
 
     # Apply effect
@@ -358,34 +408,45 @@ async def test_effects_toggle_and_preview(client: AsyncClient, sample_project_an
             "intensity": 4.0,
             "timeline_id": str(timeline.id),
         },
+        headers=auth_headers,
     )
     assert apply_resp.status_code == 200
     effect_id = apply_resp.json()["effect"]["id"]
     assert apply_resp.json()["effect"]["enabled"] is True
 
     # Toggle off
-    toggle_resp = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    toggle_resp = await client.patch(f"/api/v1/effects/{effect_id}/toggle", headers=auth_headers)
     assert toggle_resp.status_code == 200
     assert toggle_resp.json()["enabled"] is False
     assert toggle_resp.json()["effect"]["enabled"] is False
 
     # Check clip effects list reflects enabled=False
-    clip_resp = await client.get("/api/v1/effects/clip/clip-alpha")
+    clip_resp = await client.get("/api/v1/effects/clip/clip-alpha", headers=auth_headers)
     assert clip_resp.status_code == 200
     eff_item = next(e for e in clip_resp.json()["effects"] if e["id"] == effect_id)
     assert eff_item["enabled"] is False
 
     # Toggle back on
-    toggle_resp2 = await client.patch(f"/api/v1/effects/{effect_id}/toggle")
+    toggle_resp2 = await client.patch(f"/api/v1/effects/{effect_id}/toggle", headers=auth_headers)
     assert toggle_resp2.status_code == 200
     assert toggle_resp2.json()["enabled"] is True
     assert toggle_resp2.json()["effect"]["enabled"] is True
 
-    # Test preview frame endpoint
-    preview_resp = await client.get("/api/v1/effects/preview-frame/clip-alpha?time_seconds=1.0")
+    # Test real media preview frame endpoint
+    preview_resp = await client.get(
+        "/api/v1/effects/preview-frame/clip-alpha?time_seconds=1.0",
+        headers=auth_headers,
+    )
     assert preview_resp.status_code == 200
     assert preview_resp.headers["content-type"] == "image/jpeg"
     assert len(preview_resp.content) > 100
+
+    # Clip without media must return 404 (no fake black frame)
+    no_media_resp = await client.get(
+        "/api/v1/effects/preview-frame/clip-beta?time_seconds=0.5",
+        headers=auth_headers,
+    )
+    assert no_media_resp.status_code == 404
 
 
 # ===========================================================================

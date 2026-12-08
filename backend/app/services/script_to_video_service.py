@@ -95,7 +95,7 @@ class ScriptToVideoService:
             dur = seg['estimated_duration']
             tracks.append({
                 'id': seg['id'],
-                'type': 'placeholder',
+                'type': 'storyboard_slot',
                 'start_time': round(current_time, 3),
                 'end_time': round(current_time + dur, 3),
                 'duration': round(dur, 3),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user
@@ -36,8 +36,11 @@ async def generate_text(
     req: TextPrompt,
     current_user: User = Depends(get_current_user),
 ):
-    res = await provider.generate_text(req.prompt)
-    return {"result": res}
+    try:
+        res = await provider.generate_text(req.prompt)
+        return {"result": res}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/analyze_vision")

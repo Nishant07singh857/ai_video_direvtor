@@ -9,6 +9,7 @@ import functools
 import json
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from uuid import UUID
 from typing import Optional, List, Dict, Any
 
@@ -141,6 +142,24 @@ async def create_preview_render(
     }
 
 
+def _dispatch_export_render(export_service, timeline_id: UUID, render_job_id: UUID, preset_id: UUID) -> None:
+    """Enqueue export job onto Celery render_gpu worker or run dev sync fallback."""
+    try:
+        if not settings.CELERY_ENABLED:
+            raise RuntimeError("Celery queue disabled")
+        from app.workers.render_tasks import render_export_job
+        render_export_job.delay(
+            str(timeline_id),
+            str(render_job_id),
+            str(preset_id),
+        )
+    except Exception as exc:
+        if not settings.RENDER_SYNC_FALLBACK:
+            raise HTTPException(status_code=503, detail="Render queue unavailable") from exc
+        import asyncio
+        asyncio.create_task(export_service.execute_export_render(render_job_id))
+
+
 # Export Render Endpoint
 @router.post(
     "/projects/{project_id}/timelines/{timeline_id}/export",
@@ -176,22 +195,7 @@ async def create_export_render(
             detail=result.error,
         )
 
-    # Try to queue with Celery, fall back to synchronous for local dev
-    try:
-        if not settings.CELERY_ENABLED:
-            raise RuntimeError("Celery queue disabled")
-        from app.workers.render_tasks import render_export_job
-        render_export_job.delay(
-            str(timeline_id),
-            str(result.render_job.id),
-            str(result.render_job.preset_id),
-        )
-    except Exception as exc:
-        if not settings.RENDER_SYNC_FALLBACK:
-            raise HTTPException(status_code=503, detail="Render queue unavailable") from exc
-        # Development fallback only. Production must have a worker/queue.
-        import asyncio
-        asyncio.create_task(export_service.execute_export_render(result.render_job.id))
+    _dispatch_export_render(export_service, timeline_id, result.render_job.id, result.render_job.preset_id)
 
     return {
         "render_job_id": str(result.render_job.id),
@@ -612,13 +616,21 @@ async def create_rendering_job(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid timeline_id format")
 
-    timeline_res = await db.execute(select(Timeline).where(Timeline.id == t_uuid))
+    timeline_res = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Timeline.id == t_uuid, Project.user_id == current_user.id)
+    )
     timeline = timeline_res.scalar_one_or_none()
     if not timeline:
         raise HTTPException(status_code=404, detail="Timeline not found")
 
-    # Find preset matching body.preset_name or default
-    preset_res = await db.execute(select(RenderPreset).where(RenderPreset.name.ilike(f"%{body.preset_name}%")))
+    escaped_name = (
+        body.preset_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    preset_res = await db.execute(
+        select(RenderPreset).where(RenderPreset.name.ilike(f"%{escaped_name}%", escape="\\"))
+    )
     preset = preset_res.scalars().first()
     preset_id = preset.id if preset else None
 
@@ -631,6 +643,13 @@ async def create_rendering_job(
     )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.error)
+
+    _dispatch_export_render(
+        export_service,
+        timeline.id,
+        result.render_job.id,
+        result.render_job.preset_id,
+    )
 
     job_id = str(result.render_job.id)
     return {
@@ -783,25 +802,53 @@ async def stream_render_job_progress(
     job_id: UUID,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    owned_check = await db.execute(
+        select(RenderJob)
+        .join(Project, Project.id == RenderJob.project_id)
+        .where(RenderJob.id == job_id, Project.user_id == current_user.id)
+    )
+    if owned_check.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job not found")
+
     async def event_generator():
         while True:
             if await request.is_disconnected():
                 break
-            result = await db.execute(select(RenderJob).where(RenderJob.id == job_id))
+            result = await db.execute(
+                select(RenderJob)
+                .join(Project, Project.id == RenderJob.project_id)
+                .where(RenderJob.id == job_id, Project.user_id == current_user.id)
+            )
             job = result.scalar_one_or_none()
             if not job:
                 yield f"data: {json.dumps({'error': 'Job not found', 'status': 'failed'})}\n\n"
                 break
 
             progress_frac = max(0.0, min(1.0, (job.progress or 0) / 100.0))
+            fps_val = float(getattr(job, "fps", None) or 30.0)
+            duration_val = float(getattr(job, "duration", None) or 0.0)
+            total_frames = max(0, int(round(duration_val * fps_val)))
+            current_frame = int(round(total_frames * progress_frac)) if total_frames > 0 else 0
+
+            estimated_remaining: Optional[int] = None
+            if job.status == RenderJobStatus.RUNNING and progress_frac > 0.0 and getattr(job, "started_at", None):
+                started_at = job.started_at
+                if started_at.tzinfo is None:
+                    elapsed = max(0.0, (datetime.utcnow() - started_at).total_seconds())
+                else:
+                    elapsed = max(0.0, (datetime.now(timezone.utc) - started_at).total_seconds())
+                estimated_remaining = max(0, int(round((elapsed / progress_frac) * (1.0 - progress_frac))))
+
             payload = {
                 "job_id": str(job.id),
                 "status": job.status.value,
                 "progress": round(progress_frac, 4),
                 "progress_pct": job.progress,
-                "current_frame": int(job.progress * 30 / 100) if job.progress else 0,
-                "estimated_remaining": max(0, int(10 * (1.0 - progress_frac))) if job.status == RenderJobStatus.RUNNING else None,
+                "current_frame": current_frame,
+                "total_frames": total_frames,
+                "estimated_remaining": estimated_remaining,
                 "output_url": f"/api/v1/rendering/projects/{job.project_id}/renders/{job.id}/download" if job.status == RenderJobStatus.COMPLETED else None,
                 "error_message": job.error_message,
             }

@@ -242,11 +242,11 @@ async def edit_with_ai_prompt(
                 removed_count = len(vis_analysis["shots"]) - len(good_shots)
                 applied_actions.append(f"Filtered out {removed_count} blurry/unfocused shots based on Computer Vision quality analysis")
 
-    # Default fallback if no specific keywords matched
     if not applied_actions:
-        post_proc["color_grade"] = "enhanced"
-        post_proc["ai_directive"] = request.prompt
-        applied_actions.append(f"Applied AI directive: '{request.prompt}' to timeline state")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unrecognised edit directive: '{request.prompt}'. Specify color grade, effects, transitions, aspect ratio, speed, crop, or subtitles.",
+        )
 
     tl_json["post_processing"] = post_proc
     tl_json = normalize_timeline(tl_json)
@@ -419,14 +419,49 @@ async def run_cinematic_review(
 async def style_by_mood(
     body: StyleByMoodRequest,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Apply styling, color grade, pacing, and transitions to a project based on a specified mood."""
+    """Apply styling, color grade, pacing, and transitions to the project's latest timeline."""
+    from sqlalchemy import select, update
+    from app.models.phase4 import Timeline
+    from app.models.rendering import RenderCache
+
     mood_key = body.mood.lower() if isinstance(body.mood, str) else body.mood
     if mood_key not in MOOD_STYLES:
         raise HTTPException(status_code=400, detail="Invalid mood")
 
+    try:
+        proj_uuid = UUID(str(body.project_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid project_id UUID") from exc
+
+    await get_project(proj_uuid, db, current_user)
+    tl_res = await db.execute(
+        select(Timeline).where(Timeline.project_id == proj_uuid).order_by(Timeline.created_at.desc())
+    )
+    timeline = tl_res.scalars().first()
+    if not timeline:
+        return {
+            "mood": body.mood,
+            "style": MOOD_STYLES[mood_key],
+            "applied": False,
+            "reason": "No timeline found for project",
+        }
+
+    tl_json = normalize_timeline(timeline.timeline_json)
+    tl_json["style"] = {"mood": mood_key, **MOOD_STYLES[mood_key]}
+    timeline.timeline_json = tl_json
+    timeline.version_number = (timeline.version_number or 0) + 1
+    await db.execute(
+        update(RenderCache).where(RenderCache.timeline_id == timeline.id).values(is_valid=False)
+    )
+    await db.commit()
+    await db.refresh(timeline)
+
     return {
         "mood": body.mood,
         "style": MOOD_STYLES[mood_key],
+        "timeline_id": str(timeline.id),
+        "version_number": timeline.version_number,
         "applied": True,
     }

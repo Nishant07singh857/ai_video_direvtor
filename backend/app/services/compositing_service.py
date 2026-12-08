@@ -16,6 +16,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.compositing import ClipCompositing, BlendMode
 from app.models.phase4 import Timeline
+from app.models.project import Project
 
 
 def _normalize_opacity(opacity: Union[float, int]) -> float:
@@ -37,9 +38,16 @@ def _resolve_blend_mode(blend_mode: Union[str, BlendMode]) -> BlendMode:
         return BlendMode.NORMAL
 
 
-async def _find_timeline_for_clip(clip_id: str, db: AsyncSession) -> Optional[Timeline]:
+async def _find_timeline_for_clip(
+    clip_id: str,
+    db: AsyncSession,
+    user_id: Optional[UUID] = None,
+) -> Optional[Timeline]:
     """Search for a Timeline that contains a clip with the given ID."""
-    result = await db.execute(select(Timeline))
+    stmt = select(Timeline)
+    if user_id is not None:
+        stmt = stmt.join(Project, Project.id == Timeline.project_id).where(Project.user_id == user_id)
+    result = await db.execute(stmt)
     timelines = result.scalars().all()
     for tl in timelines:
         tl_json = tl.timeline_json or {}
@@ -47,17 +55,24 @@ async def _find_timeline_for_clip(clip_id: str, db: AsyncSession) -> Optional[Ti
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
                     return tl
-    return timelines[0] if timelines else None
+    return None
 
 
 async def _get_or_create_clip_compositing(
     clip_id: str,
     db: AsyncSession,
     timeline_id: Optional[Union[str, UUID]] = None,
+    user_id: Optional[UUID] = None,
 ) -> ClipCompositing:
     """Retrieve existing ClipCompositing or create a new one."""
-    # 1. Try track_item_id match
+    # 1. Try track_item_id match (scoped to owner when user_id provided)
     stmt = select(ClipCompositing).where(ClipCompositing.track_item_id == str(clip_id))
+    if user_id is not None:
+        stmt = (
+            stmt.join(Timeline, Timeline.id == ClipCompositing.timeline_id)
+            .join(Project, Project.id == Timeline.project_id)
+            .where(Project.user_id == user_id)
+        )
     result = await db.execute(stmt)
     comp = result.scalars().first()
     if comp:
@@ -67,6 +82,12 @@ async def _get_or_create_clip_compositing(
     try:
         val_uuid = UUID(str(clip_id))
         stmt = select(ClipCompositing).where(ClipCompositing.id == val_uuid)
+        if user_id is not None:
+            stmt = (
+                stmt.join(Timeline, Timeline.id == ClipCompositing.timeline_id)
+                .join(Project, Project.id == Timeline.project_id)
+                .where(Project.user_id == user_id)
+            )
         result = await db.execute(stmt)
         comp = result.scalars().first()
         if comp:
@@ -78,17 +99,23 @@ async def _get_or_create_clip_compositing(
     resolved_timeline_id = None
     if timeline_id:
         try:
-            resolved_timeline_id = UUID(str(timeline_id))
+            tl_uuid = UUID(str(timeline_id))
+            tl_stmt = select(Timeline).where(Timeline.id == tl_uuid)
+            if user_id is not None:
+                tl_stmt = tl_stmt.join(Project, Project.id == Timeline.project_id).where(Project.user_id == user_id)
+            tl_row = (await db.execute(tl_stmt)).scalar_one_or_none()
+            if tl_row:
+                resolved_timeline_id = tl_row.id
         except (ValueError, AttributeError):
             pass
 
     if not resolved_timeline_id:
-        tl = await _find_timeline_for_clip(clip_id, db)
+        tl = await _find_timeline_for_clip(clip_id, db, user_id=user_id)
         if tl:
             resolved_timeline_id = tl.id
 
     if not resolved_timeline_id:
-        raise ValueError(f"Clip '{clip_id}' cannot be mapped to any existing Timeline")
+        raise ValueError(f"Clip '{clip_id}' cannot be mapped to any accessible Timeline")
 
     new_comp = ClipCompositing(
         timeline_id=resolved_timeline_id,
@@ -111,6 +138,7 @@ async def apply_blend_mode(
     blend_mode: Union[str, BlendMode],
     opacity: Optional[float] = None,
     db: Optional[AsyncSession] = None,
+    user_id: Optional[UUID] = None,
 ) -> ClipCompositing:
     """
     Apply a blend mode and optional opacity to a clip, updating ClipCompositing model
@@ -120,7 +148,7 @@ async def apply_blend_mode(
         raise ValueError("Database session 'db' is required")
 
     mode_enum = _resolve_blend_mode(blend_mode)
-    comp = await _get_or_create_clip_compositing(clip_id, db)
+    comp = await _get_or_create_clip_compositing(clip_id, db, user_id=user_id)
     comp.blend_mode = mode_enum
 
     if opacity is not None:
@@ -188,6 +216,7 @@ async def apply_picture_in_picture(
     position: Any,
     size: Any,
     db: AsyncSession,
+    user_id: Optional[UUID] = None,
 ) -> Dict[str, Any]:
     """
     Save Picture-in-Picture (PiP) overlay relationship on the timeline
@@ -197,7 +226,10 @@ async def apply_picture_in_picture(
         raise ValueError("Database session 'db' is required")
 
     tl_uuid = UUID(str(timeline_id))
-    tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_uuid))
+    tl_stmt = select(Timeline).where(Timeline.id == tl_uuid)
+    if user_id is not None:
+        tl_stmt = tl_stmt.join(Project, Project.id == Timeline.project_id).where(Project.user_id == user_id)
+    tl_res = await db.execute(tl_stmt)
     timeline = tl_res.scalar_one_or_none()
     if not timeline:
         raise ValueError(f"Timeline {timeline_id} not found")
@@ -247,7 +279,7 @@ async def apply_picture_in_picture(
         scale = float(size.get("scale", size.get("size", 0.3)))
 
     # Fetch or create overlay ClipCompositing
-    comp = await _get_or_create_clip_compositing(overlay_clip_id, db, timeline_id=tl_uuid)
+    comp = await _get_or_create_clip_compositing(overlay_clip_id, db, timeline_id=tl_uuid, user_id=user_id)
     comp.position_x = pos_x
     comp.position_y = pos_y
     comp.scale_x = scale
@@ -302,12 +334,22 @@ async def apply_picture_in_picture(
     }
 
 
-async def get_clip_compositing(clip_id: str, db: AsyncSession) -> Dict[str, Any]:
+async def get_clip_compositing(
+    clip_id: str,
+    db: AsyncSession,
+    user_id: Optional[UUID] = None,
+) -> Dict[str, Any]:
     """Retrieve compositing settings for a clip."""
     if db is None:
         raise ValueError("Database session 'db' is required")
 
     stmt = select(ClipCompositing).where(ClipCompositing.track_item_id == str(clip_id))
+    if user_id is not None:
+        stmt = (
+            stmt.join(Timeline, Timeline.id == ClipCompositing.timeline_id)
+            .join(Project, Project.id == Timeline.project_id)
+            .where(Project.user_id == user_id)
+        )
     result = await db.execute(stmt)
     comp = result.scalars().first()
 
@@ -315,6 +357,12 @@ async def get_clip_compositing(clip_id: str, db: AsyncSession) -> Dict[str, Any]
         try:
             val_uuid = UUID(str(clip_id))
             stmt = select(ClipCompositing).where(ClipCompositing.id == val_uuid)
+            if user_id is not None:
+                stmt = (
+                    stmt.join(Timeline, Timeline.id == ClipCompositing.timeline_id)
+                    .join(Project, Project.id == Timeline.project_id)
+                    .where(Project.user_id == user_id)
+                )
             result = await db.execute(stmt)
             comp = result.scalars().first()
         except (ValueError, AttributeError):
@@ -359,6 +407,7 @@ async def apply_chroma_key(
     similarity: float = 0.3,
     blend: float = 0.1,
     db: Optional[AsyncSession] = None,
+    user_id: Optional[UUID] = None,
 ) -> ClipCompositing:
     """
     Configure chroma key (green screen / color key) parameters for a clip,
@@ -367,7 +416,7 @@ async def apply_chroma_key(
     if db is None:
         raise ValueError("Database session 'db' is required")
 
-    comp = await _get_or_create_clip_compositing(clip_id, db)
+    comp = await _get_or_create_clip_compositing(clip_id, db, user_id=user_id)
     clean_color = color if color.startswith("#") else f"#{color}"
     comp.chroma_key_color = clean_color
 

@@ -29,12 +29,13 @@ class CriticIssue(BaseModel):
 
 
 class CriticReport(BaseModel):
-    score: float = 85.0  # Overall quality score (0 - 100)
-    pacing_score: float = 85.0  # Pacing score (0 - 100)
-    story_coherence_score: float = 85.0  # Story coherence (0 - 100)
-    audio_sync_score: float = 85.0  # Audio sync quality (0 - 100)
-    continuity_score: float = 85.0  # Backwards compatibility (0 - 100)
-    overall_pacing_score: float = 0.85  # Backwards compatibility (0.0 - 1.0)
+    score: float = 0.0  # Overall quality score (0 - 100)
+    pacing_score: float = 0.0  # Pacing score (0 - 100)
+    story_coherence_score: float = 0.0  # Story coherence (0 - 100)
+    audio_sync_score: float = 0.0  # Audio sync quality (0 - 100)
+    continuity_score: float = 0.0  # Backwards compatibility (0 - 100)
+    overall_pacing_score: float = 0.0  # Backwards compatibility (0.0 - 1.0)
+    evaluation_mode: str = "deterministic_heuristics"
     issues: List[CriticIssue] = Field(default_factory=list)
     suggestions: List[str] = Field(default_factory=list)
 
@@ -398,13 +399,37 @@ Return a valid JSON object matching this exact schema:
                     except Exception:
                         pass
 
-        # Calculate score deductions
+        all_clips = [c for t in timeline.get("tracks", []) for c in t.get("clips", [])]
+        if not all_clips:
+            empty_issue = CriticIssue(
+                issue="Empty timeline",
+                timestamp=0.0,
+                clip_id=None,
+                severity="High",
+                category="story_coherence",
+                explanation="Timeline contains no video or audio clips to critique.",
+                suggested_fix="Add at least one clip to the timeline before running critique.",
+                confidence=1.0,
+            )
+            return CriticReport(
+                score=0.0,
+                pacing_score=0.0,
+                story_coherence_score=0.0,
+                audio_sync_score=0.0,
+                continuity_score=0.0,
+                overall_pacing_score=0.0,
+                evaluation_mode="deterministic_heuristics",
+                issues=[empty_issue],
+                suggestions=[empty_issue.suggested_fix],
+            )
+
+        # Calculate score deductions from measured issues
         high_cnt = sum(1 for i in all_issues if i.severity == "High")
         med_cnt = sum(1 for i in all_issues if i.severity == "Medium")
         low_cnt = sum(1 for i in all_issues if i.severity == "Low")
 
         calculated_score = max(10.0, min(100.0, 100.0 - (high_cnt * 12.0 + med_cnt * 6.0 + low_cnt * 2.0)))
-        
+
         pacing_issues = sum(1 for i in all_issues if i.category == "pacing")
         story_issues = sum(1 for i in all_issues if i.category in ("story_coherence", "continuity"))
         audio_issues = sum(1 for i in all_issues if i.category == "audio_sync")
@@ -412,17 +437,17 @@ Return a valid JSON object matching this exact schema:
         def calc_subscore(issue_count: int) -> float:
             return max(15.0, min(100.0, 100.0 - (issue_count * 10.0)))
 
-        score = float(llm_data.get("score") or calculated_score)
-        pacing_score = float(llm_data.get("pacing_score") or calc_subscore(pacing_issues))
-        story_score = float(llm_data.get("story_coherence_score") or calc_subscore(story_issues))
-        audio_score = float(llm_data.get("audio_sync_score") or calc_subscore(audio_issues))
+        score = float(llm_data["score"]) if llm_data.get("score") is not None else calculated_score
+        pacing_score = float(llm_data["pacing_score"]) if llm_data.get("pacing_score") is not None else calc_subscore(pacing_issues)
+        story_score = float(llm_data["story_coherence_score"]) if llm_data.get("story_coherence_score") is not None else calc_subscore(story_issues)
+        audio_score = float(llm_data["audio_sync_score"]) if llm_data.get("audio_sync_score") is not None else calc_subscore(audio_issues)
 
         suggestions = list(llm_data.get("suggestions") or [])
         if not suggestions:
             for issue in all_issues:
                 suggestions.append(f"At {issue.timestamp:.2f}s: {issue.suggested_fix}")
         if not suggestions:
-            suggestions.append("Timeline pacing and flow are balanced. Ready for rendering.")
+            suggestions.append("No pacing, repetition, or audio-sync structural defects detected.")
 
         return CriticReport(
             score=round(score, 1),
@@ -431,6 +456,7 @@ Return a valid JSON object matching this exact schema:
             audio_sync_score=round(audio_score, 1),
             continuity_score=round(story_score, 1),
             overall_pacing_score=round(pacing_score / 100.0, 2),
+            evaluation_mode="llm_and_heuristics" if llm_data else "deterministic_heuristics",
             issues=all_issues,
             suggestions=suggestions,
         )

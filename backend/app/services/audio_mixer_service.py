@@ -2,35 +2,43 @@
 AudioMixerService — multi-track mixing, EQ, normalization, fade in/out.
 All audio processing via FFmpeg filter_complex.
 """
-import asyncio, re, logging
-from typing import List, Dict, Any
+import asyncio
+import json
+import logging
+import re
+from typing import Any, Dict
+
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
+
 
 class AudioMixerService:
     async def normalize_loudness(self, file_path: str, target_lufs: float = -14.0) -> Dict[str, Any]:
         """
-        Analyze loudness with FFmpeg loudnorm, return measured stats.
-        Run: ffmpeg -i input -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null -
-        Parse JSON from stderr, return measured_I, measured_LRA, measured_TP.
+        Analyze loudness with FFmpeg loudnorm and return measured stats.
+        Raises RuntimeError when FFmpeg fails or loudnorm JSON cannot be parsed.
         """
         cmd = [
-            'ffmpeg', '-i', file_path,
+            settings.FFMPEG_PATH or 'ffmpeg',
+            '-i', file_path,
             '-af', f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11:print_format=json',
-            '-f', 'null', '-'
+            '-f', 'null', '-',
         ]
-        proc = await asyncio.create_subprocess_exec(*cmd,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
         output = stderr.decode('utf-8', errors='replace')
-        # Extract JSON block from output
-        import json
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg loudnorm failed: {output[-300:]}")
         json_match = re.search(r'\{[^{}]+\}', output, re.DOTALL)
-        if json_match:
-            try:
-                return json.loads(json_match.group())
-            except Exception:
-                pass
-        return {'measured_I': target_lufs, 'measured_LRA': 11.0, 'measured_TP': -1.5}
+        if not json_match:
+            raise RuntimeError("FFmpeg loudnorm did not emit measurable loudness JSON")
+        try:
+            return json.loads(json_match.group())
+        except Exception as exc:
+            raise RuntimeError(f"Invalid FFmpeg loudnorm output: {exc}") from exc
 
     def build_eq_filter(self, bass: float = 0, mid: float = 0, treble: float = 0) -> str:
         """
@@ -58,27 +66,29 @@ class AudioMixerService:
         return ','.join(parts) if parts else 'anull'
 
     async def get_audio_stats(self, file_path: str) -> Dict[str, Any]:
-        """Get audio peak, RMS, duration via ffprobe."""
-        cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json',
-               '-show_streams', '-select_streams', 'a', file_path]
-        proc = await asyncio.create_subprocess_exec(*cmd,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
-        import json
-        try:
-            data = json.loads(stdout.decode())
-            streams = data.get('streams', [])
-            if streams:
-                s = streams[0]
-                return {
-                    'duration': float(s.get('duration', 0)),
-                    'sample_rate': int(s.get('sample_rate', 44100)),
-                    'channels': int(s.get('channels', 2)),
-                    'bit_rate': int(s.get('bit_rate', 0)),
-                }
-        except Exception:
-            pass
-        return {'duration': 0, 'sample_rate': 44100, 'channels': 2, 'bit_rate': 0}
+        """Get audio stream properties via ffprobe."""
+        cmd = [
+            settings.FFPROBE_PATH or 'ffprobe',
+            '-v', 'quiet', '-print_format', 'json',
+            '-show_streams', '-select_streams', 'a', file_path,
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffprobe failed: {stderr.decode('utf-8', errors='replace')[-200:]}")
+        data = json.loads(stdout.decode('utf-8', errors='replace') or '{}')
+        streams = data.get('streams', [])
+        if not streams:
+            raise RuntimeError("No audio stream found in media file")
+        s = streams[0]
+        return {
+            'duration': float(s.get('duration') or 0.0),
+            'sample_rate': int(s.get('sample_rate') or 0),
+            'channels': int(s.get('channels') or 0),
+            'bit_rate': int(s.get('bit_rate') or 0),
+        }
 
 _svc = None
 def get_audio_mixer_service() -> AudioMixerService:

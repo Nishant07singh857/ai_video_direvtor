@@ -25,7 +25,7 @@ class InterchangeImportRequest(BaseModel):
 
 
 @router.get("/")
-def get_interchange_info():
+def get_interchange_info(current_user: User = Depends(get_current_user)):
     return {
         "status": "ok",
         "module": "interchange",

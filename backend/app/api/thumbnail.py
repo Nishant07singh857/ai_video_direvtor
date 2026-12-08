@@ -1,6 +1,7 @@
 import os
 import tempfile
 import uuid
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
-from app.services.media_resolver import resolve_media_path
+from app.services.media_resolver import _is_under_root, resolve_media_path
 from app.services.thumbnail_service import get_thumbnail_service
 
 router = APIRouter()
@@ -84,14 +85,26 @@ async def find_best_frames(
 async def add_text_overlay(
     body: TextOverlayRequest = Body(...),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    if not os.path.exists(body.image_path):
-        raise HTTPException(status_code=404, detail="Image not found")
+    thumb_root = Path(_thumb_temp_dir()).resolve()
+    try:
+        candidate = Path(body.image_path).resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid image path") from exc
+
+    if _is_under_root(candidate, thumb_root) and candidate.is_file():
+        image_path = str(candidate)
+    else:
+        image_path = await resolve_media_path(
+            db=db, current_user=current_user, file_path=body.image_path
+        )
+
     svc = get_thumbnail_service()
     out = _thumb_temp_dir(f"{uuid.uuid4()}_overlay.jpg")
     try:
         path = await svc.add_text_overlay(
-            body.image_path, out, body.title, body.subtitle or "", body.font_size, body.font_color
+            image_path, out, body.title, body.subtitle or "", body.font_size, body.font_color
         )
         return {"output_path": path, "exists": os.path.exists(path)}
     except RuntimeError as exc:

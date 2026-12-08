@@ -82,11 +82,11 @@ export const AudioWaveformCanvas: React.FC<{
         }
         amp = maxVal || (data[startIdx] ?? 0.1);
       } else {
-        // Procedural preview while loading
-        amp = 0.15 + 0.35 * Math.abs(Math.sin(i * 0.15) * Math.cos(i * 0.05));
+        // Unloaded/empty waveform displays a flat baseline rather than fabricated wave peaks
+        amp = 0.0;
       }
 
-      const barHeight = Math.max(2, amp * (height * 0.42));
+      const barHeight = amp > 0 ? Math.max(2, amp * (height * 0.42)) : 1;
       const x = i * step;
       ctx.fillRect(x, centerY - barHeight, barWidth, barHeight * 2);
     }

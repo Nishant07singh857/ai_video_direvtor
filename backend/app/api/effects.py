@@ -24,8 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.models.effects import Effect, EffectType
 from app.models.phase4 import Timeline
+from app.models.project import Project
+from app.models.rendering import RenderCache
+from app.models.user import User
 
 router = APIRouter()
 
@@ -124,20 +128,32 @@ def effects_to_ffmpeg_filters(effects: list) -> str:
 
 
 
-async def _find_timeline(timeline_id: Optional[str], clip_id: str, db: AsyncSession) -> Optional[Timeline]:
-    """Find the timeline either by explicit ID or by searching clips."""
+async def _find_timeline(
+    timeline_id: Optional[str],
+    clip_id: str,
+    db: AsyncSession,
+    user_id: Optional[UUID] = None,
+) -> Optional[Timeline]:
+    """Find an owned timeline either by explicit ID or by searching clips."""
     if timeline_id:
         try:
             tl_uuid = UUID(str(timeline_id))
-            tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_uuid))
+            stmt = select(Timeline).where(Timeline.id == tl_uuid)
+            if user_id is not None:
+                stmt = stmt.join(Project, Project.id == Timeline.project_id).where(Project.user_id == user_id)
+            tl_res = await db.execute(stmt)
             tl = tl_res.scalar_one_or_none()
             if tl:
                 return tl
+            return None
         except (ValueError, AttributeError):
-            pass
+            return None
 
-    # Search for timeline containing clip_id in tracks
-    result = await db.execute(select(Timeline))
+    # Search for owned timeline containing clip_id in tracks
+    stmt = select(Timeline)
+    if user_id is not None:
+        stmt = stmt.join(Project, Project.id == Timeline.project_id).where(Project.user_id == user_id)
+    result = await db.execute(stmt)
     timelines = result.scalars().all()
     for tl in timelines:
         tl_json = tl.timeline_json or {}
@@ -146,7 +162,7 @@ async def _find_timeline(timeline_id: Optional[str], clip_id: str, db: AsyncSess
                 if str(clip.get("id")) == str(clip_id):
                     return tl
 
-    return timelines[0] if timelines else None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +170,7 @@ async def _find_timeline(timeline_id: Optional[str], clip_id: str, db: AsyncSess
 # ---------------------------------------------------------------------------
 
 @router.get("/presets", summary="Get standard effect presets")
-def get_effect_presets():
+def get_effect_presets(current_user: User = Depends(get_current_user)):
     """Retrieve available built-in presets for video effects."""
     return {
         "presets": [
@@ -246,6 +262,7 @@ def get_effect_presets():
 async def apply_effect(
     body: ApplyEffectRequest = Body(...),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Apply a video effect (blur, sharpen, vignette, glow, film_grain, speed_ramp)
@@ -259,7 +276,7 @@ async def apply_effect(
             detail=f"Unsupported effect_type '{body.effect_type}'. Supported: blur, sharpen, vignette, glow, film_grain, speed_ramp",
         ) from exc
 
-    timeline = await _find_timeline(body.timeline_id, body.clip_id, db)
+    timeline = await _find_timeline(body.timeline_id, body.clip_id, db, user_id=current_user.id)
     if not timeline:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -327,11 +344,14 @@ async def apply_effect(
 async def get_clip_effects(
     clip_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Retrieve all effects currently applied to the specified clip."""
     stmt = (
         select(Effect)
-        .where(Effect.track_item_id == str(clip_id))
+        .join(Timeline, Timeline.id == Effect.timeline_id)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Effect.track_item_id == str(clip_id), Project.user_id == current_user.id)
         .order_by(Effect.order, Effect.created_at)
     )
     res = await db.execute(stmt)
@@ -349,14 +369,22 @@ async def get_clip_effect_preview_frame(
     clip_id: str,
     time_seconds: float = Query(0.0, ge=0.0, description="Timestamp offset in clip"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Render 1 preview frame of the clip with all enabled effects applied via FFmpeg.
-    Returns StreamingResponse with image/jpeg.
+    Returns StreamingResponse with image/jpeg. Requires a real media file on disk.
     """
+    from pathlib import Path
+    from app.core.config import settings
+    from app.services.media_resolver import _is_under_root
+    from app.services.storage import get_storage_service
+
     stmt = (
         select(Effect)
-        .where(Effect.track_item_id == str(clip_id))
+        .join(Timeline, Timeline.id == Effect.timeline_id)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Effect.track_item_id == str(clip_id), Project.user_id == current_user.id)
         .order_by(Effect.order, Effect.created_at)
     )
     res = await db.execute(stmt)
@@ -365,11 +393,16 @@ async def get_clip_effect_preview_frame(
     enabled_effects = [e for e in effects if (e.parameters or {}).get("enabled", True)]
     filter_chain = effects_to_ffmpeg_filters(enabled_effects)
 
+    storage = get_storage_service()
+    storage_root = Path(getattr(storage, "root", None) or settings.MEDIA_STORAGE_ROOT).resolve()
     source_path = None
     source_offset = time_seconds
 
-    # Find timeline containing clip_id to locate media source file
-    tl_res = await db.execute(select(Timeline))
+    tl_res = await db.execute(
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Project.user_id == current_user.id)
+    )
     timelines = tl_res.scalars().all()
     for tl in timelines:
         tl_json = tl.timeline_json or {}
@@ -377,25 +410,27 @@ async def get_clip_effect_preview_frame(
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
                     source = clip.get("source", {})
-                    candidates = [
-                        source.get("file_path"),
-                        source.get("storage_key"),
-                        clip.get("file_path"),
-                        clip.get("source_path"),
-                        clip.get("path"),
-                    ]
-                    for c in candidates:
-                        if c and os.path.isfile(str(c)):
-                            source_path = str(c)
-                            break
-                    if not source_path and source.get("storage_key"):
-                        try:
-                            from app.services.storage import get_storage_service
-                            sp = get_storage_service().get_path(source["storage_key"])
-                            if os.path.isfile(sp):
-                                source_path = sp
-                        except Exception:
-                            pass
+                    if source.get("storage_key"):
+                        sp = Path(storage.get_path(source["storage_key"])).resolve()
+                        if _is_under_root(sp, storage_root) and sp.is_file():
+                            source_path = str(sp)
+                    if not source_path:
+                        for c in (
+                            source.get("file_path"),
+                            clip.get("file_path"),
+                            clip.get("source_path"),
+                            clip.get("path"),
+                        ):
+                            if not c:
+                                continue
+                            try:
+                                cand = Path(str(c))
+                                cand = (storage_root / cand).resolve() if not cand.is_absolute() else cand.resolve()
+                                if _is_under_root(cand, storage_root) and cand.is_file():
+                                    source_path = str(cand)
+                                    break
+                            except (OSError, ValueError):
+                                continue
                     source_start = float(clip.get("source_start", 0.0))
                     source_offset = max(0.0, source_start + time_seconds)
                     break
@@ -404,67 +439,38 @@ async def get_clip_effect_preview_frame(
         if source_path:
             break
 
-    # If media file on disk exists, extract single frame using FFmpeg
-    if source_path:
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{source_offset:.4f}",
-            "-i", source_path,
-        ]
-        if filter_chain:
-            cmd.extend(["-vf", filter_chain])
-        cmd.extend([
-            "-vframes", "1",
-            "-update", "1",
-            "-f", "image2",
-            "-vcodec", "mjpeg",
-            "pipe:1",
-        ])
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await proc.communicate()
-            if proc.returncode == 0 and stdout:
-                return StreamingResponse(io.BytesIO(stdout), media_type="image/jpeg")
-        except Exception:
-            pass
+    if not source_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No playable media file found for clip preview",
+        )
 
-    # Fallback: Generate 1280x720 JPEG frame via FFmpeg lavfi color source
-    fallback_cmd = [
+    cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi",
-        "-i", "color=c=black:s=1280x720:d=1",
+        "-ss", f"{source_offset:.4f}",
+        "-i", source_path,
     ]
     if filter_chain:
-        fallback_cmd.extend(["-vf", filter_chain])
-    fallback_cmd.extend([
+        cmd.extend(["-vf", filter_chain])
+    cmd.extend([
         "-vframes", "1",
         "-update", "1",
         "-f", "image2",
         "-vcodec", "mjpeg",
         "pipe:1",
     ])
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *fallback_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await proc.communicate()
-        if stdout:
-            return StreamingResponse(io.BytesIO(stdout), media_type="image/jpeg")
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"FFmpeg effect preview frame rendering failed: {str(exc)}",
-        ) from exc
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode == 0 and stdout:
+        return StreamingResponse(io.BytesIO(stdout), media_type="image/jpeg")
 
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail="Failed to generate effect preview frame",
+        detail=f"FFmpeg effect preview frame rendering failed: {stderr.decode(errors='replace')[-200:]}",
     )
 
 
@@ -472,6 +478,7 @@ async def get_clip_effect_preview_frame(
 async def toggle_effect(
     effect_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Toggle an effect's enabled state on or off.
@@ -485,7 +492,12 @@ async def toggle_effect(
             detail="Invalid effect_id UUID",
         ) from exc
 
-    res = await db.execute(select(Effect).where(Effect.id == eff_uuid))
+    res = await db.execute(
+        select(Effect)
+        .join(Timeline, Timeline.id == Effect.timeline_id)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Effect.id == eff_uuid, Project.user_id == current_user.id)
+    )
     effect = res.scalar_one_or_none()
     if not effect:
         raise HTTPException(
@@ -538,6 +550,7 @@ async def toggle_effect(
 async def delete_effect(
     effect_id: str,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Delete an applied effect by ID and remove it from timeline rendering."""
     try:
@@ -548,7 +561,12 @@ async def delete_effect(
             detail="Invalid effect_id UUID",
         ) from exc
 
-    res = await db.execute(select(Effect).where(Effect.id == eff_uuid))
+    res = await db.execute(
+        select(Effect)
+        .join(Timeline, Timeline.id == Effect.timeline_id)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Effect.id == eff_uuid, Project.user_id == current_user.id)
+    )
     effect = res.scalar_one_or_none()
     if not effect:
         raise HTTPException(
@@ -580,8 +598,78 @@ async def delete_effect(
             flag_modified(timeline, "timeline_json")
 
     await db.commit()
-
     return {
         "status": "success",
         "deleted_id": str(eff_uuid),
+    }
+
+
+class TransitionRequest(BaseModel):
+    clip_id: str
+    next_clip_id: str
+    transition_type: str = Field(..., pattern="^(fade|dissolve|wipe_left|wipe_right|slide_left|slide_right|crossfade)$")
+    duration_seconds: float = Field(1.0, ge=0.1, le=5.0)
+    timeline_id: Optional[str] = None
+
+
+@router.post("/transition")
+async def add_clip_transition(
+    body: TransitionRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Persist an xfade transition between adjacent clips on an owned timeline."""
+    from sqlalchemy import update as sa_update
+
+    stmt = (
+        select(Timeline)
+        .join(Project, Project.id == Timeline.project_id)
+        .where(Project.user_id == current_user.id)
+    )
+    if body.timeline_id:
+        try:
+            stmt = stmt.where(Timeline.id == UUID(body.timeline_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid timeline_id UUID") from exc
+
+    timelines = (await db.execute(stmt.order_by(Timeline.created_at.desc()))).scalars().all()
+    target_tl = None
+    updated_clip = None
+
+    for tl in timelines:
+        tl_dict = dict(tl.timeline_json or {})
+        for track in tl_dict.get("tracks", []):
+            for clip in track.get("clips", []):
+                if str(clip.get("id")) == str(body.clip_id):
+                    props = dict(clip.get("properties") or {})
+                    props["transition"] = {
+                        "type": body.transition_type,
+                        "duration": float(body.duration_seconds),
+                        "next_clip_id": body.next_clip_id,
+                    }
+                    clip["properties"] = props
+                    tl.timeline_json = tl_dict
+                    tl.version_number = (tl.version_number or 0) + 1
+                    flag_modified(tl, "timeline_json")
+                    target_tl = tl
+                    updated_clip = clip
+                    break
+            if target_tl is not None:
+                break
+        if target_tl is not None:
+            break
+
+    if target_tl is None:
+        raise HTTPException(status_code=404, detail=f"Clip '{body.clip_id}' not found on any owned timeline")
+
+    await db.execute(
+        sa_update(RenderCache).where(RenderCache.timeline_id == target_tl.id).values(is_valid=False)
+    )
+    await db.commit()
+    return {
+        "success": True,
+        "timeline_id": str(target_tl.id),
+        "clip_id": body.clip_id,
+        "next_clip_id": body.next_clip_id,
+        "transition": updated_clip["properties"]["transition"],
     }

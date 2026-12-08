@@ -2,6 +2,8 @@
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 
+from collections import defaultdict
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import database
@@ -32,8 +34,8 @@ class SequencePlannerService:
     Uses available analysis data to make informed decisions.
     """
     
-    def __init__(self):
-        ...
+    def __init__(self) -> None:
+        self._default_confidence = 0.7
     
     async def plan_sequence(
         self,
@@ -384,8 +386,6 @@ class SequencePlannerService:
         return {"story_shots": story_shots, "total_duration": total_duration}
 
 
-# Import defaultdict
-from collections import defaultdict
 
 
 # Singleton

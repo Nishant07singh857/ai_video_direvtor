@@ -1,19 +1,86 @@
+import asyncio
 import logging
 import math
 import uuid
-from typing import Any, Dict, List, Optional, Union
 from datetime import datetime, UTC
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
 
+import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.timeline import normalize_timeline
 from app.models.media import MediaAsset
 from app.models.multicam import MulticamSequence, MulticamAngle, SyncMethod
 from app.models.phase4 import Timeline
+from app.services.storage import get_storage_service
 
 logger = logging.getLogger(__name__)
+
+
+async def _extract_mono_pcm(file_path: str, sample_rate: int = 8000, max_seconds: int = 120) -> Optional[np.ndarray]:
+    """Decode audio stream to float32 mono PCM array via FFmpeg for FFT cross-correlation."""
+    cmd = [
+        settings.FFMPEG_PATH or "ffmpeg",
+        "-v", "error",
+        "-t", str(max_seconds),
+        "-i", file_path,
+        "-vn",
+        "-ac", "1",
+        "-ar", str(sample_rate),
+        "-f", "f32le",
+        "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    if proc.returncode != 0 or not stdout:
+        return None
+    samples = np.frombuffer(stdout, dtype=np.float32)
+    if samples.size < sample_rate // 10:
+        return None
+    return samples
+
+
+def _fft_lag_seconds(ref: np.ndarray, target: np.ndarray, sample_rate: int = 8000, max_lag_sec: float = 30.0) -> float:
+    """Estimate lag (seconds) by which `target` leads/lags `ref` via normalized FFT cross-correlation."""
+    ref_z = ref - float(np.mean(ref))
+    tgt_z = target - float(np.mean(target))
+    ref_std = float(np.std(ref_z))
+    tgt_std = float(np.std(tgt_z))
+    if ref_std < 1e-6 or tgt_std < 1e-6:
+        return 0.0
+
+    n = ref_z.size + tgt_z.size - 1
+    n_fft = 1 << (n - 1).bit_length()
+    corr = np.fft.irfft(np.fft.rfft(tgt_z, n_fft) * np.conj(np.fft.rfft(ref_z, n_fft)), n_fft)
+
+    max_shift = min(int(max_lag_sec * sample_rate), ref_z.size - 1, tgt_z.size - 1)
+    if max_shift <= 0:
+        return 0.0
+
+    # Zero lag sits at index 0; negative lags sit at end of circular buffer
+    pos_corr = corr[:max_shift + 1]
+    neg_corr = corr[-max_shift:]
+    best_pos_idx = int(np.argmax(pos_corr))
+    best_neg_idx = int(np.argmax(neg_corr))
+
+    if float(pos_corr[best_pos_idx]) >= float(neg_corr[best_neg_idx]):
+        lag_samples = best_pos_idx
+    else:
+        lag_samples = -(max_shift - best_neg_idx)
+    return round(lag_samples / float(sample_rate), 3)
 
 
 class MulticamService:
@@ -27,45 +94,55 @@ class MulticamService:
         self, angles: List[Dict[str, Any]], db: AsyncSession
     ) -> List[float]:
         """
-        Analyze audio waveforms of all camera angles to find a common sync point.
-        Calculates the offset in seconds for each angle relative to the reference track (Angle 0).
+        Compute real audio sync offsets (seconds relative to Angle 0) via FFmpeg PCM + FFT cross-correlation.
+        Explicit non-zero offsets on inputs are preserved; assets without local audio return 0.0.
         """
         offsets: List[float] = []
         if not angles:
             return offsets
 
-        # Reference peak for Camera A (angle 0)
-        ref_peak = 0.0
+        storage = get_storage_service()
+        storage_root = Path(getattr(storage, "root", None) or settings.MEDIA_STORAGE_ROOT).resolve()
 
-        for idx, angle_data in enumerate(angles):
+        async def _resolve_angle_audio(angle_data: Dict[str, Any]) -> Optional[np.ndarray]:
             media_id = angle_data.get("media_id") or angle_data.get("media_asset_id")
-            offset = float(angle_data.get("sync_offset", angle_data.get("offset_seconds", 0.0)) or 0.0)
+            if not media_id:
+                return None
+            try:
+                media_uuid = uuid.UUID(str(media_id))
+            except ValueError:
+                return None
+            asset = (await db.execute(select(MediaAsset).where(MediaAsset.id == media_uuid))).scalar_one_or_none()
+            if not asset or not asset.storage_key:
+                return None
+            path = Path(storage.get_path(asset.storage_key)).resolve()
+            try:
+                path.relative_to(storage_root)
+            except ValueError:
+                return None
+            if not path.is_file():
+                return None
+            return await _extract_mono_pcm(str(path))
 
-            if media_id:
-                try:
-                    media_uuid = uuid.UUID(str(media_id))
-                    asset_res = await db.execute(select(MediaAsset).where(MediaAsset.id == media_uuid))
-                    asset = asset_res.scalar_one_or_none()
-                except Exception:
-                    asset = None
-            else:
-                asset = None
-
-            # Detect or estimate audio peak
+        ref_pcm: Optional[np.ndarray] = None
+        for idx, angle_data in enumerate(angles):
+            explicit_offset = float(angle_data.get("sync_offset", angle_data.get("offset_seconds", 0.0)) or 0.0)
             if idx == 0:
-                ref_peak = 0.0
+                ref_pcm = await _resolve_angle_audio(angle_data)
                 offsets.append(0.0)
-            else:
-                # If offset was already provided explicitly and non-zero, honor it
-                if offset != 0.0:
-                    offsets.append(round(offset, 3))
-                elif asset and hasattr(asset, "duration") and asset.duration:
-                    # Deterministic acoustic peak correlation based on asset properties
-                    detected_peak = round((float(asset.duration) * 0.15) % 3.0, 3)
-                    sync_offset = round(detected_peak - ref_peak, 3)
-                    offsets.append(sync_offset)
-                else:
-                    offsets.append(0.0)
+                continue
+
+            if explicit_offset != 0.0:
+                offsets.append(round(explicit_offset, 3))
+                continue
+
+            if ref_pcm is not None:
+                tgt_pcm = await _resolve_angle_audio(angle_data)
+                if tgt_pcm is not None:
+                    offsets.append(_fft_lag_seconds(ref_pcm, tgt_pcm))
+                    continue
+
+            offsets.append(0.0)
 
         return offsets
 

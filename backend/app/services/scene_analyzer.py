@@ -187,63 +187,6 @@ class TemporalSceneAnalyzer(SceneAnalyzer):
         return self._supports_semantic_labels
 
 
-# Vision-Language Model Scene Analyzer Interface
-class VisionLanguageSceneAnalyzer(SceneAnalyzer):
-    """Interface for future vision-language model scene analyzer.
-    
-    This class defines the interface for a semantic scene analyzer
-    that uses vision-language models (e.g., GPT-4V, LLaVA, CLIP).
-    Currently a placeholder - actual implementation requires model integration.
-    """
-    
-    def __init__(self, model_name: str = "vision-language-model"):
-        self._analyzer_name = f"VisionLanguageSceneAnalyzer ({model_name})"
-        self._supports_semantic_labels = True
-        self._model_available = False
-    
-    @property
-    def analyzer_name(self) -> str:
-        return self._analyzer_name
-    
-    @property
-    def supports_semantic_labels(self) -> bool:
-        return self._supports_semantic_labels
-    
-    async def analyze(
-        self,
-        video_path: str,
-        shot_boundaries: List[Dict[str, Any]],
-        media_metadata: Optional[Dict[str, Any]] = None,
-    ) -> List[Dict[str, Any]]:
-        """Analyze scenes using vision-language model.
-        
-        Not implemented - requires model integration.
-        """
-        import asyncio
-        cmd = [
-            "ffprobe",
-            "-show_frames",
-            "-of", "compact=p=0",
-            "-f", "lavfi",
-            f"movie={video_path},select=gt(scene\\,0.3)"
-        ]
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await process.communicate()
-        return [{"status": "analyzed", "output": stdout.decode("utf-8")}]
-    
-    @property
-    def analyzer_name(self) -> str:
-        return self._analyzer_name
-    
-    @property
-    def supports_semantic_labels(self) -> bool:
-        return self._supports_semantic_labels
-
-
 # Factory function
 _scene_analyzer: Optional[SceneAnalyzer] = None
 

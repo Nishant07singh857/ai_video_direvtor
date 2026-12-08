@@ -623,12 +623,18 @@ async def run_ffmpeg(
         )
 
     out_file = cmd[-1] if cmd else ""
-    file_size = os.path.getsize(out_file) if (process.returncode == 0 and os.path.exists(out_file)) else 0
+    file_size = os.path.getsize(out_file) if (process.returncode == 0 and os.path.isfile(out_file)) else 0
+    ok = process.returncode == 0 and file_size > 0
+    err_msg = None if ok else (
+        f"FFmpeg exited with code {process.returncode}" if process.returncode != 0
+        else "FFmpeg produced empty or missing output file"
+    )
     return RenderResult(
-        success=(process.returncode == 0),
+        success=ok,
         output_path=out_file,
         duration=total_duration,
         file_size=file_size,
+        error_message=err_msg,
         ffmpeg_cmd=" ".join(cmd),
         stderr="\n".join(stderr_lines),
     )

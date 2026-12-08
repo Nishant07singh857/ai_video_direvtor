@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from 'react';
 import { RenderJob } from '@/types';
 import { Play, Pause, Download, Loader2, AlertCircle, Subtitles } from 'lucide-react';
 import { cn, formatDuration, formatDateTime } from '@/lib/utils';
-import { generateSubtitles, getSubtitles } from '@/lib/api';
+import { generateSubtitles, getApiBaseUrl, getSubtitles } from '@/lib/api';
 
 interface VideoPreviewProps {
   renderJob: RenderJob | null;
@@ -188,9 +188,7 @@ export function VideoPreview({ renderJob, mediaId, onDownload }: VideoPreviewPro
 
   const handleDownload = () => {
     if (renderJob && onDownload && renderJob.output_storage_key) {
-      // The actual download will be handled by the parent using the API
-      // This is a placeholder - the real download uses the API endpoint
-      const url = `/api/v1/projects/${renderJob.project_id}/renders/${renderJob.id}/download`;
+      const url = `${getApiBaseUrl()}/rendering/projects/${renderJob.project_id}/renders/${renderJob.id}/download`;
       const filename = `render_${renderJob.id.slice(0, 8)}_${renderJob.job_type}.mp4`;
       onDownload(url, filename);
     }
@@ -237,7 +235,7 @@ export function VideoPreview({ renderJob, mediaId, onDownload }: VideoPreviewPro
     );
   }
 
-  const videoUrl = `/api/v1/projects/${renderJob.project_id}/renders/${renderJob.id}/download`;
+  const videoUrl = `${getApiBaseUrl()}/rendering/projects/${renderJob.project_id}/renders/${renderJob.id}/download`;
 
   return (
     <div className="flex flex-col w-full h-full bg-nle-bg relative group">

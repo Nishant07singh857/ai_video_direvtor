@@ -211,12 +211,45 @@ class NLPEditorService(BaseVideoAgent):
 
         tracks = timeline.get("tracks", [])
 
-        # Pattern 1: "make the first X seconds faster" or "speed up the first X seconds"
+        # Pattern 1: "make the first X seconds faster" or "Make clip c1 2x faster"
         speed_match = re.search(r"(?:make|speed up)\s+(?:the\s+)?first\s+(\d+(?:\.\d+)?)\s*(?:seconds|s)\s*(?:faster|up)?", cmd)
         if not speed_match:
             speed_match = re.search(r"(?:faster|speed up)\s+(?:the\s+)?first\s+(\d+(?:\.\d+)?)\s*(?:seconds|s)", cmd)
+        clip_speed_match = re.search(r"(?:make|set|speed up)\s+(?:clip\s+)?([a-z0-9_-]+)\s+(?:to\s+)?(\d+(?:\.\d+)?)\s*x\s*(?:faster|speed)?", cmd)
 
-        if speed_match:
+        if clip_speed_match:
+            target_clip_id = clip_speed_match.group(1)
+            factor = float(clip_speed_match.group(2))
+            if factor <= 0:
+                factor = 1.5
+            intent_type = "speed_up"
+            description = f"Change speed of clip {target_clip_id} to {factor}x"
+            targets.append(target_clip_id)
+
+            for t_idx, track in enumerate(tracks):
+                for c_idx, clip in enumerate(track.get("clips", [])):
+                    cid = str(clip.get("id", ""))
+                    if cid.lower() == target_clip_id or f"clip-{target_clip_id}" == cid.lower():
+                        patches.append({
+                            "op": "add",
+                            "path": f"/tracks/{t_idx}/clips/{c_idx}/properties/speed",
+                            "value": factor,
+                        })
+                        curr_dur = float(clip.get("timeline_duration", 1.0) or 1.0)
+                        new_dur = round(curr_dur / factor, 3)
+                        patches.append({
+                            "op": "replace",
+                            "path": f"/tracks/{t_idx}/clips/{c_idx}/timeline_duration",
+                            "value": new_dur,
+                        })
+                        operations.append(StructuredEditOperation(
+                            target_item_id=cid,
+                            operation_type=EditOperationType.TRIM,
+                            parameters={"speed": factor, "new_duration": new_dur},
+                        ))
+            msg = f"Adjusted clip {target_clip_id} speed to {factor}x." if operations else f"Clip '{target_clip_id}' not found on timeline."
+
+        elif speed_match:
             seconds_limit = float(speed_match.group(1))
             intent_type = "speed_up"
             description = f"Speed up footage within first {seconds_limit} seconds by 1.5x"
@@ -337,8 +370,8 @@ class NLPEditorService(BaseVideoAgent):
             msg = f"Deleted clip {target_id}."
 
         else:
-            intent_type = "general_edit"
-            msg = f"Interpreted natural language instruction: '{command}'"
+            intent_type = "unknown"
+            msg = f"Could not map instruction to a concrete timeline edit: '{command}'"
 
         # Apply patches
         modified = apply_rfc6902_patch(timeline, patches)

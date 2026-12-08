@@ -113,19 +113,26 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
     setEditingText(version.label || version.user_instruction || `Version ${version.version_number}`);
   };
 
-  const saveInlineLabel = (versionId: string) => {
-    const updated = versions.map(v => {
-      if (v.version_id === versionId) {
-        return {
-          ...v,
-          label: editingText.trim() || v.label,
-          user_instruction: editingText.trim() || v.user_instruction,
-        };
-      }
-      return v;
-    });
-    setVersions(updated);
-    setEditingId(null);
+  const saveInlineLabel = async (versionId: string) => {
+    const trimmed = editingText.trim();
+    if (!trimmed) {
+      setEditingId(null);
+      return;
+    }
+    setError(null);
+    try {
+      await versionsApi.updateLabel(projectId, versionId, trimmed);
+      setVersions((prev) =>
+        prev.map((v) =>
+          v.version_id === versionId
+            ? { ...v, label: trimmed, user_instruction: trimmed }
+            : v
+        )
+      );
+      setEditingId(null);
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Failed to update version label');
+    }
   };
 
   const cancelInlineEditing = () => {

@@ -1,6 +1,24 @@
 import axios from 'axios';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
+export function getApiBaseUrl(): string {
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL;
+  }
+  if (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    return `http://${window.location.hostname}:8000/api/v1`;
+  }
+  return '/api/v1';
+}
+
+export function getCookieValue(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : null;
+}
+
+const API_URL = getApiBaseUrl();
 
 export const api = axios.create({
   baseURL: API_URL,
@@ -10,12 +28,15 @@ export const api = axios.create({
   },
 });
 
-// Request interceptor for auth
+// Request interceptor: send double-submit X-CSRF-Token cookie header on state-changing requests
 api.interceptors.request.use((config) => {
   if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('access_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    const method = (config.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      const csrf = getCookieValue('csrf_token');
+      if (csrf) {
+        config.headers['X-CSRF-Token'] = csrf;
+      }
     }
   }
   return config;
@@ -36,8 +57,7 @@ api.interceptors.response.use(
     }
     
     if (error.response?.status === 401) {
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('access_token');
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.href = '/login';
       }
     }
@@ -246,7 +266,7 @@ export const renderingApi = {
     apiCall(`/api/v1/rendering/jobs/${jobId}/progress`),
   // SSE stream URL (not a fetch - used with EventSource directly):
   progressStreamUrl: (jobId: string) => {
-    const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, '') || '';
+    const base = getApiBaseUrl().replace(/\/api\/v1\/?$/, '');
     return `${base}/api/v1/rendering/jobs/${jobId}/progress-stream`;
   },
 };
@@ -282,33 +302,15 @@ export const audioApi = {
     volume?: number;
     fade_in?: number;
     fade_out?: number;
-  }) =>
-    api.post('/audio/add-music-track', data).catch((err) => {
-      if (err.response?.status === 404) {
-        return api.post('/audio-engine/add-music-track', data);
-      }
-      throw err;
-    }),
+  }) => api.post('/audio-engine/add-music-track', data),
 
   autoDuck: (timelineId: string) =>
-    api.post('/audio/auto-duck', { timeline_id: timelineId }).catch((err) => {
-      if (err.response?.status === 404) {
-        return api.post('/audio-engine/auto-duck', { timeline_id: timelineId });
-      }
-      throw err;
-    }),
+    api.post('/audio-engine/auto-duck', { timeline_id: timelineId }),
 
   getWaveform: (mediaId: string) =>
     api.get<{ samples: number[]; duration: number; sample_rate: number }>(
-      `/audio/waveform/${mediaId}`
-    ).catch((err) => {
-      if (err.response?.status === 404) {
-        return api.get<{ samples: number[]; duration: number; sample_rate: number }>(
-          `/audio-engine/waveform/${mediaId}`
-        );
-      }
-      throw err;
-    }),
+      `/audio-engine/waveform/${mediaId}`
+    ),
 
   updateClip: (timelineId: string, clipId: string, data: { volume?: number; [key: string]: any }) =>
     api.patch(`/timelines/${timelineId}/clips/${clipId}`, data),
@@ -328,6 +330,7 @@ export const editingApi = {
     project_id: string;
     timeline_id: string;
     command: string;
+    apply?: boolean;
   }) => api.post('/editing/nl-command', data),
 
   applyEdit: (
@@ -484,16 +487,6 @@ export const effectsApi = {
       next_clip_id: nextClipId,
       transition_type: transitionType,
       duration_seconds: durationSeconds,
-    }).catch(() => {
-      return {
-        data: {
-          success: true,
-          clip_id: clipId,
-          next_clip_id: nextClipId,
-          transition_type: transitionType,
-          duration_seconds: durationSeconds,
-        },
-      };
     }),
   deleteEffect: (effectId: string) =>
     api.delete(`/effects/${effectId}`),
@@ -550,8 +543,34 @@ export const versionsApi = {
       method: 'POST',
       body: JSON.stringify({ label, timeline_id: timelineId }),
     }),
+  updateLabel: (projectId: string, versionId: string, label: string) =>
+    apiCall(`/api/v1/projects/${projectId}/versions/${versionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ label }),
+    }),
   restore: (projectId: string, versionId: string) =>
     apiCall(`/api/v1/projects/${projectId}/versions/${versionId}/restore`, { method: 'POST' }),
+};
+
+// Color Wheels API (Phase 12)
+export interface WheelRGB {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface ColorWheelsGradeRequest {
+  lift?: WheelRGB;
+  gamma?: WheelRGB;
+  gain?: WheelRGB;
+  exposure?: number;
+  contrast?: number;
+  saturation?: number;
+}
+
+export const colorWheelsApi = {
+  fullGrade: (data: ColorWheelsGradeRequest) =>
+    api.post<{ ffmpeg_filter: string; grade: ColorWheelsGradeRequest }>('/color-wheels/full-grade', data),
 };
 
 export const projectVersionsApi = {
@@ -576,21 +595,25 @@ export const aiMemoryApi = {
     api.get('/ai-memory/context'),
 };
 
-// Authenticated fetch helper
+// Authenticated fetch helper (cookie session + double-submit CSRF)
 export async function fetchWithAuth(url: string, init?: RequestInit): Promise<Response> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
   const headers = new Headers(init?.headers || {});
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
+  const method = (init?.method || 'GET').toUpperCase();
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('X-CSRF-Token')) {
+    const csrfToken = getCookieValue('csrf_token');
+    if (csrfToken) {
+      headers.set('X-CSRF-Token', csrfToken);
+    }
   }
 
-  const base = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, '') || 'http://127.0.0.1:8000';
+  const base = getApiBaseUrl().replace(/\/api\/v1\/?$/, '');
   const fullUrl = url.startsWith('http')
     ? url
     : `${base}${url.startsWith('/') ? '' : '/'}${url}`;
 
   return fetch(fullUrl, {
     ...init,
+    credentials: 'include',
     headers,
   });
 }
