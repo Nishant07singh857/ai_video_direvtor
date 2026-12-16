@@ -1,7 +1,7 @@
 """Sync missing video_shots columns (embedding, cinematic_type) with static DDL.
 
 Revision ID: c1f2e3a4b5d6
-Revises: b4c8e91a2d3f
+Revises: e1a2b3c4d5f6 (inserted Gap 2 extension revision; originally b4c8e91a2d3f)
 Create Date: 2026-12-05
 """
 
@@ -18,7 +18,7 @@ except ImportError:
 
 
 revision: str = "c1f2e3a4b5d6"
-down_revision: Union[str, None] = "b4c8e91a2d3f"
+down_revision: Union[str, None] = "e1a2b3c4d5f6"  # Gap 2: pgvector extension revision inserted before this one; DDL unchanged
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

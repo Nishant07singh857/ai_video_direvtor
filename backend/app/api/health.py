@@ -3,6 +3,8 @@ import shutil
 import time
 from pathlib import Path
 
+from typing import Any, Dict, Union
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -15,13 +17,13 @@ router = APIRouter()
 
 
 @router.get("/health/live")
-async def liveness_probe():
+async def liveness_probe() -> Dict[str, Any]:
     """Kubernetes / Docker liveness probe."""
     return {"status": "alive", "app": settings.APP_NAME, "environment": settings.ENVIRONMENT}
 
 
 @router.get("/health/ready")
-async def readiness_probe(db: AsyncSession = Depends(get_db)):
+async def readiness_probe(db: AsyncSession = Depends(get_db)) -> JSONResponse:
     """Deployment readiness probe: verifies DB, writable media storage, and FFmpeg binary."""
     db_ok = False
     try:
@@ -58,35 +60,38 @@ async def readiness_probe(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/health")
-async def health_check(db: AsyncSession = Depends(get_db)):
+async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     """Rich health check: DB ping, disk space, FFmpeg availability."""
     t0 = time.monotonic()
 
     # Database ping
     db_ok = False
-    db_latency_ms = None
+    db_latency_ms: Union[float, None] = None
     try:
         await db.execute(text("SELECT 1"))
         db_ok = True
         db_latency_ms = round((time.monotonic() - t0) * 1000, 1)
-    except Exception as exc:
-        db_error = str(exc)
+    except Exception:
+        db_ok = False
 
-    # Disk space
+    # Disk space (informational only, Gap 3): measured on the media volume,
+    # NOT the process CWD, and a small/full disk no longer flips the whole
+    # status to "degraded" -- readiness (storage writability) is the gate.
+    # The old CWD + >0.5GB rule made test_health_check depend on the host disk.
     try:
-        disk = shutil.disk_usage(".")
+        disk = shutil.disk_usage(settings.MEDIA_STORAGE_ROOT)
         disk_free_gb = round(disk.free / (1024 ** 3), 2)
         disk_total_gb = round(disk.total / (1024 ** 3), 2)
         disk_ok = disk_free_gb > 0.5
     except Exception:
-        disk_free_gb = disk_total_gb = None
+        disk_free_gb = disk_total_gb = None  # type: ignore[assignment]
         disk_ok = False
 
     # FFmpeg available
     ffmpeg_path = shutil.which("ffmpeg")
     ffmpeg_ok = ffmpeg_path is not None and os.path.isfile(ffmpeg_path)
 
-    overall = "healthy" if (db_ok and disk_ok) else "degraded"
+    overall = "healthy" if db_ok else "degraded"  # disk_ok reported, not gating (see above)
 
     return {
         "status": overall,
@@ -102,7 +107,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/health/db")
-async def db_health_check(db: AsyncSession = Depends(get_db)):
+async def db_health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     try:
         result = await db.execute(text("SELECT 1"))
         result.scalar_one()
@@ -112,7 +117,7 @@ async def db_health_check(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/health/redis")
-async def redis_health_check():
+async def redis_health_check() -> Dict[str, Any]:
     """Check Redis connectivity — returns unhealthy gracefully if not configured."""
     try:
         import redis.asyncio as aioredis
@@ -125,4 +130,4 @@ async def redis_health_check():
         await r.close()
         return {"status": "healthy", "redis": "connected"}
     except Exception:
-        return {"status": "unhealthy", "redis": "unavailable"}
+        return {"status": "unhealthy", "redis": "unavailable"}

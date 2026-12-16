@@ -17,22 +17,34 @@ dependencies = [
     "alembic==1.13.1",
     "pydantic==2.7.1",
     "pydantic-settings==2.3.3",
+    "email-validator>=2.1.0",
     "python-jose[cryptography]==3.3.0",
     "passlib[bcrypt]==1.7.4",
+    "bcrypt>=3.2.2,<4.1.0",
     "python-multipart==0.0.9",
+    "aiofiles>=23.2.1",
+    "aiosqlite>=0.20.0",
+    "greenlet>=3.0.0",
+    "boto3>=1.34.0",
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+    "opencv-python-headless>=4.9.0",
     "redis==5.0.1",
     "celery==5.4.0",
     "httpx==0.27.0",
     "python-dotenv==1.0.1",
     "structlog==24.1.0",
+    "pgvector==0.2.1",
+    "google-api-python-client==2.108.0",
+    "google-auth-httplib2==0.1.1",
+    "google-auth-oauthlib==1.1.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==8.2.1",
-    "pytest-asyncio==0.23.3",
+    "pytest>=8.2.1",
+    "pytest-asyncio>=0.24.0",
     "pytest-cov==5.0.0",
-    "httpx==0.27.0",
     "mypy==1.10.0",
     "ruff==0.4.4",
 ]
@@ -52,8 +64,201 @@ python_functions = ["test_*"]
 line-length = 100
 target-version = "py311"
 
+
+[tool.ruff.lint.per-file-ignores]
+# Baseline 2026-12-16 (Gap 3): pre-existing errors in files outside the
+# Gap 2/3/6 ownership area, recorded so the ruff CI gate is real for all
+# other/new code. Remove entries as those files are cleaned; do not add
+# new files here without a dated note.
+"app/api/ai_director.py" = ["F401", "F841"]
+"app/api/ai_memory.py" = ["F401"]
+"app/api/analysis.py" = ["E402", "F841"]
+"app/api/audio_engine.py" = ["F401"]
+"app/api/audio_mixer.py" = ["F401"]
+"app/api/collaboration.py" = ["F401"]
+"app/api/color_wheels.py" = ["E741", "F401"]
+"app/api/compositing.py" = ["F401"]
+"app/api/editing.py" = ["E402", "E712", "F401"]
+"app/api/effects.py" = ["F401"]
+"app/api/graphics.py" = ["E741", "F841"]
+"app/api/media.py" = ["F841"]
+"app/api/plugins.py" = ["F401"]
+"app/api/project_templates.py" = ["F401"]
+"app/api/projects.py" = ["E401", "E402", "F401"]
+"app/api/rendering.py" = ["E402", "F401", "F811"]
+"app/api/screenplay.py" = ["F401"]
+"app/api/script_to_video.py" = ["F401"]
+"app/api/search.py" = ["F401"]
+"app/api/smart_cut.py" = ["F401"]
+"app/api/styles.py" = ["F401"]
+"app/api/title_cards.py" = ["F401"]
+"app/core/database.py" = ["E402"]
+"app/core/dependencies.py" = ["F401"]
+"app/core/recovery.py" = ["F401"]
+"app/core/testing_utils.py" = ["F401"]
+"app/main.py" = ["E401", "E402", "F811"]
+"app/models/__init__.py" = ["F811"]
+"app/models/analysis.py" = ["F821"]
+"app/models/collaboration.py" = ["F821"]
+"app/models/compositing.py" = ["F821"]
+"app/models/editing.py" = ["F821"]
+"app/models/effects.py" = ["F821"]
+"app/models/error_event.py" = ["F401", "F821"]
+"app/models/image_editing.py" = ["F821"]
+"app/models/media.py" = ["F821"]
+"app/models/media_management.py" = ["F821"]
+"app/models/memory.py" = ["F821"]
+"app/models/multicam.py" = ["F821"]
+"app/models/notification.py" = ["F821"]
+"app/models/phase4.py" = ["F821"]
+"app/models/portal.py" = ["F821"]
+"app/models/project.py" = ["F821"]
+"app/models/rendering.py" = ["F821"]
+"app/models/review.py" = ["F821"]
+"app/models/screenplay.py" = ["F821"]
+"app/models/style.py" = ["F821"]
+"app/models/template.py" = ["F821"]
+"app/models/user.py" = ["F821"]
+"app/schemas/__init__.py" = ["E402", "F401"]
+"app/services/ai_memory.py" = ["F401", "F841"]
+"app/services/batch_export_service.py" = ["E401", "F401"]
+"app/services/chapters_service.py" = ["E401", "F401"]
+"app/services/color_wheels_service.py" = ["F401"]
+"app/services/compositing_service.py" = ["F401"]
+"app/services/content_calendar_service.py" = ["F401"]
+"app/services/dataset_builder.py" = ["F401"]
+"app/services/media_analysis.py" = ["F401", "F841"]
+"app/services/media_resolver.py" = ["F401"]
+"app/services/motion_tracking_service.py" = ["F401"]
+"app/services/plugin_manager.py" = ["F401"]
+"app/services/render_job_service.py" = ["F401"]
+"app/services/render_presets.py" = ["F401"]
+"app/services/scene_analyzer.py" = ["F811"]
+"app/services/sequence_planner.py" = ["F401"]
+"app/services/smart_cut_service.py" = ["F401"]
+"app/services/speed_ramp_service.py" = ["E401"]
+"app/services/story_generator.py" = ["F401"]
+"app/services/swarm_orchestrator.py" = ["F401"]
+"app/services/timeline_generator.py" = ["F401", "F841"]
+"app/services/title_card_service.py" = ["F541", "F841"]
+"app/services/video_cloner.py" = ["F541"]
+"app/services/video_engine_wrapper.py" = ["E402", "F401"]
+"app/services/voice_dubbing_service.py" = ["F401"]
+"app/workers/render_tasks.py" = ["F401", "F811"]
+"tests/conftest.py" = ["E402", "F401"]
+"tests/test_api.py" = ["F401"]
+"tests/test_multicam.py" = ["F401"]
+"tests/test_p0_security_and_dispatch.py" = ["F401"]
+"tests/test_p1_ai_honesty.py" = ["F401"]
+"tests/test_p2_video_engine_and_auth.py" = ["F401", "F541"]
+"tests/test_phases_13_14_16.py" = ["F401"]
+"tests/test_rendering.py" = ["F401", "F811"]
+"tests/test_wave15_phases.py" = ["F401"]
+
 [tool.mypy]
-python_version = "3.11"
-warn_return_any = true
+# Baseline config (Gap 3, 2026-12-16): mypy is a REAL CI gate (installed,
+# no `|| true`). The codebase is largely untyped, so the baseline is
+# permissive globally and strict for Team-B-owned modules; tighten module
+# by module as annotations land. Do not re-add `|| true` in CI.
+python_version = "3.12"  # numpy stubs use 3.12 `type` syntax; runtime 3.11 is pytest-proven in CI
+explicit_package_bases = true
+# No mypy_path: `backend.app.*` duplicate imports in services would
+# collide with `app.*`; video_engine/backend imports are ignore_missing.
+ignore_missing_imports = true
 warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = false
+warn_return_any = false
+disable_error_code = ["import-untyped"]
+
+[[tool.mypy.overrides]]
+# Third-party stubs that use newer syntax than the 3.11 target.
+module = ["numpy", "numpy.*", "cv2", "cv2.*", "boto3", "boto3.*", "botocore", "botocore.*"]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+# Strict for modules owned/rewritten in the Gap 2/3/6 wave.
+module = ["app.core.backup", "app.api.health"]
 disallow_untyped_defs = true
+check_untyped_defs = true
+warn_return_any = true
+
+[[tool.mypy.overrides]]
+# Baseline 2026-12-16 (Gap 3): modules with pre-existing mypy errors
+# (266 errors / 71 files at baseline) outside Team B ownership. Errors in
+# these modules are ignored so the gate is real everywhere else; remove
+# modules from this list as they are typed. Owned modules above stay strict.
+module = [
+    "app.services.storage",
+
+    "app.api.ai_memory",
+    "app.api.analysis",
+    "app.api.color_wheels",
+    "app.api.editing",
+    "app.api.effects",
+    "app.api.graphics",
+    "app.api.model_training",
+    "app.api.project_templates",
+    "app.api.screenplay",
+    "app.api.search",
+    "app.api.social_ai",
+    "app.api.templates",
+    "app.core.database",
+    "app.core.logger",
+    "app.core.recovery",
+    "app.core.timeline",
+    "app.models.analysis",
+    "app.models.compositing",
+    "app.models.editing",
+    "app.models.effects",
+    "app.models.error_event",
+    "app.models.image_editing",
+    "app.models.learning",
+    "app.models.media",
+    "app.models.media_management",
+    "app.models.memory",
+    "app.models.multicam",
+    "app.models.notification",
+    "app.models.phase4",
+    "app.models.portal",
+    "app.models.project",
+    "app.models.rendering",
+    "app.models.review",
+    "app.models.screenplay",
+    "app.models.style",
+    "app.models.template",
+    "app.models.user",
+    "app.services.ai_critic",
+    "app.services.ai_director",
+    "app.services.ai_memory",
+    "app.services.analysis_job",
+    "app.services.broll_suggester",
+    "app.services.chapters_service",
+    "app.services.content_calendar_service",
+    "app.services.export_service",
+    "app.services.interchange_service",
+    "app.services.knowledge_graph",
+    "app.services.media_analysis",
+    "app.services.model_training",
+    "app.services.multicam_service",
+    "app.services.nlp_editor",
+    "app.services.performance_suite",
+    "app.services.plugin_manager",
+    "app.services.preview_service",
+    "app.services.privacy",
+    "app.services.render_job_service",
+    "app.services.render_presets",
+    "app.services.scene_analyzer",
+    "app.services.sequence_planner",
+    "app.services.shot_ranker",
+    "app.services.storage.__init__",
+    "app.services.story_generator",
+    "app.services.story_ranker",
+    "app.services.swarm_orchestrator",
+    "app.services.timeline_generator",
+    "app.services.title_card_service",
+    "app.services.transcript_editor",
+    "app.services.video_intelligence",
+    "app.workers.ai_tasks",
+]
+ignore_errors = true

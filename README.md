@@ -9,32 +9,32 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 ### Security, Storage & Operations
 - **Authentication & RBAC:** JWT (`HS256`) with JTI token revocation (Redis denylist + process-local fallback), `HttpOnly` `access_token` cookies (`SameSite=Lax`, `Path=/`), double-submit `X-CSRF-Token` validation on cookie-authenticated mutations, Bearer token support, project ownership & team roles (`owner | admin | editor | reviewer | viewer`), and superuser-gated `/admin/system/*` operations.
 - **Private Media Delivery:** No public static `/media` mount. Uploads stream with SHA-256 verification and atomic writes; playback/download uses authenticated endpoints or expiring HMAC-signed URLs (`/api/v1/media/{id}/signed-url`, `/api/v1/media/{id}/signed`).
-- **Backup & Disaster Recovery:** Private `BACKUPS_ROOT` (outside `MEDIA_STORAGE_ROOT`) storing ZIP archives with full DB dumps (`pg_dump` / SQLite dump), project media files, and SHA-256 `manifest.json` verification on restore.
+- **Backup & Disaster Recovery:** Private `BACKUPS_ROOT` (outside `MEDIA_STORAGE_ROOT`) storing ZIP archives with a project-scoped row dump (never a whole-database dump), project media files, and SHA-256 `manifest.json` verification; restore applies the scoped rows. A separate operator `pg_dump` helper passes credentials via `PGPASSWORD`, never argv.
 - **Monitoring & Governance:** `/admin` console surfacing live HTTP metrics, encoder probes, queue topology (`render_gpu`, `ai_analysis`, `maintenance`), stalled job recovery, and GDPR export/privacy controls.
 
 ### Editing, Video Engine & AI
 - **Multi-Track Canonical Timeline:** Normalized `tracks[].clips[]` schema with optimistic locking (`expected_version` -> `409 Conflict`), snapshot-based undo, split/ripple-delete, Ripple/Roll/Slip/Slide trims (`trim-advanced`), J/K/L shuttle controls, and frame stepping.
 - **FFmpeg Compilation & GPU/CPU Rendering:** List-form `FFmpeg`/`FFprobe` subprocess execution with escaped `drawtext`/`subtitles` filter inputs, runtime hardware encoder probing (`nvenc`, `qsv`, `amf`, `videotoolbox`) with `libx264` fallback, SHA-256 `RenderCache` hit/miss reuse, and queued `POST /api/v1/rendering/jobs` Celery or sync-fallback dispatch.
 - **Audio, Color, Graphics & Multicam:** Multi-track `AudioMixer` (dB gain normalization, fades, ducking), `ColorWheels` & Lumetri grading (`eq` + `colorbalance`), compositing transforms, `xfade` transitions, FFmpeg 8kHz mono PCM + NumPy FFT cross-correlation multicam audio sync, Pillow image/thumbnail processing, and EDL/FCPXML/XMEML/OTIO interchange.
-- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), `faster-whisper` transcription & WebVTT captions, deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
+- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), transcript/caption endpoints (no speech-to-text engine is bundled in this build — see Gap 7 decision in FIX_REPORT.md), deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
 
 ## Repository Layout
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (48 API modules, 301 HTTP routes)
+├── backend/                  # FastAPI application (48 API modules; 302 routes = 301 HTTP routes + 1 WebSocket, counted via len(app.routes) 2026-12-16)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
 │   │   ├── models/           # 54 SQLAlchemy ORM tables
 │   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
 │   │   └── workers/          # Celery task definitions & separated queues
-│   ├── alembic/              # Frozen Alembic migration chain covering all 54 ORM tables
+│   ├── alembic/              # 10 explicit-DDL (frozen) Alembic revisions covering all 54 ORM tables
 │   └── tests/                # Pytest backend & FFmpeg E2E test suites
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
 │   │   ├── app/              # App Router pages (/login, /register, /projects, /projects/[id], /admin, ...)
-│   │   ├── components/       # 54 React UI components
+│   │   ├── components/       # 63 TSX files (find frontend/src -name '*.tsx', 2026-12-16)
 │   │   └── lib/              # Axios API client (CSRF + cookie auth), stores, types
 │   └── e2e/                  # Playwright Chromium/Chrome E2E tests
 ├── video_engine/             # Standalone FFmpeg compiler, renderer, SmartCut & timeline builder
@@ -50,8 +50,8 @@ ai-video-director/
 | Backend | FastAPI, Python 3.11+, SQLAlchemy 2 (async), Alembic |
 | Frontend | Next.js 14, TypeScript, Tailwind CSS, Zustand |
 | Video Engine | FFmpeg / FFprobe (list-form subprocesses), NumPy, Pillow |
-| AI / Speech | `faster-whisper`, rule-based/NumPy heuristics, optional OpenAI-compatible `LLM_API_URL` |
-| Database | PostgreSQL (production), SQLite + `aiosqlite` (tests / local dev) |
+| AI / Speech | Rule-based/NumPy heuristics, optional OpenAI-compatible `LLM_API_URL`; no bundled speech-to-text engine in this build |
+| Database | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`, production), SQLite + `aiosqlite` (tests / local dev) |
 | Queue / Cache | Redis + Celery (`render_gpu`, `ai_analysis`, `maintenance`) |
 | Auth | `HttpOnly` `access_token` cookie + `X-CSRF-Token` double-submit + Bearer JWT (`HS256`) |
 
@@ -61,7 +61,7 @@ Copy `.env.example` to `.env` (or export variables in your shell) before startin
 
 ### 1. Required & Core Environment Variables
 
-See [`.env.example`](file:///d:/ai-video-director/.env.example) for the complete reference:
+See [`.env.example`](.env.example) for the complete reference:
 
 - `SECRET_KEY`: Signing secret (`>= 32` chars; production startup rejects missing, short, or placeholder secrets).
 - `DATABASE_URL`: Async SQLAlchemy URL (`postgresql+asyncpg://...` in production, `sqlite+aiosqlite:///...` for local dev/tests).
@@ -99,7 +99,7 @@ Open `http://localhost:3000`. Interactive API docs are available at `http://loca
 - Mount the same named `media_data` volume at `MEDIA_STORAGE_ROOT` across `api`, `worker-render`, `worker-ai`, and `worker-maintenance`.
 - Keep `RENDER_SYNC_FALLBACK=false` and `CELERY_ENABLED=true` so rendering runs inside dedicated workers rather than API web workers.
 - Terminate TLS at a reverse proxy (Nginx/Caddy/Traefik) forwarding `/` -> frontend `:3000` and `/api/` + WebSockets -> backend `:8000` so `Secure`, `HttpOnly`, `SameSite=Lax` cookies work over HTTPS.
-- Inspect [`docker-compose.prod.yml`](file:///d:/ai-video-director/docker-compose.prod.yml) and ensure strong non-default `POSTGRES_PASSWORD`, `SECRET_KEY`, and `BACKEND_CORS_ORIGINS` before deploying.
+- Inspect [`docker-compose.prod.yml`](docker-compose.prod.yml) and ensure strong non-default `POSTGRES_PASSWORD`, `SECRET_KEY`, and `BACKEND_CORS_ORIGINS` before deploying.
 
 ## Testing & Verification
 
@@ -109,7 +109,8 @@ cd backend
 python -u -m pytest tests/ -q --tb=short
 
 # Backend static typecheck
-python -m mypy app --ignore-missing-imports --no-error-summary
+python -m mypy app   # baseline config in backend/pyproject.toml; CI gate, no || true
+python -m ruff check app tests
 
 # Frontend typecheck & production build
 cd frontend

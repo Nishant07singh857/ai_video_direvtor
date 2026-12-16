@@ -1,19 +1,33 @@
-"""Backup & Disaster Recovery Manager (P0.3 / Phase 49): Full DB dump + verified media ZIP."""
+"""Backup & Disaster Recovery Manager (P0.3 / Phase 49, Gap 2 rework).
+
+Per-project backups are PROJECT-SCOPED: the archive contains only rows
+reachable from that project (project row + FK closure: timelines, media
+assets, analysis/effects/collaboration/render rows, ...), the media bytes,
+and a SHA-256 manifest.  It never contains a whole-database dump, so one
+user's backup cannot leak another user's data.  Restore applies the scoped
+dump (inserting missing rows in FK order) in addition to rebuilding
+project/media/timelines from the manifest.
+
+A separate full-database ``pg_dump`` helper exists for operator disaster
+recovery; it passes the password via the ``PGPASSWORD`` environment
+variable, never as a command-line argument (visible in ``ps``).
+"""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
 import logging
 import os
 import shutil
-import sqlite3
 import subprocess
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote, urlparse
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -35,7 +49,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 class DatabaseBackupManager:
-    """Creates portable verified ZIP backups (DB dump + all project media + SHA-256 manifest) in private storage."""
+    """Creates portable verified ZIP backups (project-scoped row dump + project media + SHA-256 manifest) in private storage."""
 
     def __init__(self, backup_dir: str | None = None) -> None:
         self._explicit_dir = Path(backup_dir) if backup_dir else None
@@ -54,64 +68,154 @@ class DatabaseBackupManager:
         root.mkdir(parents=True, exist_ok=True)
         return root
 
-    def _dump_database_sql(self, project: Project, timelines: List[Timeline], assets: List[MediaAsset]) -> tuple[str, str]:
-        """Generate a real database dump (pg_dump for Postgres or sqlite3 iterdump for SQLite)."""
-        sync_url = (settings.DATABASE_URL_SYNC or "").strip()
-        if sync_url.startswith(("postgresql://", "postgres://")):
-            pg_dump_bin = shutil.which("pg_dump")
-            if not pg_dump_bin:
-                raise RuntimeError("pg_dump binary is required for PostgreSQL backups")
-            proc = subprocess.run(
-                [pg_dump_bin, "--no-owner", "--no-privileges", sync_url],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"pg_dump failed: {proc.stderr.strip()}")
-            return "pg_dump.sql", proc.stdout
+    # -- scoped (per-project) dump -------------------------------------------
+    @staticmethod
+    def _serialize_value(value: Any) -> Any:
+        import enum as _enum
+        from datetime import date as _date
 
-        if sync_url.startswith("sqlite:///"):
-            raw_path = sync_url.replace("sqlite:///", "", 1)
-            if raw_path and raw_path != ":memory:" and Path(raw_path).is_file():
-                conn = sqlite3.connect(raw_path)
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, UUID):
+            return str(value)
+        if isinstance(value, datetime):
+            return value.isoformat()
+        if isinstance(value, _date):
+            return value.isoformat()
+        if isinstance(value, _enum.Enum):
+            return value.value
+        if isinstance(value, (bytes, bytearray)):
+            return {"__bytes_b64__": base64.b64encode(bytes(value)).decode("ascii")}
+        if isinstance(value, (list, dict)):
+            return value
+        return str(value)
+
+    @staticmethod
+    def _deserialize_value(column: Any, value: Any) -> Any:
+        from datetime import date as _date
+
+        if value is None:
+            return None
+        if isinstance(value, dict) and "__bytes_b64__" in value:
+            return base64.b64decode(value["__bytes_b64__"])
+        type_name = type(column.type).__name__.lower()
+        if isinstance(value, str):
+            if "uuid" in type_name:
                 try:
-                    return "sqlite_dump.sql", "\n".join(conn.iterdump())
-                finally:
-                    conn.close()
+                    return UUID(value)
+                except ValueError:
+                    return value
+            if "datetime" in type_name:
+                try:
+                    return datetime.fromisoformat(value)
+                except ValueError:
+                    return value
+            if type_name == "date":
+                try:
+                    return _date.fromisoformat(value)
+                except ValueError:
+                    return value
+        return value
 
-        # In-memory / test SQLite fallback: serialize exact project/media/timeline SQL via sqlite3 :memory:
-        conn = sqlite3.connect(":memory:")
-        try:
-            conn.execute(
-                "CREATE TABLE backup_project (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, description TEXT, platform TEXT)"
-            )
-            conn.execute(
-                "CREATE TABLE backup_timelines (id TEXT PRIMARY KEY, project_id TEXT, version_number INTEGER, total_duration REAL, status TEXT, timeline_json TEXT)"
-            )
-            conn.execute(
-                "CREATE TABLE backup_media (id TEXT PRIMARY KEY, project_id TEXT, original_filename TEXT, storage_key TEXT, mime_type TEXT, checksum TEXT, media_type TEXT, status TEXT, duration REAL, width INTEGER, height INTEGER, file_size INTEGER)"
-            )
-            conn.execute(
-                "INSERT INTO backup_project VALUES (?, ?, ?, ?, ?)",
-                (str(project.id), str(project.user_id), project.name, project.description, project.platform),
-            )
-            for t in timelines:
-                st = t.status.value if hasattr(t.status, "value") else str(t.status)
-                conn.execute(
-                    "INSERT INTO backup_timelines VALUES (?, ?, ?, ?, ?, ?)",
-                    (str(t.id), str(t.project_id), t.version_number, float(t.total_duration or 0.0), st, json.dumps(t.timeline_json)),
-                )
-            for a in assets:
-                mt = a.media_type.value if hasattr(a.media_type, "value") else str(a.media_type)
-                ms = a.status.value if hasattr(a.status, "value") else str(a.status)
-                conn.execute(
-                    "INSERT INTO backup_media VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (str(a.id), str(a.project_id), a.original_filename, a.storage_key, a.mime_type, a.checksum, mt, ms, a.duration, a.width, a.height, a.file_size),
-                )
-            return "sqlite_dump.sql", "\n".join(conn.iterdump())
-        finally:
-            conn.close()
+    async def _collect_project_rows(self, db: AsyncSession, project: Project) -> Dict[str, List[Dict[str, Any]]]:
+        """FK-closure of rows belonging to ``project`` (never the whole DB).
+
+        Starts from the project row, then repeatedly pulls rows whose FK
+        points at an already-included row (project_id, media_asset_id,
+        timeline_id, shot_id, ...).  Rows reachable only via ``users`` are
+        not pulled in, so other users' data cannot leak into the archive.
+        """
+        from sqlalchemy import select as _select
+
+        from app.core.database import Base
+        import app.models  # noqa: F401 - register every mapped table
+
+        included: Dict[str, Dict[Any, Dict[str, Any]]] = {}
+        included_ids: Dict[str, set] = {}
+
+        def _add(table_name: str, row: Dict[str, Any]) -> bool:
+            pk = tuple(str(row.get(c)) for c in _pk_columns(table_name))
+            bucket = included.setdefault(table_name, {})
+            if pk in bucket:
+                return False
+            bucket[pk] = row
+            for col in ("id",):
+                if row.get(col) is not None:
+                    included_ids.setdefault(table_name, set()).add(str(row[col]))
+            return True
+
+        def _pk_columns(table_name: str) -> List[str]:
+            table = Base.metadata.tables[table_name]
+            return [c.name for c in table.primary_key.columns] or ["id"]
+
+        # Seed: the project row itself.
+        proj_table = Base.metadata.tables["projects"]
+        rows = (await db.execute(_select(proj_table).where(proj_table.c.id == project.id))).mappings().all()
+        for r in rows:
+            _add("projects", {k: self._serialize_value(v) for k, v in dict(r).items()})
+
+        changed = True
+        while changed:
+            changed = False
+            for table in Base.metadata.sorted_tables:
+                if table.name == "projects":
+                    continue
+                fk_filters = []
+                for col in table.columns:
+                    for fk in col.foreign_keys:
+                        ref_table = fk.column.table.name
+                        if ref_table == "users":
+                            continue  # never pull rows in via a user FK
+                        ids = included_ids.get(ref_table)
+                        if ids:
+                            fk_filters.append((col, ref_table, list(ids)))
+                for col, _ref, id_list in fk_filters:
+                    # FK columns are UUID-typed; compare as UUID where possible.
+                    coerced: List[Any] = []
+                    for i in id_list:
+                        try:
+                            coerced.append(UUID(i))
+                        except (ValueError, AttributeError):
+                            coerced.append(i)
+                    found = (
+                        await db.execute(_select(table).where(col.in_(coerced)))
+                    ).mappings().all()
+                    for r in found:
+                        row = {k: self._serialize_value(v) for k, v in dict(r).items()}
+                        # Only keep rows actually tied to this project closure:
+                        # the FK filter already guarantees that.
+                        if _add(table.name, row):
+                            changed = True
+        return {name: list(bucket.values()) for name, bucket in included.items() if bucket}
+
+    # -- full-database dump (operator DR only, NOT in per-project ZIPs) -------
+    @staticmethod
+    def dump_full_database_sql() -> str:
+        """Whole-DB pg_dump for operator disaster recovery.
+
+        Credentials go via the PGPASSWORD environment variable, never argv.
+        """
+        sync_url = (settings.DATABASE_URL_SYNC or "").strip()
+        if not sync_url.startswith(("postgresql://", "postgres://")):
+            raise RuntimeError("Full database dump requires a PostgreSQL DATABASE_URL_SYNC")
+        pg_dump_bin = shutil.which("pg_dump")
+        if not pg_dump_bin:
+            raise RuntimeError("pg_dump binary is required for PostgreSQL backups (install postgresql-client)")
+        parsed = urlparse(sync_url)
+        env = dict(os.environ)
+        if parsed.password:
+            env["PGPASSWORD"] = unquote(parsed.password)
+        argv = [
+            pg_dump_bin, "--no-owner", "--no-privileges",
+            "--host", parsed.hostname or "localhost",
+            "--port", str(parsed.port or 5432),
+            "--username", unquote(parsed.username or ""),
+            "--dbname", (parsed.path or "/").lstrip("/"),
+        ]
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=300, env=env)
+        if proc.returncode != 0:
+            raise RuntimeError(f"pg_dump failed: {proc.stderr.strip()}")
+        return proc.stdout
 
     async def backup_project(self, db: AsyncSession, project: Project) -> Dict[str, Any]:
         timelines = (
@@ -132,8 +236,12 @@ class DatabaseBackupManager:
         filename = f"project_{project.id}_{stamp}.zip"
         dest = (self.backup_dir / filename).resolve()
 
-        dump_name, dump_sql = self._dump_database_sql(project, list(timelines), list(assets))
-        dump_bytes = dump_sql.encode("utf-8")
+        scoped_rows = await self._collect_project_rows(db, project)
+        dump_name = "project_scoped_dump.json"
+        dump_bytes = json.dumps(
+            {"scope": "project", "project_id": str(project.id), "tables": scoped_rows},
+            indent=2, default=str,
+        ).encode("utf-8")
 
         checksums: Dict[str, str] = {dump_name: _sha256_bytes(dump_bytes)}
         media_entries: List[Dict[str, Any]] = []
@@ -172,7 +280,9 @@ class DatabaseBackupManager:
                 )
 
             manifest = {
-                "schema": "ai-video-director-backup-v2",
+                "schema": "ai-video-director-backup-v3",
+                "dump_scope": "project",
+                "scoped_tables": {name: len(rows) for name, rows in scoped_rows.items()},
                 "created_at": datetime.now(UTC).isoformat(),
                 "db_dump_file": dump_name,
                 "checksums": checksums,
@@ -202,6 +312,8 @@ class DatabaseBackupManager:
             "path": str(dest),
             "size_bytes": dest.stat().st_size,
             "db_dump_file": dump_name,
+            "dump_scope": "project",
+            "scoped_rows_backed_up": sum(len(r) for r in scoped_rows.values()),
             "timelines_backed_up": len(timelines),
             "media_assets_backed_up": len(media_entries),
             "created_at": manifest["created_at"],
@@ -277,7 +389,7 @@ class DatabaseBackupManager:
                 await db.execute(select(Project).where(Project.id == orig_pid))
             ).scalar_one_or_none()
         if project is None:
-            orig_pid = UUID(str(proj_meta["id"])) if proj_meta.get("id") else None
+            orig_pid = UUID(str(proj_meta["id"])) if proj_meta.get("id") else None  # type: ignore[assignment]
             project = Project(
                 id=orig_pid,
                 user_id=user_id,
@@ -349,12 +461,69 @@ class DatabaseBackupManager:
             )
             restored_timelines += 1
 
+        # Apply the project-scoped dump (Gap 2): insert rows that are missing
+        # (analysis/effects/collaboration/render/... tables the old restore
+        # silently lost), in FK order.  Legacy v2 archives carry a whole-DB
+        # dump instead; applying that would clobber other users' data, so it
+        # is explicitly NOT applied and reported as such.
+        scoped_applied = 0
+        scoped_skipped = 0
+        dump_applied = False
+        dump_note = "no scoped dump in archive"
+        dump_name = manifest.get("db_dump_file") or ""
+        if manifest.get("dump_scope") == "project" and dump_name:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                scoped = json.loads(zf.read(dump_name).decode("utf-8"))
+            from app.core.database import Base
+            import app.models  # noqa: F401
+
+            handled = {"projects", "media_assets", "timelines"}
+            for table in Base.metadata.sorted_tables:
+                if table.name in handled:
+                    continue
+                for row in scoped.get("tables", {}).get(table.name, []):
+                    values = {
+                        col.name: self._deserialize_value(col, row.get(col.name))
+                        for col in table.columns
+                        if col.name in row
+                    }
+                    if "project_id" in values and values["project_id"] is not None:
+                        values["project_id"] = project.id
+                    pk_cols = list(table.primary_key.columns)
+                    if pk_cols:
+                        cond = [c == values.get(c.name) for c in pk_cols]
+                        exists = (
+                            await db.execute(select(table).where(*cond))
+                        ).first()
+                        if exists is not None:
+                            scoped_skipped += 1
+                            continue
+                    try:
+                        async with db.begin_nested():
+                            await db.execute(table.insert().values(**values))
+                        scoped_applied += 1
+                    except Exception:
+                        # e.g. FK to a since-deleted user: skip + count, never
+                        # silently claim full restore.
+                        scoped_skipped += 1
+            dump_applied = True
+            dump_note = "project-scoped dump applied"
+        elif dump_name:
+            dump_note = (
+                "legacy whole-database dump present but NOT applied "
+                "(would clobber other projects); manifest restore only"
+            )
+
         await db.commit()
         return {
             "status": "restored",
             "project_id": str(project.id),
             "timelines_restored": restored_timelines,
             "media_assets_restored": restored_media,
+            "scoped_rows_restored": scoped_applied,
+            "scoped_rows_skipped": scoped_skipped,
+            "dump_applied": dump_applied,
+            "dump_note": dump_note,
             "backup": archive_path.name,
         }
 
