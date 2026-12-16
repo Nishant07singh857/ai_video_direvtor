@@ -1,9 +1,24 @@
 """Canonical timeline contract shared by AI, editing and rendering.
 
-The application historically accepted two shapes: a legacy top-level
-``clips`` array and the renderer-ready ``tracks[].clips[]`` shape.  Keeping
-the compatibility conversion in one small, deterministic module prevents the
-UI, render workers and AI pipeline from silently disagreeing about a timeline.
+Canonical render locations (Gap 1 — writers, preview/export resolvers and
+the FFmpeg compiler all agree on these, and nothing else is read at render):
+
+* per-clip: ``clip["properties"]`` — ``effects``, ``blend_mode``,
+  ``opacity``, ``chroma_key``/``chroma_key_color``, ``color_grading``
+  (per-clip colour), ``volume``/``pan``/``muted``, plus the mixer track
+  fields lifted by normalisation as ``track_volume``/``track_pan``/
+  ``track_muted``/``track_solo_excluded``.
+* timeline colour preset: ``timeline["color_settings"]`` (global grade the
+  compiler applies after compositing).  Per-clip colour lives in
+  ``properties.color_grading``; the two compose.
+* mixer master: ``timeline["audio_settings"]["master_volume"]`` /
+  ``master_muted``; per-track ``volume``/``pan``/``muted``/``solo`` stay on
+  the track for the UI and are lifted into each clip's properties here.
+
+Legacy top-level clip keys (``effects``, ``blend_mode``, ``opacity``,
+``chroma_key``, ``color_meta``, ``volume`` ...), legacy timeline
+``color_meta``/``clips_color``/``chromakey`` are lifted into the canonical
+locations on read — never silently dropped.
 """
 
 from __future__ import annotations
@@ -22,8 +37,86 @@ def _number(value: Any, default: float = 0.0) -> float:
         return default
     return result if result >= 0 else default
 
+# Legacy clip top-level keys whose canonical home is clip["properties"].
+_LEGACY_CLIP_PROPERTY_KEYS = (
+    "blend_mode", "opacity", "chroma_key", "chroma_key_color",
+    "volume", "pan", "muted", "solo",
+    "position_x", "position_y", "scale_x", "scale_y", "rotation",
+    "pip_parent", "fade_in", "fade_out", "eq",
+)
+_LEGACY_CLIP_COLOR_KEYS = ("color_meta", "color_settings", "color_grading", "color_correction", "color")
 
-def _normalise_clip(raw: Mapping[str, Any], cursor: float, track_type: str) -> dict[str, Any]:
+
+def _canonical_clip_properties(clip: dict[str, Any], track: Mapping[str, Any] | None,
+                               *, solo_active: bool, clip_color: Any,
+                               timeline_chromakey: Any) -> dict[str, Any]:
+    """Lift every legacy render setting on *clip* into ``properties``."""
+    props = deepcopy(clip.get("properties")) if isinstance(clip.get("properties"), Mapping) else {}
+
+    # Effects: merge legacy top-level list with canonical list, dedupe by id.
+    merged_effects: list[Any] = []
+    seen_effect_ids: set[str] = set()
+    for source_list in (props.get("effects"), clip.get("effects")):
+        if isinstance(source_list, list):
+            for eff in source_list:
+                eff_id = str(eff.get("id")) if isinstance(eff, Mapping) and eff.get("id") is not None else None
+                if eff_id is not None:
+                    if eff_id in seen_effect_ids:
+                        # Legacy copy may carry a newer enabled flag; replace.
+                        merged_effects = [e for e in merged_effects
+                                          if not (isinstance(e, Mapping) and str(e.get("id")) == eff_id)]
+                    seen_effect_ids.add(eff_id)
+                merged_effects.append(deepcopy(eff))
+    if merged_effects:
+        props["effects"] = merged_effects
+    clip.pop("effects", None)
+
+    # Scalar legacy keys: a top-level value was the last legacy write, so it wins.
+    for key in _LEGACY_CLIP_PROPERTY_KEYS:
+        if key in clip and clip[key] is not None:
+            props[key] = deepcopy(clip.pop(key))
+        else:
+            clip.pop(key, None)
+
+    # Colour: canonical per-clip home is properties.color_grading.
+    color_grading: dict[str, Any] = {}
+    for legacy in ("color_correction", "color"):
+        if isinstance(props.get(legacy), Mapping):
+            color_grading.update(deepcopy(dict(props.pop(legacy))))
+    if isinstance(props.get("color_grading"), Mapping):
+        color_grading.update(deepcopy(dict(props["color_grading"])))
+    for legacy in _LEGACY_CLIP_COLOR_KEYS:
+        if isinstance(clip.get(legacy), Mapping):
+            color_grading.update(deepcopy(dict(clip[legacy])))
+        clip.pop(legacy, None)
+    if isinstance(clip_color, Mapping):
+        color_grading.update(deepcopy(dict(clip_color)))
+    if color_grading:
+        props["color_grading"] = color_grading
+
+    # Timeline-level legacy chromakey applies to video clips lacking their own.
+    if (isinstance(timeline_chromakey, Mapping) and timeline_chromakey.get("enabled", True)
+            and "chroma_key" not in props and str(clip.get("type") or "video") == "video"):
+        props["chroma_key"] = {k: deepcopy(v) for k, v in timeline_chromakey.items() if k != "enabled"}
+
+    # Mixer track fields -> clip properties the compiler's amix/volume reads.
+    if track is not None:
+        if track.get("volume") is not None:
+            props["track_volume"] = track["volume"]
+        if track.get("pan") is not None:
+            props["track_pan"] = track["pan"]
+        if track.get("muted") is not None:
+            props["track_muted"] = bool(track["muted"])
+        if solo_active and not track.get("solo"):
+            props["track_solo_excluded"] = True
+        else:
+            props.pop("track_solo_excluded", None)
+    return props
+
+
+def _normalise_clip(raw: Mapping[str, Any], cursor: float, track_type: str,
+                    track: Mapping[str, Any] | None = None, *, solo_active: bool = False,
+                    clip_color: Any = None, timeline_chromakey: Any = None) -> dict[str, Any]:
     clip = deepcopy(dict(raw))
     source = deepcopy(clip.get("source") or {})
 
@@ -66,7 +159,10 @@ def _normalise_clip(raw: Mapping[str, Any], cursor: float, track_type: str) -> d
     clip["timeline_duration"] = duration
     clip["timeline_end"] = start + duration
     clip["sequence_order"] = int(clip.get("sequence_order", 0) or 0)
-    clip["properties"] = deepcopy(clip.get("properties") or {})
+    clip["properties"] = _canonical_clip_properties(
+        clip, track, solo_active=solo_active, clip_color=clip_color,
+        timeline_chromakey=timeline_chromakey,
+    )
     return clip
 
 
@@ -80,7 +176,20 @@ def normalize_timeline(timeline_json: Mapping[str, Any] | None) -> dict[str, Any
     """
 
     data = deepcopy(dict(timeline_json or {}))
+    # Legacy timeline colour preset -> canonical color_settings (never dropped).
+    legacy_color_meta = data.pop("color_meta", None)
+    if isinstance(legacy_color_meta, Mapping):
+        merged_color = dict(legacy_color_meta)
+        if isinstance(data.get("color_settings"), Mapping):
+            merged_color.update(data["color_settings"])
+        data["color_settings"] = merged_color
+    clips_color = data.pop("clips_color", None)
+    clips_color = clips_color if isinstance(clips_color, Mapping) else {}
+    timeline_chromakey = data.pop("chromakey", None)
     raw_tracks = data.get("tracks")
+    solo_active = isinstance(raw_tracks, list) and any(
+        isinstance(t, Mapping) and t.get("solo") and str(t.get("type") or "audio") == "audio" for t in raw_tracks
+    )
     tracks: list[dict[str, Any]] = []
 
     if isinstance(raw_tracks, list) and raw_tracks:
@@ -95,7 +204,12 @@ def normalize_timeline(timeline_json: Mapping[str, Any] | None) -> dict[str, Any
                 for raw_clip in raw_clips:
                     if not isinstance(raw_clip, Mapping):
                         continue
-                    clip = _normalise_clip(raw_clip, cursor, track_type)
+                    clip = _normalise_clip(
+                        raw_clip, cursor, track_type, raw_track,
+                        solo_active=solo_active,
+                        clip_color=clips_color.get(str(raw_clip.get("id"))),
+                        timeline_chromakey=timeline_chromakey,
+                    )
                     clips.append(clip)
                     cursor = max(cursor, clip["timeline_end"])
             track = deepcopy(dict(raw_track))
@@ -112,7 +226,11 @@ def normalize_timeline(timeline_json: Mapping[str, Any] | None) -> dict[str, Any
             for raw_clip in legacy_clips:
                 if not isinstance(raw_clip, Mapping):
                     continue
-                clip = _normalise_clip(raw_clip, cursor, "video")
+                clip = _normalise_clip(
+                    raw_clip, cursor, "video",
+                    clip_color=clips_color.get(str(raw_clip.get("id"))),
+                    timeline_chromakey=timeline_chromakey,
+                )
                 clips.append(clip)
                 cursor = max(cursor, clip["timeline_end"])
         tracks.append({"id": "video-1", "type": "video", "track_index": 0, "clips": clips})

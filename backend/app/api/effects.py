@@ -10,6 +10,7 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+import copy
 import io
 import os
 import uuid
@@ -68,6 +69,32 @@ def _effect_to_dict(effect: Effect) -> Dict[str, Any]:
     }
 
 
+def _clip_effects(clip: Dict[str, Any]) -> list:
+    """Canonical effects list: clip["properties"]["effects"].
+
+    Legacy top-level clip["effects"] entries are merged in (dedupe by id)
+    and the legacy key removed, so the compiler — which reads only
+    properties — always sees every stored effect.
+    """
+    props = clip.get("properties") if isinstance(clip.get("properties"), dict) else {}
+    props = dict(props)
+    merged: list = []
+    seen: set = set()
+    for source in (props.get("effects"), clip.get("effects")):
+        if isinstance(source, list):
+            for eff in source:
+                eff_id = str(eff.get("id")) if isinstance(eff, dict) and eff.get("id") is not None else None
+                if eff_id is not None:
+                    if eff_id in seen:
+                        merged = [e for e in merged if not (isinstance(e, dict) and str(e.get("id")) == eff_id)]
+                    seen.add(eff_id)
+                merged.append(eff)
+    props["effects"] = merged
+    clip["properties"] = props
+    clip.pop("effects", None)
+    return merged
+
+
 def effects_to_ffmpeg_filters(effects: list) -> str:
     """
     Convert a list of Effect models or effect dicts into an FFmpeg video filter chain string.
@@ -120,6 +147,8 @@ def effects_to_ffmpeg_filters(effects: list) -> str:
         elif etype == "glow":
             sigma = int(val * 10) if val <= 1.0 else int(val)
             filters.append(f"gblur=sigma={sigma}:steps=2")
+        elif etype == "stabilize":
+            filters.append("deshake")
         elif etype == "speed_ramp":
             factor = params.get("factor", val)
             filters.append(f"setpts={factor}*PTS")
@@ -273,7 +302,7 @@ async def apply_effect(
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported effect_type '{body.effect_type}'. Supported: blur, sharpen, vignette, glow, film_grain, speed_ramp",
+            detail=f"Unsupported effect_type '{body.effect_type}'. Supported: blur, sharpen, vignette, glow, film_grain, speed_ramp, stabilize",
         ) from exc
 
     timeline = await _find_timeline(body.timeline_id, body.clip_id, db, user_id=current_user.id)
@@ -296,6 +325,7 @@ async def apply_effect(
             EffectType.GLOW: 10.0,
             EffectType.FILM_GRAIN: 20.0,
             EffectType.SPEED_RAMP: 1.0,
+            EffectType.STABILIZE: 1.0,
         }
         params["intensity"] = defaults.get(etype, 1.0)
 
@@ -313,19 +343,19 @@ async def apply_effect(
 
     # Synchronize into timeline_json clip properties
     if timeline.timeline_json:
-        timeline_dict = dict(timeline.timeline_json)
+        timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
         updated = False
         for track in timeline_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(body.clip_id):
-                    clip_effects = list(clip.get("effects") or [])
+                    clip_effects = _clip_effects(clip)
                     clip_effects.append({
                         "id": str(new_effect.id),
                         "type": etype.value,
                         "intensity": params.get("intensity"),
+                        "enabled": True,
                         "params": params,
                     })
-                    clip["effects"] = clip_effects
                     updated = True
         if updated:
             timeline.timeline_json = timeline_dict
@@ -519,12 +549,12 @@ async def toggle_effect(
         tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_id))
         timeline = tl_res.scalar_one_or_none()
         if timeline and timeline.timeline_json:
-            timeline_dict = dict(timeline.timeline_json)
+            timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
             updated = False
             for track in timeline_dict.get("tracks", []):
                 for clip in track.get("clips", []):
                     if str(clip.get("id")) == str(clip_id):
-                        clip_effects = list(clip.get("effects") or [])
+                        clip_effects = _clip_effects(clip)
                         for ce in clip_effects:
                             if str(ce.get("id")) == str(effect_id):
                                 ce["enabled"] = new_enabled
@@ -583,15 +613,15 @@ async def delete_effect(
     tl_res = await db.execute(select(Timeline).where(Timeline.id == tl_id))
     timeline = tl_res.scalar_one_or_none()
     if timeline and timeline.timeline_json:
-        timeline_dict = dict(timeline.timeline_json)
+        timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
         updated = False
         for track in timeline_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
-                    clip_effects = list(clip.get("effects") or [])
+                    clip_effects = _clip_effects(clip)
                     new_effects = [e for e in clip_effects if str(e.get("id")) != str(effect_id)]
                     if len(new_effects) != len(clip_effects):
-                        clip["effects"] = new_effects
+                        clip["properties"]["effects"] = new_effects
                         updated = True
         if updated:
             timeline.timeline_json = timeline_dict
@@ -637,7 +667,7 @@ async def add_clip_transition(
     updated_clip = None
 
     for tl in timelines:
-        tl_dict = dict(tl.timeline_json or {})
+        tl_dict = copy.deepcopy(dict(tl.timeline_json or {}))
         for track in tl_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(body.clip_id):

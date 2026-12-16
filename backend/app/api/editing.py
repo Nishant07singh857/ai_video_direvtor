@@ -110,6 +110,33 @@ def apply_edit_to_timeline(
     updated_json["duration"] = updated_json["total_duration"]
     return updated_json
 
+async def _record_undo_snapshot(db, *, project_id, timeline_id, operation_type,
+                                target_item_id, before_snapshot, parameters=None):
+    """Enter an edit into the undo system with its pre-edit snapshot.
+
+    Undo scope (Gap 1): /edits operations (trim/split/delete/move/add and
+    JSON patch), advanced trim, clip PATCH and timeline PATCH all record a
+    snapshot here, so POST .../undo can restore any of them. An edit row
+    without a snapshot (legacy) makes undo fail visibly with 409 instead of
+    silently succeeding.
+    """
+    result = await db.execute(
+        select(func.max(EditOperation.sequence_order)).where(
+            EditOperation.timeline_id == timeline_id)
+    )
+    max_seq = result.scalar() or 0
+    edit_op = EditOperation(
+        project_id=project_id,
+        timeline_id=timeline_id,
+        target_item_id=target_item_id,
+        operation_type=operation_type,
+        parameters={**(parameters or {}), "__before_timeline": copy.deepcopy(before_snapshot)},
+        sequence_order=max_seq + 1,
+    )
+    db.add(edit_op)
+    return edit_op
+
+
 async def get_timeline(
     timeline_id: uuid.UUID,
     project: Project = Depends(get_project),
@@ -180,6 +207,7 @@ async def update_timeline(
                 detail="Timeline changed since it was loaded. Refresh before saving.",
             )
 
+    before_snapshot = copy.deepcopy(timeline.timeline_json or {})
     current_json = dict(timeline.timeline_json or {})
     current_json.update(data)
     canonical_json = normalize_timeline(current_json)
@@ -207,6 +235,11 @@ async def update_timeline(
             update(RenderCache)
             .where(RenderCache.timeline_id == timeline.id)
             .values(is_valid=False)
+        )
+        await _record_undo_snapshot(
+            db, project_id=project.id, timeline_id=timeline.id,
+            operation_type=EditOperationType.MOVE, target_item_id=None,
+            before_snapshot=before_snapshot, parameters={"kind": "timeline_patch"},
         )
         await db.commit()
         timeline = await db.get(Timeline, timeline.id)
@@ -345,6 +378,7 @@ async def advanced_trim_endpoint(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    before_snapshot = copy.deepcopy(timeline.timeline_json or {})
     updated_json = apply_advanced_trim(
         timeline.timeline_json,
         mode=body.mode,
@@ -357,6 +391,13 @@ async def advanced_trim_endpoint(
     timeline.version_number += 1
     await db.execute(
         update(RenderCache).where(RenderCache.timeline_id == timeline.id).values(is_valid=False)
+    )
+    await _record_undo_snapshot(
+        db, project_id=project.id, timeline_id=timeline.id,
+        operation_type=EditOperationType.TRIM, target_item_id=body.clip_id,
+        before_snapshot=before_snapshot,
+        parameters={"kind": "trim_advanced", "mode": body.mode,
+                    "delta_seconds": body.delta_seconds, "edge": body.edge},
     )
     await db.commit()
     await db.refresh(timeline)
@@ -529,6 +570,7 @@ async def patch_timeline_clip(
     if not timeline:
         raise HTTPException(status_code=404, detail="Timeline not found")
 
+    before_snapshot = copy.deepcopy(timeline.timeline_json or {})
     timeline_dict = copy.deepcopy(dict(timeline.timeline_json or {}))
     tracks = list(timeline_dict.get("tracks", []))
 
@@ -547,9 +589,22 @@ async def patch_timeline_clip(
         raise HTTPException(status_code=404, detail=f"Clip with id '{clip_id}' not found")
 
     from sqlalchemy.orm.attributes import flag_modified
+    # Canonicalise so e.g. a top-level volume patch lands in properties,
+    # where the render compiler reads it.
+    timeline_dict = normalize_timeline(timeline_dict)
+    for track in timeline_dict.get("tracks", []):
+        for clip in track.get("clips", []):
+            if str(clip.get("id")) == str(clip_id):
+                found_clip = clip
     timeline.timeline_json = timeline_dict
+    timeline.total_duration = float(timeline_dict.get("total_duration", 0.0))
     timeline.version_number += 1
     flag_modified(timeline, "timeline_json")
+    await _record_undo_snapshot(
+        db, project_id=timeline.project_id, timeline_id=timeline.id,
+        operation_type=EditOperationType.MOVE, target_item_id=str(clip_id),
+        before_snapshot=before_snapshot, parameters={"kind": "clip_patch"},
+    )
 
     await db.commit()
     await db.refresh(timeline)
@@ -711,12 +766,19 @@ async def undo_last_edit(
         )
         
     params = dict(last_edit.parameters or {})
-    if "__before_timeline" in params and isinstance(params["__before_timeline"], dict):
-        restored_json = copy.deepcopy(params["__before_timeline"])
-        timeline.timeline_json = restored_json
-        timeline.total_duration = float(restored_json.get("total_duration", 0.0))
-        from sqlalchemy.orm.attributes import flag_modified
-        flag_modified(timeline, "timeline_json")
+    if not isinstance(params.get("__before_timeline"), dict):
+        # Never silent-success: without a snapshot this edit cannot be
+        # undone. Leave it un-undone and the timeline untouched.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(f"Edit operation {last_edit.id} has no undo snapshot "
+                    "and cannot be undone"),
+        )
+    restored_json = copy.deepcopy(params["__before_timeline"])
+    timeline.timeline_json = restored_json
+    timeline.total_duration = float(restored_json.get("total_duration", 0.0))
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(timeline, "timeline_json")
 
     last_edit.is_undone = True
     timeline.version_number += 1

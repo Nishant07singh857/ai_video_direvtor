@@ -2,12 +2,17 @@
 Color Grading Service — Phase 12
 Provides LUT preset library, preset application, and AI-driven preset suggestions.
 
-Color settings are stored inside timeline_json["color_meta"] so no schema migration
-is required for the existing Timeline model.
+Canonical storage (Gap 1): a timeline preset is stored in
+timeline_json["color_settings"] — the global grade the FFmpeg compiler
+applies — and per-clip settings in clip["properties"]["color_grading"].
+Legacy timeline_json["color_meta"] / ["clips_color"] are migrated into those
+locations on write and lifted on read by core.timeline.normalize_timeline.
+No schema migration is required for the existing Timeline model.
 """
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict, Optional
 from uuid import UUID
 
@@ -84,7 +89,9 @@ async def apply_color_preset(
     """
     Apply a named LUT preset to a Timeline.
 
-    Color settings are persisted inside timeline_json["color_meta"].
+    Color settings are persisted in timeline_json["color_settings"]
+    (canonical; legacy "color_meta" is migrated and removed). The response
+    keeps a "color_meta" alias of the same dict for API compatibility.
     Returns a dict summarising the updated timeline.
 
     Raises:
@@ -102,17 +109,18 @@ async def apply_color_preset(
     if not timeline:
         raise ValueError(f"Timeline {timeline_id} not found")
 
-    # Merge preset into timeline_json["color_meta"]
+    # Merge preset into canonical timeline_json["color_settings"]
     preset_values = {
         k: v
         for k, v in BUILTIN_LUTS[preset_name].items()
         if k not in ("description", "icon")
     }
-    timeline_json: Dict[str, Any] = dict(timeline.timeline_json or {})
-    existing_meta: Dict[str, Any] = dict(timeline_json.get("color_meta") or {})
+    timeline_json: Dict[str, Any] = copy.deepcopy(dict(timeline.timeline_json or {}))
+    existing_meta: Dict[str, Any] = dict(timeline_json.pop("color_meta", None) or {})
+    existing_meta.update(dict(timeline_json.get("color_settings") or {}))
     existing_meta.update(preset_values)
     existing_meta["active_preset"] = preset_name
-    timeline_json["color_meta"] = existing_meta
+    timeline_json["color_settings"] = existing_meta
 
     timeline.timeline_json = timeline_json
     await db.commit()
@@ -121,7 +129,8 @@ async def apply_color_preset(
     return {
         "timeline_id": str(timeline.id),
         "preset_applied": preset_name,
-        "color_meta": existing_meta,
+        "color_settings": existing_meta,
+        "color_meta": existing_meta,  # compat alias; canonical key above
     }
 
 
@@ -169,9 +178,12 @@ async def apply_clip_color_settings(
     db: AsyncSession,
 ) -> Dict[str, Any]:
     """
-    Apply per-clip colour settings into timeline_json["clips_color"][clip_id].
+    Apply per-clip colour settings into clip["properties"]["color_grading"]
+    (canonical location the compiler reads). Legacy clips_color entries for
+    the clip are migrated in and removed.
 
-    Returns a summary dict.
+    Returns a summary dict. Raises ValueError if the clip is not on the
+    timeline — settings are never stored where render cannot see them.
     """
     result = await db.execute(
         select(Timeline).where(Timeline.id == UUID(str(timeline_id)))
@@ -180,10 +192,29 @@ async def apply_clip_color_settings(
     if not timeline:
         raise ValueError(f"Timeline {timeline_id} not found")
 
-    timeline_json: Dict[str, Any] = dict(timeline.timeline_json or {})
+    timeline_json: Dict[str, Any] = copy.deepcopy(dict(timeline.timeline_json or {}))
     clips_color: Dict[str, Any] = dict(timeline_json.get("clips_color") or {})
-    clips_color[clip_id] = settings
-    timeline_json["clips_color"] = clips_color
+    legacy = clips_color.pop(clip_id, None)
+    if clips_color:
+        timeline_json["clips_color"] = clips_color
+    else:
+        timeline_json.pop("clips_color", None)
+    found = False
+    for track in timeline_json.get("tracks", []):
+        for clip in track.get("clips", []) if isinstance(track, dict) else []:
+            if isinstance(clip, dict) and str(clip.get("id")) == str(clip_id):
+                props = dict(clip.get("properties") or {}) if isinstance(clip.get("properties"), dict) else {}
+                grading: Dict[str, Any] = {}
+                if isinstance(legacy, dict):
+                    grading.update(legacy)
+                if isinstance(props.get("color_grading"), dict):
+                    grading.update(props["color_grading"])
+                grading.update(settings)
+                props["color_grading"] = grading
+                clip["properties"] = props
+                found = True
+    if not found:
+        raise ValueError(f"Clip {clip_id} not found on timeline {timeline_id}")
 
     timeline.timeline_json = timeline_json
     await db.commit()
