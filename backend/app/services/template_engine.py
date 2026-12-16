@@ -89,7 +89,7 @@ class TemplateEngine:
     def _score_media_for_slot(media: Dict[str, Any], slot: Dict[str, Any]) -> float:
         """Score how well a media item fits a template slot.
 
-        Scoring factors (mock):
+        Scoring factors (deterministic rule-based, not a learned model):
           - Duration closeness (0-0.5 range)
           - Theme keyword match (0 or 0.5)
         """
@@ -122,7 +122,12 @@ class TemplateEngine:
         for assignment in assignments:
             slot = assignment["slot"]
             media = assignment["media"]
-            slot_dur = slot.get("duration", 3.0)
+            if not slot.get("duration"):
+                raise ValueError(
+                    f"Template slot {slot.get('slot_index')} has no real duration; "
+                    "refusing to invent a fixed-duration slot"
+                )
+            slot_dur = slot["duration"]
             if media and media.get("duration"):
                 slot_dur = min(float(slot_dur), float(media["duration"]))
             slot_dur = max(0.05, float(slot_dur))

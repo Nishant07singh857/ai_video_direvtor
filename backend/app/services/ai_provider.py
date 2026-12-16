@@ -46,12 +46,14 @@ class ConfiguredAIProvider(AIProvider):
             "model": settings.LLM_MODEL or "default-local",
             "vision_engine": "pillow_histogram",
             "audio_probe": "ffprobe" if shutil.which("ffprobe") else "unavailable",
+            # This provider probes audio metadata only; it does not transcribe.
+            "transcription": "unavailable",
         }
 
     async def generate_text(self, prompt: str, **kwargs) -> str:
         clean = (prompt or "").strip()
         if not clean:
-            return ""
+            raise RuntimeError("prompt must not be empty")
         if settings.LLM_ENABLED and settings.LLM_API_URL:
             from app.services.swarm_orchestrator import BaseVideoAgent
             resp = await BaseVideoAgent().call_llm(clean)
@@ -112,7 +114,12 @@ class ConfiguredAIProvider(AIProvider):
                 "duration_seconds": None,
                 "sample_rate": None,
                 "channels": None,
-                "transcript": "",
+                "transcript": None,
+                "transcription_status": "unavailable",
+                "transcription_error": (
+                    "transcription_unavailable: audio file not found and no "
+                    "speech-to-text engine is wired into this provider"
+                ),
             }
 
         duration: Optional[float] = None
@@ -156,5 +163,11 @@ class ConfiguredAIProvider(AIProvider):
             "duration_seconds": duration,
             "sample_rate": sample_rate,
             "channels": channels,
-            "transcript": "",
+            # ffprobe metadata only -- never present an empty string as a transcript.
+            "transcript": None,
+            "transcription_status": "unavailable",
+            "transcription_error": (
+                "transcription_unavailable: no speech-to-text engine is wired "
+                "into this provider; audio metadata probe only"
+            ),
         }

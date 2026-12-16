@@ -1,4 +1,10 @@
-"""Model Training & Model Registry Service (Phase 27): Real NumPy Ridge Trainer & Governance."""
+"""Model Training & Model Registry Service (Phase 27): NumPy Ridge trainer.
+
+Honesty contract: training uses ONLY rows with a real label
+(``target_score``/``quality_score``/``label``). Unlabelled rows are
+excluded and counted; they are never given a synthesised target. Fewer
+than ``MIN_REAL_LABELLED_ROWS`` labelled rows is a 400, not a model.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.learning import AIErrorEvent, ModelRegistry, ModelStatus
+
+MIN_REAL_LABELLED_ROWS = 5
 
 FEATURE_NAMES = (
     "clip_count",
@@ -42,8 +50,8 @@ class ModelTrainer:
         return root
 
     @staticmethod
-    def _featurize_sample(raw: Dict[str, Any]) -> Tuple[List[float], float]:
-        features = [
+    def _features(raw: Dict[str, Any]) -> List[float]:
+        return [
             min(float(raw.get("clip_count", 6.0)), 100.0) / 100.0,
             min(float(raw.get("avg_shot_duration", 2.5)), 30.0) / 30.0,
             max(0.0, min(float(raw.get("motion_score", 0.5)), 1.0)),
@@ -51,18 +59,31 @@ class ModelTrainer:
             max(0.0, min(float(raw.get("pacing_variance", 0.25)), 1.0)),
             max(0.0, min(float(raw.get("error_penalty", 0.1)), 1.0)),
         ]
+
+    @staticmethod
+    def _real_label(raw: Dict[str, Any]) -> Optional[float]:
+        """Return the row's real label, or None if unlabelled/invalid.
+
+        A missing or non-numeric target is NOT replaced with a heuristic:
+        the caller excludes and counts such rows.
+        """
         target = raw.get("target_score", raw.get("quality_score", raw.get("label")))
-        if target is None:
-            # Synthesize bounded supervision signal from heuristic quality & error penalty
-            target = (
-                0.78
-                - 0.35 * features[5]
-                + 0.12 * features[2]
-                + 0.08 * features[3]
-                - 0.1 * abs(features[1] - 0.1)
-            )
-        label = max(0.0, min(1.0, float(target)))
-        return features, label
+        if target is None or isinstance(target, bool):
+            return None
+        try:
+            value = float(target)
+        except (TypeError, ValueError):
+            return None
+        if value != value or value in (float("inf"), float("-inf")):
+            return None
+        return max(0.0, min(1.0, value))
+
+    @classmethod
+    def _featurize_sample(cls, raw: Dict[str, Any]) -> Tuple[List[float], float]:
+        label = cls._real_label(raw)
+        if label is None:
+            raise ValueError("unlabelled training row: no real target_score/quality_score/label")
+        return cls._features(raw), label
 
     async def _load_and_clean_records(
         self,
@@ -99,38 +120,38 @@ class ModelTrainer:
                         malformed += 1
 
         data_source = "jsonl"
-        if len(cleaned) < 5:
+        # Error events carry no quality label, so they are counted as
+        # unlabelled and excluded -- never turned into synthetic targets.
+        unlabelled_error_events = 0
+        labelled_so_far = sum(1 for r in cleaned if self._real_label(r) is not None)
+        if labelled_so_far < MIN_REAL_LABELLED_ROWS:
             err_rows = (
                 await db.execute(select(AIErrorEvent).order_by(AIErrorEvent.created_at.desc()).limit(50))
             ).scalars().all()
-            for ev in err_rows:
-                sev = getattr(ev.severity, "value", str(ev.severity or "INFO")).upper()
-                penalty_map = {"INFO": 0.05, "LOW": 0.15, "MEDIUM": 0.35, "HIGH": 0.65, "CRITICAL": 0.9}
-                ctx = ev.input_context or {}
-                cleaned.append({
-                    "clip_count": ctx.get("clip_count", 6),
-                    "avg_shot_duration": ctx.get("avg_shot_duration", 2.5),
-                    "motion_score": ctx.get("motion_score", 0.55),
-                    "audio_energy": ctx.get("audio_energy", 0.5),
-                    "pacing_variance": ctx.get("pacing_variance", 0.2),
-                    "error_penalty": penalty_map.get(sev, 0.2),
-                })
-            if err_rows and not any(fp.is_file() for fp in files):
-                data_source = "error_events"
+            unlabelled_error_events = len(err_rows)
 
-        if len(cleaned) < 5:
+        labelled = [r for r in cleaned if self._real_label(r) is not None]
+        excluded_unlabelled = (len(cleaned) - len(labelled)) + unlabelled_error_events
+        if len(labelled) < MIN_REAL_LABELLED_ROWS:
             raise HTTPException(
                 status_code=400,
-                detail="Insufficient real training samples: provide at least 5 records in dataset JSONL or resolved AI error events",
+                detail=(
+                    "Insufficient real training samples (insufficient real training data): "
+                    f"{len(labelled)} labelled row(s), {excluded_unlabelled} unlabelled row(s) excluded, "
+                    f"minimum {MIN_REAL_LABELLED_ROWS} labelled rows required "
+                    "(target_score/quality_score/label); unlabelled rows are never given synthetic targets"
+                ),
             )
 
         stats = {
             "files_scanned": len([p for p in files if p.is_file()]),
-            "valid_records": len(cleaned),
+            "valid_records": len(labelled),
+            "labelled_records": len(labelled),
+            "excluded_unlabelled_records": excluded_unlabelled,
             "malformed_records": malformed,
             "data_source": data_source,
         }
-        return cleaned, stats
+        return labelled, stats
 
     def _train_ridge_model(
         self,
@@ -359,7 +380,7 @@ class ModelTrainer:
         if not artifact or not Path(artifact).is_file():
             raise HTTPException(status_code=404, detail="Model weight artifact file missing")
 
-        vec, _ = self._featurize_sample(features)
+        vec = self._features(features)
         with np.load(artifact) as data:
             weights = data["weights"]
             bias = float(data["bias"][0])

@@ -669,9 +669,9 @@ export async function styleByMood(projectId: string, mood: string): Promise<{ mo
 
 // AI Critic API helpers
 export async function getAICriticAnalysis(projectId: string): Promise<{
-  score: number;
+  score: number | null;
   issues: { description: string; severity: 'low'|'medium'|'high'; clip_id?: string }[];
-  overall_grade: string;
+  overall_grade: string | null;
 }> {
   const res = await fetchWithAuth(`/api/v1/ai-critic/analyze/${projectId}`);
   if (!res.ok) {
@@ -683,7 +683,8 @@ export async function getAICriticAnalysis(projectId: string): Promise<{
     });
     if (postRes.ok) {
       const data = await postRes.json();
-      const score = data.score ?? 85;
+      // No invented score: a missing backend score stays null ("no score").
+      const score = typeof data.score === 'number' ? data.score : null;
       return {
         score,
         issues: (data.issues || []).map((i: any) => ({
@@ -691,7 +692,7 @@ export async function getAICriticAnalysis(projectId: string): Promise<{
           severity: (i.severity?.toLowerCase() || 'medium') as 'low'|'medium'|'high',
           clip_id: i.clip_id,
         })),
-        overall_grade: score >= 80 ? 'A' : score >= 60 ? 'B' : 'C',
+        overall_grade: score === null ? null : score >= 80 ? 'A' : score >= 60 ? 'B' : 'C',
       };
     }
     let msg = `getAICriticAnalysis failed (${res.status})`;
@@ -703,7 +704,12 @@ export async function getAICriticAnalysis(projectId: string): Promise<{
     }
     throw new Error(msg);
   }
-  return res.json();
+  const data = await res.json();
+  return {
+    ...data,
+    score: typeof data.score === 'number' ? data.score : null,
+    overall_grade: typeof data.score === 'number' ? (data.overall_grade ?? null) : null,
+  };
 }
 
 // Speed Ramp API (Phase 19)

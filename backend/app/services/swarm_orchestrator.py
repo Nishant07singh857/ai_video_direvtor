@@ -235,12 +235,15 @@ class AudioIntelligenceAgent(BaseVideoAgent):
         corrections = learning_engine.get_recent_corrections(limit=3) if learning_engine else []
         correction_context = learning_engine.generate_correction_prompt(corrections) if learning_engine else ""
         
-        prompt = f"Analyze transcript, speakers, and emotions based on metadata. Return JSON with keys 'transcript', 'keywords', and 'emotions'. Metadata: {json.dumps(message.metadata)}"
+        prompt = f"Suggest keywords and emotions based on metadata only (you cannot hear audio or transcribe). Return JSON with keys 'keywords' and 'emotions'. Metadata: {json.dumps(message.metadata)}"
         if correction_context:
             prompt = f"{correction_context}\n\n{prompt}"
             
         result = await self.call_llm(prompt)
-        message.metadata["transcript"] = result.get("transcript", "")
+        # The LLM only sees metadata, not audio: it cannot transcribe.
+        # Any "transcript" it returns would be invented, so discard it.
+        message.metadata["transcript"] = None
+        message.metadata["transcription_status"] = "unavailable"
         message.metadata["keywords"] = result.get("keywords", [])
         message.metadata["emotions"] = result.get("emotions", [])
         return message
@@ -267,25 +270,47 @@ class MasterStoryEditorAgent(BaseVideoAgent):
             prompt = f"{correction_context}\n\n{prompt}"
             
         result = await self.call_llm(prompt)
-        selected_clips = result.get("selected_clips", [])
-        
-        # If LLM returned mock or empty clips, derive intelligent clips from real Computer Vision shots
-        if not selected_clips and vis_data.get("shots"):
-            real_shots = vis_data["shots"]
-            selected_clips = []
-            for s in real_shots:
-                if s.get("sharpness_label") != "blurry":
-                    selected_clips.append({
-                        "start": s.get("start_time", 0.0),
-                        "end": s.get("end_time", 5.0),
-                        "type": s.get("shot_type", "A-ROLL"),
-                        "smart_crop_x": s.get("smart_crop_center_x", 0.5),
-                        "reason": f"{s.get('shot_type')} shot ({s.get('sharpness_label')}, {s.get('faces_detected')} faces)"
-                    })
-        elif not selected_clips:
-            selected_clips = [{"start": 0, "end": 5, "reason": "intro"}]
+        raw_clips = result.get("selected_clips") or []
+        selected_clips = []
+        for clip in raw_clips:
+            if not isinstance(clip, dict):
+                continue
+            try:
+                start, end = float(clip["start"]), float(clip["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if end > start >= 0:
+                selected_clips.append({**clip, "start": start, "end": end})
 
-        message.metadata["narrative_arc"] = result.get("narrative_arc", {"setup": "intro", "climax": "core"})
+        # Empty/invalid LLM selection: derive clips only from real CV shots
+        # with real timings. Otherwise fail visibly -- never invent an
+        # {"start": 0, "end": 5, "reason": "intro"} clip.
+        if not selected_clips and vis_data.get("shots"):
+            for shot in vis_data["shots"]:
+                if shot.get("sharpness_label") == "blurry":
+                    continue
+                try:
+                    start, end = float(shot["start_time"]), float(shot["end_time"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if end <= start:
+                    continue
+                selected_clips.append({
+                    "start": start,
+                    "end": end,
+                    "type": shot.get("shot_type", "A-ROLL"),
+                    "smart_crop_x": shot.get("smart_crop_center_x", 0.5),
+                    "reason": f"{shot.get('shot_type')} shot ({shot.get('sharpness_label')}, {shot.get('faces_detected')} faces)",
+                    "source": "computer_vision_shots",
+                })
+        if not selected_clips:
+            raise RuntimeError(
+                "swarm_no_clips: LLM returned no valid selected_clips and no "
+                "usable computer-vision shots are available; refusing to "
+                "invent a fallback intro clip"
+            )
+
+        message.metadata["narrative_arc"] = result.get("narrative_arc")
         message.metadata["selected_clips"] = selected_clips
         # Keep the swarm's decision state in the same canonical shape used by
         # the editor and renderer.  These clips intentionally remain
@@ -349,10 +374,12 @@ class SwarmOrchestrator:
                 "agent": agent.__class__.__name__,
                 "metadata_keys": list(current_state.metadata.keys()),
             }
+            last_exc: Exception = RuntimeError(f"{task_name} failed")
             for attempt in range(retries + 1):
                 try:
                     return await agent.process(current_state)
                 except Exception as exc:
+                    last_exc = exc
                     logger.error(f"Error in agent step {task_name} (attempt {attempt + 1}/{retries + 1}): {exc}")
                     if learning_engine:
                         try:
@@ -366,34 +393,39 @@ class SwarmOrchestrator:
                     if attempt < retries:
                         await asyncio.sleep(1)
             
-            # Graceful fallback: do not crash the pipeline if an agent step fails, preserve whatever state we have
-            logger.warning(f"Agent {task_name} failed all retries; applying graceful fallback state.")
-            if 'agents_failed' not in current_state.metadata:
-                current_state.metadata['agents_failed'] = []
-            current_state.metadata['agents_failed'].append(task_name)
-            
-            # Graceful degradation when LLM step fails: derive from real visual CV shots if present, never fabricate canned clips
-            logger.warning(f"Agent {task_name} failed all retries; preserving only verified analysis data.")
-            if 'agents_failed' not in current_state.metadata:
-                current_state.metadata['agents_failed'] = []
-            current_state.metadata['agents_failed'].append(task_name)
+            # Visible degradation: record the failure in the returned state.
+            # Only verified analysis data is preserved; no canned clips and
+            # no empty-string transcript are substituted for a failure.
+            logger.warning(f"Agent {task_name} failed all retries; recording visible error.")
+            failed = current_state.metadata.setdefault('agents_failed', [])
+            if task_name not in failed:
+                failed.append(task_name)
+            errors = current_state.metadata.setdefault('agent_errors', [])
+            errors.append({"agent": task_name, "error": str(last_exc)})
 
             if isinstance(agent, AudioIntelligenceAgent):
-                current_state.metadata.setdefault("transcript", "")
+                current_state.metadata.setdefault("transcript", None)
+                current_state.metadata.setdefault("transcription_status", "unavailable")
                 current_state.metadata.setdefault("keywords", [])
                 current_state.metadata.setdefault("emotions", [])
             elif isinstance(agent, MasterStoryEditorAgent):
                 vis_shots = (current_state.metadata.get("visual_analysis") or {}).get("shots") or []
-                derived_clips = [
-                    {
-                        "start": s.get("start_time", 0.0),
-                        "end": s.get("end_time", 5.0),
-                        "type": s.get("shot_type", "A-ROLL"),
-                        "reason": "Derived from visual sharpness analysis (LLM unavailable)",
-                    }
-                    for s in vis_shots
-                    if s.get("sharpness_label") != "blurry"
-                ]
+                derived_clips = []
+                for shot in vis_shots:
+                    if shot.get("sharpness_label") == "blurry":
+                        continue
+                    try:
+                        start, end = float(shot["start_time"]), float(shot["end_time"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if end > start:
+                        derived_clips.append({
+                            "start": start,
+                            "end": end,
+                            "type": shot.get("shot_type", "A-ROLL"),
+                            "reason": "Derived from visual sharpness analysis (LLM unavailable)",
+                            "source": "computer_vision_shots",
+                        })
                 current_state.metadata.setdefault("selected_clips", derived_clips)
                 current_state.timeline_state = normalize_timeline({
                     **current_state.timeline_state,
@@ -428,5 +460,18 @@ class SwarmOrchestrator:
             state.timeline_state["b_roll_count"] = state.metadata.get("b_roll_count", 0)
             state.timeline_state["overall_quality"] = state.metadata.get("overall_quality", "high")
 
+        if state.metadata.get("agents_failed"):
+            clips = [
+                c for t in state.timeline_state.get("tracks", [])
+                for c in t.get("clips", [])
+            ]
+            state.timeline_state["status"] = "failed" if not clips else "degraded"
+            state.timeline_state["agents_failed"] = state.metadata["agents_failed"]
+            state.timeline_state["agent_errors"] = state.metadata.get("agent_errors", [])
+            if not clips:
+                state.timeline_state["error"] = (
+                    "swarm_failed: no clips could be selected from real "
+                    "analysis; see agent_errors"
+                )
         return state.timeline_state
 

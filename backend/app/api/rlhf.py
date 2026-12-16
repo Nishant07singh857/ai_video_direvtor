@@ -5,10 +5,14 @@ from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user
 from app.models import User
-from app.services.rlhf_learning_loop import ContinuousLearningEngine
+from app.services.rlhf_learning_loop import CorrectionLogEngine
 
 router = APIRouter()
-rlhf_engine = ContinuousLearningEngine()
+# Legacy route prefix /api/v1/rlhf (set in main.py) is kept for backward
+# compatibility. This is a correction log, not RLHF: no reward model,
+# preference optimisation, or automatic retraining happens here.
+correction_log = CorrectionLogEngine()
+rlhf_engine = correction_log  # legacy alias
 
 
 class CorrectionRequest(BaseModel):
@@ -23,8 +27,12 @@ async def submit_correction(
     request: CorrectionRequest,
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """Capture user correction feedback in the RLHF JSONL log for prompt injection and offline dataset extraction."""
-    success = rlhf_engine.capture_user_correction(
+    """Record a user correction in the correction log (legacy /rlhf route).
+
+    Entries feed prompt-correction context and offline review only; they do
+    not retrain any model.
+    """
+    success = correction_log.capture_user_correction(
         original_prompt=request.original_prompt,
         ai_output=request.ai_output,
         user_correction=request.user_correction,
@@ -34,9 +42,25 @@ async def submit_correction(
     if not success:
         raise HTTPException(status_code=500, detail="Failed to write correction to feedback log.")
 
-    summary = rlhf_engine.summarize_pending_corrections()
+    summary = correction_log.summarize_pending_corrections()
     return {
         "status": "recorded",
-        "message": "Correction saved to feedback log and included in prompt-correction context.",
+        "system": "correction_log",
+        "message": "Correction saved to correction log and included in prompt-correction context. No model is updated automatically.",
+        "pending_corrections": summary["pending_corrections"],
+    }
+
+
+@router.get("/status")
+async def correction_log_status(
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Honest status: correction log, not an RLHF/preference-learning loop."""
+    summary = correction_log.summarize_pending_corrections()
+    return {
+        "system": "correction_log",
+        "legacy_route_prefix": "/api/v1/rlhf",
+        "is_rlhf": False,
+        "automatic_retraining": False,
         "pending_corrections": summary["pending_corrections"],
     }

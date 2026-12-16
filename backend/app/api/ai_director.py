@@ -13,6 +13,70 @@ from app.services.ai_director import get_ai_director_service, AIDirectorService
 
 router = APIRouter()
 
+def _validated_caption_segments(raw) -> list:
+    """Return only real timed segments ({start,end,text}); drop anything else."""
+    segments = []
+    if not isinstance(raw, list):
+        return segments
+    for seg in raw:
+        if not isinstance(seg, dict):
+            continue
+        text = str(seg.get("text") or "").strip()
+        try:
+            start = float(seg.get("start", seg.get("start_time")))
+            end = float(seg.get("end", seg.get("end_time")))
+        except (TypeError, ValueError):
+            continue
+        if text and end > start >= 0:
+            item = {"start": round(start, 3), "end": round(end, 3), "text": text}
+            if seg.get("media_asset_id"):
+                item["media_asset_id"] = str(seg["media_asset_id"])
+            segments.append(item)
+    return sorted(segments, key=lambda x: x["start"])
+
+
+def _segments_stored_on_timeline(tl_json: dict) -> list:
+    subtitles = tl_json.get("subtitles") if isinstance(tl_json.get("subtitles"), dict) else {}
+    for candidate in (
+        subtitles.get("segments"),
+        tl_json.get("captions"),
+        tl_json.get("transcript_segments"),
+        (tl_json.get("metadata") or {}).get("transcript_segments")
+        if isinstance(tl_json.get("metadata"), dict) else None,
+    ):
+        segments = _validated_caption_segments(candidate)
+        if segments:
+            return segments
+    return []
+
+
+async def _segments_from_project_transcripts(db, project_id) -> list:
+    """Real persisted TranscriptSegment rows for this project's media."""
+    from sqlalchemy import select as _select
+    from app.models import MediaAsset
+    from app.models.analysis import TranscriptSegment
+
+    rows = (
+        await db.execute(
+            _select(TranscriptSegment)
+            .join(MediaAsset, TranscriptSegment.media_asset_id == MediaAsset.id)
+            .where(MediaAsset.project_id == project_id)
+            .order_by(TranscriptSegment.start_time.asc())
+        )
+    ).scalars().all()
+    return _validated_caption_segments(
+        [
+            {
+                "start": r.start_time,
+                "end": r.end_time,
+                "text": r.text,
+                "media_asset_id": str(r.media_asset_id),
+            }
+            for r in rows
+        ]
+    )
+
+
 class AIDirectorAnalyzeRequest(BaseModel):
     max_story_candidates: int = 5
 
@@ -62,7 +126,11 @@ async def edit_with_ai_prompt(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Conversational AI Director agent that directly applies user edit prompts to the timeline."""
+    """Rule-based prompt parser (legacy ai-director route) applying edit directives to the timeline.
+
+    Deterministic keyword rules, not an LLM. Directives that need real
+    analysis/transcription fail visibly when that data does not exist.
+    """
     from sqlalchemy import select
     from app.models.phase4 import Timeline
     import re
@@ -156,17 +224,40 @@ async def edit_with_ai_prompt(
         tl_json["chromakey"] = {"enabled": True, "color": "#00FF00", "similarity": 0.3, "blend": 0.1}
         applied_actions.append("Enabled chroma key green screen removal")
 
-    # Subtitles & Captions detection
+    # Subtitles & Captions: only real timed transcript segments may become
+    # captions. This endpoint does not transcribe; with no stored segments
+    # it fails explicitly (501) instead of claiming captions were generated.
     if "subtitle" in user_prompt or "caption" in user_prompt or "subtitles" in user_prompt or "captions" in user_prompt:
+        segments = _segments_stored_on_timeline(tl_json)
+        source = "existing_timeline_transcript_segments"
+        if not segments:
+            segments = await _segments_from_project_transcripts(db, project_id)
+            source = "existing_project_transcript_segments"
+        if not segments:
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    "transcription_unavailable: no timed transcript segments "
+                    "exist for this project, and transcription is not available "
+                    "in this build, so no captions were generated"
+                ),
+            )
         style = "viral-yellow" if ("yellow" in user_prompt or "viral" in user_prompt) else "clean-box"
         tl_json["subtitles"] = {
             "enabled": True,
             "style": style,
             "position": "bottom",
             "fontSize": 28,
-            "hasBox": True
+            "hasBox": True,
+            "segments": segments,
+            "segment_count": len(segments),
+            "source": source,
         }
-        applied_actions.append(f"Generated auto-captions with {style} animation style")
+        tl_json["captions"] = segments
+        applied_actions.append(
+            f"Attached {len(segments)} existing timed transcript segment(s) "
+            f"as captions with {style} style (no new transcription performed)"
+        )
 
     # Speed Ramping detection
     if "2x" in user_prompt or "double speed" in user_prompt:
@@ -207,40 +298,97 @@ async def edit_with_ai_prompt(
             cursor += duration
         applied_actions.append("Pacing slowed: extended clip durations for calm aesthetic")
 
-    # Computer Vision & Smart Auto-Reframe detection
+    # Computer Vision & Smart Auto-Reframe: only claim face detection when
+    # a real visual analysis with detected faces exists.
     if "smart crop" in user_prompt or "reframe" in user_prompt or "face" in user_prompt or "speaker" in user_prompt:
-        rec_center = tl_json.get("recommended_smart_crop_center", 0.5)
-        # If not present in timeline, look for media to analyze
-        if rec_center == 0.5:
+        vis_analysis = tl_json.get("visual_analysis") or {}
+        if not vis_analysis.get("shots"):
             from app.models import MediaAsset
             from app.services.storage import get_storage_service
             media_res = await db.execute(select(MediaAsset).where(MediaAsset.project_id == project_id).order_by(MediaAsset.created_at.asc()))
             media_item = media_res.scalars().first()
+            m_path = None
             if media_item and media_item.storage_key:
-                storage = get_storage_service()
-                m_path = storage.get_path(media_item.storage_key)
-                if m_path:
-                    try:
-                        from video_engine.vision.visual_analyzer import get_visual_analyzer
-                        analyzer = get_visual_analyzer()
-                        vis = await analyzer.analyze_video(m_path)
-                        rec_center = vis.recommended_reframe_center
-                        tl_json["visual_analysis"] = vis.to_dict()
-                        tl_json["ai_vision_summary"] = vis.ai_vision_summary
-                        tl_json["recommended_smart_crop_center"] = rec_center
-                    except Exception:
-                        pass
-        tl_json["smart_crop"] = {"enabled": True, "center_x": rec_center}
-        applied_actions.append(f"Applied Smart AI Auto-Reframe centered on detected speaker faces ({rec_center*100:.1f}%)")
+                m_path = get_storage_service().get_path(media_item.storage_key)
+            if not m_path:
+                raise HTTPException(
+                    status_code=501,
+                    detail="smart_crop_unavailable: no analysed media is available for face-based reframing",
+                )
+            try:
+                from video_engine.vision.visual_analyzer import get_visual_analyzer
+                vis = await get_visual_analyzer().analyze_video(m_path)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=501,
+                    detail=f"smart_crop_unavailable: visual analysis failed: {exc}",
+                ) from exc
+            vis_analysis = vis.to_dict()
+            tl_json["visual_analysis"] = vis_analysis
+            tl_json["ai_vision_summary"] = vis.ai_vision_summary
+            tl_json["recommended_smart_crop_center"] = vis.recommended_reframe_center
+        shots = vis_analysis.get("shots") or []
+        faces = sum(int(shot.get("faces_detected") or 0) for shot in shots if isinstance(shot, dict))
+        rec_center = float(tl_json.get("recommended_smart_crop_center", 0.5))
+        tl_json["smart_crop"] = {
+            "enabled": True,
+            "center_x": rec_center,
+            "faces_detected": faces,
+            "source": "computer_vision_analysis",
+        }
+        if faces:
+            applied_actions.append(
+                f"Applied smart crop at {rec_center*100:.1f}% width from computer-vision analysis ({faces} face detection(s))"
+            )
+        else:
+            applied_actions.append(
+                f"Applied center smart crop at {rec_center*100:.1f}% width; computer-vision analysis detected no faces"
+            )
 
-    # Blurry / Low Quality Shot Removal
+    # Blurry shot removal: really remove matching timeline clips, or say so.
     if "blurry" in user_prompt or "bad shot" in user_prompt or "remove bad" in user_prompt or "filter bad" in user_prompt:
-        vis_analysis = tl_json.get("visual_analysis")
-        if vis_analysis and vis_analysis.get("shots"):
-            good_shots = [s for s in vis_analysis["shots"] if s.get("sharpness_label") != "blurry"]
-            if good_shots and len(good_shots) < len(vis_analysis["shots"]):
-                removed_count = len(vis_analysis["shots"]) - len(good_shots)
-                applied_actions.append(f"Filtered out {removed_count} blurry/unfocused shots based on Computer Vision quality analysis")
+        vis_analysis = tl_json.get("visual_analysis") or {}
+        shots = vis_analysis.get("shots") or []
+        if not shots:
+            raise HTTPException(
+                status_code=501,
+                detail="blurry_shot_removal_unavailable: no computer-vision shot analysis exists for this timeline",
+            )
+        blurry_ranges = [
+            (float(shot["start_time"]), float(shot["end_time"]))
+            for shot in shots
+            if isinstance(shot, dict)
+            and shot.get("sharpness_label") == "blurry"
+            and shot.get("start_time") is not None
+            and shot.get("end_time") is not None
+        ]
+        if not blurry_ranges:
+            applied_actions.append("Computer-vision analysis found no blurry shots; nothing removed")
+        else:
+            removed = 0
+            for track in tl_json.get("tracks", []):
+                if track.get("type") != "video":
+                    continue
+                kept = []
+                for clip in track.get("clips", []):
+                    c_start = float(clip.get("source_start") or 0.0)
+                    c_end = float(clip.get("source_end") or c_start)
+                    overlaps = any(c_start < b_end and c_end > b_start for b_start, b_end in blurry_ranges)
+                    if overlaps:
+                        removed += 1
+                    else:
+                        kept.append(clip)
+                cursor = 0.0
+                for clip in kept:
+                    duration = float(clip.get("timeline_duration") or 0.0)
+                    clip["timeline_start"] = cursor
+                    clip["timeline_end"] = cursor + duration
+                    cursor += duration
+                track["clips"] = kept
+            if removed:
+                applied_actions.append(f"Removed {removed} timeline clip(s) overlapping blurry shots from computer-vision analysis")
+            else:
+                applied_actions.append("Blurry shots were analysed but no timeline clips matched them; nothing removed")
 
     if not applied_actions:
         raise HTTPException(
@@ -259,6 +407,7 @@ async def edit_with_ai_prompt(
     
     return {
         "status": "success",
+        "engine": "rule_based_prompt_parser",
         "message": ". ".join(applied_actions) + ".",
         "timeline_id": str(timeline.id),
         "timeline_json": timeline.timeline_json
@@ -293,12 +442,12 @@ async def get_vision_analysis(
     media_res = await db.execute(select(MediaAsset).where(MediaAsset.project_id == project_id).order_by(MediaAsset.created_at.asc()))
     media_item = media_res.scalars().first()
     if not media_item or not media_item.storage_key:
-        return {"status": "no_media", "message": "No media found for project"}
+        raise HTTPException(status_code=404, detail="vision_analysis_unavailable: no media found for project")
         
     storage = get_storage_service()
     m_path = storage.get_path(media_item.storage_key)
     if not m_path or not os.path.exists(m_path):
-        return {"status": "no_file", "message": "Media file not found on disk"}
+        raise HTTPException(status_code=404, detail="vision_analysis_unavailable: media file not found on disk")
 
     try:
         from video_engine.vision.visual_analyzer import get_visual_analyzer
