@@ -166,32 +166,6 @@ export const healthApi = {
 
 // AI Director API
 export const aiDirectorApi = {
-  // Knowledge Graph
-  buildKnowledgeGraph: (projectId: string) =>
-    api.post(`/projects/${projectId}/knowledge-graph/build`),
-  getKnowledgeGraph: (projectId: string) =>
-    api.get(`/projects/${projectId}/knowledge-graph`),
-
-  // Shot Rankings
-  rankShots: (projectId: string, storyCandidateId?: string) =>
-    api.post(`/projects/${projectId}/shots/rank`, { story_candidate_id: storyCandidateId }),
-  getShotRankings: (projectId: string, storyCandidateId?: string) =>
-    api.get(`/projects/${projectId}/shots/rankings`, { params: { story_candidate_id: storyCandidateId } }),
-
-  // Stories
-  generateStories: (projectId: string, maxCandidates = 5) =>
-    api.post(`/projects/${projectId}/stories`, { max_candidates: maxCandidates }),
-  listStories: (projectId: string) =>
-    api.get(`/projects/${projectId}/stories`),
-  getStory: (projectId: string, storyId: string) =>
-    api.get(`/projects/${projectId}/stories/${storyId}`),
-  rankStories: (projectId: string, storyId: string) =>
-    api.post(`/projects/${projectId}/stories/${storyId}/rank`),
-
-  // Sequence Planning
-  planSequence: (projectId: string, storyId: string) =>
-    api.post(`/projects/${projectId}/stories/${storyId}/sequence`),
-
   // Timelines
   generateTimeline: (projectId: string, storyCandidateId: string) =>
     api.post(`/projects/${projectId}/timelines`, { story_candidate_id: storyCandidateId }),
@@ -199,9 +173,6 @@ export const aiDirectorApi = {
     api.get(`/projects/${projectId}/timelines`),
   getTimeline: (projectId: string, timelineId: string) =>
     api.get(`/projects/${projectId}/timelines/${timelineId}`),
-  regenerateTimeline: (projectId: string, timelineId: string) =>
-    api.post(`/projects/${projectId}/timelines/${timelineId}/regenerate`),
-
   // Full AI Director Pipeline
   runAIDirector: (projectId: string, maxStoryCandidates = 5) =>
     api.post(`/projects/${projectId}/ai-director/analyze`, { max_story_candidates: maxStoryCandidates }),
@@ -294,28 +265,6 @@ export const searchApi = {
     api.post('/search/transcript', { query, project_id: projectId, limit }),
 };
 
-// Audio API
-export const audioApi = {
-  addMusicTrack: (data: {
-    timeline_id: string;
-    music_file_path: string;
-    volume?: number;
-    fade_in?: number;
-    fade_out?: number;
-  }) => api.post('/audio-engine/add-music-track', data),
-
-  autoDuck: (timelineId: string) =>
-    api.post('/audio-engine/auto-duck', { timeline_id: timelineId }),
-
-  getWaveform: (mediaId: string) =>
-    api.get<{ samples: number[]; duration: number; sample_rate: number }>(
-      `/audio-engine/waveform/${mediaId}`
-    ),
-
-  updateClip: (timelineId: string, clipId: string, data: { volume?: number; [key: string]: any }) =>
-    api.patch(`/timelines/${timelineId}/clips/${clipId}`, data),
-};
-
 // Editing API (NLP commands, transcript cut, and edits)
 export const editingApi = {
   transcriptCut: (data: {
@@ -356,13 +305,7 @@ export const editingApi = {
 // Analysis API (Transcripts, audio, subtitles)
 export const analysisApi = {
   getTranscript: (mediaId: string) =>
-    api.get(`/analysis/${mediaId}/transcript`).catch((err) => {
-      // Fallback if route is mounted at /analysis/media/{id}/transcript
-      if (err.response?.status === 404) {
-        return api.get(`/analysis/media/${mediaId}/transcript`);
-      }
-      throw err;
-    }),
+    api.get(`/analysis/media/${mediaId}/transcript`),
 
   generateSubtitles: (mediaId: string) =>
     api.post(`/analysis/generate-subtitles/${mediaId}`),
@@ -404,19 +347,9 @@ export const aiCriticApi = {
     }),
 
   selfRevise: (timelineId: string, timelineData?: any, report?: any) =>
-    api.post('/ai-critic/self-revise', {
-      timeline_id: timelineId,
+    api.post('/ai-critic/revise', {
       timeline: timelineData || { id: timelineId },
       report,
-    }).catch((err) => {
-      // Fallback to /ai-critic/revise if /self-revise is not available
-      if (err.response?.status === 404) {
-        return api.post('/ai-critic/revise', {
-          timeline: timelineData || { id: timelineId },
-          report,
-        });
-      }
-      throw err;
     }),
 };
 
@@ -573,16 +506,6 @@ export const colorWheelsApi = {
     api.post<{ ffmpeg_filter: string; grade: ColorWheelsGradeRequest }>('/color-wheels/full-grade', data),
 };
 
-export const projectVersionsApi = {
-  ...versionsApi,
-  createVersion: (projectId: string, data?: { user_instruction?: string; ai_decision?: string; label?: string; timeline_id?: string }) =>
-    api.post(`/projects/${projectId}/versions`, data || {}),
-  listVersions: (projectId: string) =>
-    api.get(`/projects/${projectId}/versions`),
-  restoreVersion: (projectId: string, versionId: string) =>
-    api.post(`/projects/${projectId}/versions/${versionId}/restore`),
-};
-
 // AI Memory API (Phase 24)
 export const aiMemoryApi = {
   savePreference: (key: string, value: any) =>
@@ -647,69 +570,41 @@ export async function analyzeSmartCuts(mediaId: string, opts?: {
   return res.json();
 }
 
-// AI Style-by-mood
-export async function styleByMood(projectId: string, mood: string): Promise<{ mood: string; style: Record<string, unknown> }> {
-  const res = await fetchWithAuth('/api/v1/ai/style-by-mood', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project_id: projectId, mood }),
-  });
-  if (!res.ok) {
-    let msg = `styleByMood failed (${res.status})`;
-    try {
-      const err = await res.json();
-      msg = err.detail || err.message || msg;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
-  }
-  return res.json();
-}
-
 // AI Critic API helpers
 export async function getAICriticAnalysis(projectId: string): Promise<{
   score: number | null;
   issues: { description: string; severity: 'low'|'medium'|'high'; clip_id?: string }[];
   overall_grade: string | null;
 }> {
-  const res = await fetchWithAuth(`/api/v1/ai-critic/analyze/${projectId}`);
-  if (!res.ok) {
-    // Fallback: try POST /api/v1/ai-critic/analyze with timeline
-    const postRes = await fetchWithAuth('/api/v1/ai-critic/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
-    });
-    if (postRes.ok) {
-      const data = await postRes.json();
-      // No invented score: a missing backend score stays null ("no score").
-      const score = typeof data.score === 'number' ? data.score : null;
-      return {
-        score,
-        issues: (data.issues || []).map((i: any) => ({
-          description: i.explanation || i.issue || 'Identified issue',
-          severity: (i.severity?.toLowerCase() || 'medium') as 'low'|'medium'|'high',
-          clip_id: i.clip_id,
-        })),
-        overall_grade: score === null ? null : score >= 80 ? 'A' : score >= 60 ? 'B' : 'C',
-      };
-    }
-    let msg = `getAICriticAnalysis failed (${res.status})`;
+  const postRes = await fetchWithAuth('/api/v1/ai-critic/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
+  });
+  if (postRes.ok) {
+    const data = await postRes.json();
+    // No invented score: a missing backend score stays null ("no score").
+    const score = typeof data.score === 'number' ? data.score : null;
+    return {
+      score,
+      issues: (data.issues || []).map((i: any) => ({
+        description: i.explanation || i.issue || 'Identified issue',
+        severity: (i.severity?.toLowerCase() || 'medium') as 'low'|'medium'|'high',
+        clip_id: i.clip_id,
+      })),
+      overall_grade: score === null ? null : score >= 80 ? 'A' : score >= 60 ? 'B' : 'C',
+    };
+  }
+  {
+    let msg = `getAICriticAnalysis failed (${postRes.status})`;
     try {
-      const err = await res.json();
+      const err = await postRes.json();
       msg = err.detail || err.message || msg;
     } catch {
       // ignore
     }
     throw new Error(msg);
   }
-  const data = await res.json();
-  return {
-    ...data,
-    score: typeof data.score === 'number' ? data.score : null,
-    overall_grade: typeof data.score === 'number' ? (data.overall_grade ?? null) : null,
-  };
 }
 
 // Speed Ramp API (Phase 19)
@@ -794,24 +689,20 @@ export const titleCardsApi = {
     }),
 };
 
-export async function runAICriticAutoFix(projectId: string): Promise<{ fixed: number; changes: string[] }> {
-  const res = await fetchWithAuth(`/api/v1/ai-critic/auto-fix`, {
+export async function runAICriticAutoFix(
+  projectId: string,
+  timelineData?: any
+): Promise<{ revised_timeline: unknown }> {
+  // Real backend route is POST /ai-critic/revise; there is no auto-fix route.
+  // The revised timeline is returned to the caller, not silently applied.
+  const res = await fetchWithAuth('/api/v1/ai-critic/revise', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project_id: projectId }),
+    body: JSON.stringify({
+      timeline: timelineData || { id: projectId, project_id: projectId },
+    }),
   });
   if (!res.ok) {
-    const postRes = await fetchWithAuth('/api/v1/ai-critic/revise', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
-    });
-    if (postRes.ok) {
-      return {
-        fixed: 1,
-        changes: ['Auto-repaired timeline pacing and transitions'],
-      };
-    }
     let msg = `runAICriticAutoFix failed (${res.status})`;
     try {
       const err = await res.json();
@@ -1099,6 +990,45 @@ export const reviewLinksApi = {
   revoke: (projectId: string, linkId: string) =>
     apiJson(`/api/v1/collaboration/projects/${projectId}/review-links/${linkId}`, {
       method: 'DELETE',
+    }),
+};
+
+// Public review portal (/review/[token]). Uses fetchWithAuth (raw Response)
+// instead of the axios client so a 401 "password required" response is handled
+// by the portal page instead of triggering the axios 401 -> /login redirect.
+export interface ReviewPortalComment {
+  id: string;
+  text: string;
+  timestamp_seconds: number;
+  status: string;
+  created_at: string;
+}
+
+export interface ReviewPortalData {
+  token: string;
+  project: { id: string; name: string; platform?: string | null };
+  timeline: { id: string; version_number: number; total_duration: number } | null;
+  comments: ReviewPortalComment[];
+}
+
+export type ReviewDecision = 'pending' | 'approved' | 'rejected' | 'needs_revision';
+
+export const reviewPortalApi = {
+  get: (token: string, password?: string) =>
+    fetchWithAuth(`/api/v1/collaboration/review/${token}`, {
+      headers: password ? { 'X-Review-Password': password } : undefined,
+    }),
+  submitFeedback: (
+    token: string,
+    body: { text: string; timestamp_seconds?: number; decision?: ReviewDecision; password?: string }
+  ) =>
+    fetchWithAuth(`/api/v1/collaboration/review/${token}/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(body.password ? { 'X-Review-Password': body.password } : {}),
+      },
+      body: JSON.stringify(body),
     }),
 };
 

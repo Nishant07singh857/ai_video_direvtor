@@ -4,13 +4,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-function hasFfmpeg(): boolean {
+function hasBinary(name: string): boolean {
   try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    execFileSync(name, ['-version'], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Configured backend API base (incl. /api/v1). E2E_API_BASE_URL /
+ * NEXT_PUBLIC_API_URL win; otherwise mirror the frontend's own getApiBaseUrl()
+ * local-dev derivation from the page hostname. Never a hardcoded host.
+ */
+function apiBaseFor(pageUrl: string): string {
+  const configured = process.env.E2E_API_BASE_URL ?? process.env.NEXT_PUBLIC_API_URL;
+  if (configured) return configured.replace(/\/$/, '');
+  const { hostname } = new URL(pageUrl);
+  return `http://${hostname}:8000/api/v1`;
 }
 
 test.describe('AI Video Director - Editor & Operations', () => {
@@ -58,7 +70,15 @@ test.describe('AI Video Director - Editor & Operations', () => {
     page,
   }) => {
     test.setTimeout(300_000);
-    test.skip(!hasFfmpeg(), 'FFmpeg binary is required for full-stack media E2E');
+    // Never silently skip the only full-stack journey in CI: missing
+    // ffmpeg/ffprobe there is a hard failure, not a green run.
+    if (process.env.CI && (!hasBinary('ffmpeg') || !hasBinary('ffprobe'))) {
+      throw new Error('ffmpeg and ffprobe are required for the E2E journey in CI');
+    }
+    test.skip(
+      !hasBinary('ffmpeg') || !hasBinary('ffprobe'),
+      'ffmpeg/ffprobe binaries are required for full-stack media E2E'
+    );
 
     const pageErrors: string[] = [];
     const serverErrors: string[] = [];
@@ -122,13 +142,13 @@ test.describe('AI Video Director - Editor & Operations', () => {
     await expect(page.getByText('e2e_sample.mp4')).toBeVisible({ timeout: 25_000 });
 
     // 5. Create canonical timeline referencing uploaded asset via authenticated cookie + CSRF fetch
-    const timelineCreated = await page.evaluate(async (pid) => {
+    const timelineCreated = await page.evaluate(async ({ pid, apiBase }) => {
       const getCookie = (n: string) => {
         const m = document.cookie.split('; ').find((r) => r.startsWith(`${n}=`));
         return m ? decodeURIComponent(m.split('=').slice(1).join('=')) : '';
       };
       const csrf = getCookie('csrf_token');
-      const mediaRes = await fetch(`http://localhost:8000/api/v1/projects/${pid}/media`, {
+      const mediaRes = await fetch(`${apiBase}/projects/${pid}/media`, {
         credentials: 'include',
       });
       const mediaJson = await mediaRes.json();
@@ -157,7 +177,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
         ],
       };
 
-      const res = await fetch(`http://localhost:8000/api/v1/projects/${pid}/timelines`, {
+      const res = await fetch(`${apiBase}/projects/${pid}/timelines`, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -169,7 +189,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
       if (!res.ok) throw new Error(`Create timeline failed: ${res.status}`);
       const created = await res.json();
 
-      const patchRes = await fetch(`http://localhost:8000/api/v1/projects/${pid}/timelines/${created.id}`, {
+      const patchRes = await fetch(`${apiBase}/projects/${pid}/timelines/${created.id}`, {
         method: 'PATCH',
         credentials: 'include',
         headers: {
@@ -183,7 +203,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
       });
       if (!patchRes.ok) throw new Error(`Patch timeline failed: ${patchRes.status}`);
 
-      const addVideoRes = await fetch(`http://localhost:8000/api/v1/projects/${pid}/timelines/${created.id}/clips`, {
+      const addVideoRes = await fetch(`${apiBase}/projects/${pid}/timelines/${created.id}/clips`, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -195,7 +215,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
       if (!addVideoRes.ok) throw new Error(`Add video clip failed: ${addVideoRes.status}`);
       const addedVideo = await addVideoRes.json();
 
-      const addAudioRes = await fetch(`http://localhost:8000/api/v1/projects/${pid}/timelines/${created.id}/clips`, {
+      const addAudioRes = await fetch(`${apiBase}/projects/${pid}/timelines/${created.id}/clips`, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -207,7 +227,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
       if (!addAudioRes.ok) throw new Error(`Add audio clip failed: ${addAudioRes.status}`);
 
       return { id: created.id, videoClipId: addedVideo.clip.id };
-    }, projectId);
+    }, { pid: projectId, apiBase: apiBaseFor(page.url()) });
     expect(timelineCreated.id).toBeTruthy();
     expect(timelineCreated.videoClipId).toBeTruthy();
 
@@ -266,6 +286,68 @@ test.describe('AI Video Director - Editor & Operations', () => {
     // 10. Render preview dispatch -> job completes with real FFmpeg output
     await page.getByRole('button', { name: /Queue preview/i }).click();
     await expect(page.locator('.director-job').getByText(/^Ready$/)).toBeVisible({ timeout: 90_000 });
+
+    // 10b. Export via UI preset queue -> download the file -> ffprobe-valid.
+    // The Jobs tab is already active (queuePreview switches to it).
+    const presetSelect = page.locator('#preset');
+    await expect(presetSelect).toBeVisible({ timeout: 10_000 });
+    const presetValues = await presetSelect
+      .locator('option')
+      .evaluateAll((options) =>
+        options.map((o) => (o as HTMLOptionElement).value).filter(Boolean)
+      );
+    expect(presetValues.length, 'at least one export preset must exist').toBeGreaterThan(0);
+    await presetSelect.selectOption(presetValues[0]);
+    await page.getByRole('button', { name: /Quick Queue preset/i }).click();
+    const downloadButton = page.locator('button[title="Download export"]');
+    await expect(downloadButton).toBeVisible({ timeout: 120_000 });
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 30_000 }),
+      downloadButton.click(),
+    ]);
+    const exportPath = path.join(tmpDir, 'e2e_export.mp4');
+    await download.saveAs(exportPath);
+    expect(fs.statSync(exportPath).size).toBeGreaterThan(0);
+    const probe = JSON.parse(
+      execFileSync(
+        'ffprobe',
+        [
+          '-v', 'error',
+          '-show_entries', 'format=duration,size',
+          '-show_entries', 'stream=codec_type,codec_name,width,height',
+          '-of', 'json',
+          exportPath,
+        ],
+        { encoding: 'utf-8' }
+      )
+    );
+    const videoStream = probe.streams.find((st: any) => st.codec_type === 'video');
+    expect(videoStream, 'export must contain a video stream').toBeTruthy();
+    expect(videoStream.codec_name).toBeTruthy();
+    expect(videoStream.width).toBeGreaterThan(0);
+    expect(videoStream.height).toBeGreaterThan(0);
+    const exportDuration = Number(probe.format.duration);
+    expect(exportDuration).toBeGreaterThan(0.2);
+    expect(exportDuration).toBeLessThan(30);
+
+    // 10c. Public review portal: share link from the UI opens /review/[token],
+    // feedback submitted there is persisted and shown back.
+    await page.getByRole('button', { name: /^Share$/i }).click();
+    await page.getByRole('button', { name: /Generate Persistent Review Link/i }).click();
+    const reviewUrlLocator = page.locator('span', { hasText: /\/review\/[0-9a-f-]+/i }).first();
+    await expect(reviewUrlLocator).toBeVisible({ timeout: 15_000 });
+    const reviewUrl = (await reviewUrlLocator.textContent())?.trim() ?? '';
+    expect(reviewUrl).toMatch(/\/review\/[0-9a-f-]+$/i);
+    await page.goto(reviewUrl);
+    await expect(page.getByRole('heading', { name: /E2E Director Project/i })).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByLabel('Feedback').fill('E2E review feedback: looks good.');
+    await page.getByLabel(/Decision/i).selectOption('approved');
+    await page.getByRole('button', { name: /Send feedback/i }).click();
+    await expect(page.getByText('E2E review feedback: looks good.')).toBeVisible({
+      timeout: 15_000,
+    });
 
     // 11. Authenticated /admin governance console loads real backend data without errors
     await page.goto('/admin');

@@ -71,7 +71,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
     setSuccessMessage(null);
 
     try {
-      // 1. Call GET /api/v1/ai-critic/analyze/{project_id}
+      // 1. Call POST /api/v1/ai-critic/analyze with the timeline
       const data = await getAICriticAnalysis(targetId);
       setScore(data.score);
       setGrade(data.overall_grade);
@@ -120,7 +120,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
     }
   }, [projectId, timelineId, activeClipId, loadAnalysis]);
 
-  // 4. Auto-Fix button calls POST /api/v1/ai-critic/auto-fix
+  // 4. Auto-Fix button calls POST /api/v1/ai-critic/revise
   const handleAutoFix = async () => {
     const targetId = projectId || timelineId;
     if (!targetId) return;
@@ -129,8 +129,8 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
     setSuccessMessage(null);
 
     try {
-      const res = await runAICriticAutoFix(targetId);
-      setSuccessMessage(`Auto-fix complete: ${res.fixed} issue(s) addressed.`);
+      await runAICriticAutoFix(targetId, timelineData);
+      setSuccessMessage('Critic returned a revised timeline. Review it before applying.');
       if (onTimelineRefresh) {
         await onTimelineRefresh();
       }

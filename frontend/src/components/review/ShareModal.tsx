@@ -41,11 +41,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
 
   if (!isOpen) return null;
 
-  const formatUrl = (reviewPath: string) => {
-    if (typeof window === 'undefined') return reviewPath;
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
-    const root = base.replace(/\/api\/v1\/?$/, '');
-    return `${root}${reviewPath}`;
+  // Share the public review portal page on this frontend's origin
+  // (/review/[token]), not the backend JSON endpoint.
+  const formatUrl = (token: string) => {
+    if (typeof window === 'undefined') return `/review/${token}`;
+    return `${window.location.origin}/review/${token}`;
   };
 
   const handleGenerateLink = async () => {
@@ -57,7 +57,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
         password: password.trim() || undefined,
         expires_in_hours: expiryHours,
       });
-      setLatestUrl(formatUrl(created.review_path));
+      setLatestUrl(formatUrl(created.token || created.id));
       setPassword('');
       await loadLinks();
     } catch (err: any) {
@@ -157,7 +157,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
             <div className="border-t border-gray-800 pt-3 space-y-2 max-h-40 overflow-y-auto">
               <div className="text-xs font-medium text-gray-400">Active Review Links ({links.length})</div>
               {links.map((lk) => {
-                const full = formatUrl(lk.review_path);
+                const full = formatUrl(lk.token || lk.id);
                 return (
                   <div key={lk.id} className="flex items-center justify-between text-xs bg-gray-800/70 p-2 rounded">
                     <div className="truncate mr-2 text-gray-300">
