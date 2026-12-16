@@ -132,7 +132,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
           shots.filter((shot) => shot.shot_type === 'A-ROLL').length * 2 > shots.length,
         // temperature intentionally omitted: vision analysis does not measure it.
       };
-      const res = await api.post('/color/ai-suggest', {
+      const res = await api.post('/color/suggest', {
         shot_analysis: shotAnalysis,
         timeline_id: activeTimelineId,
       });

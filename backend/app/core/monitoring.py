@@ -80,7 +80,6 @@ class MetricsCollector:
 
 
 metrics = MetricsCollector()
-MetricsMock = MetricsCollector
 
 
 def track_upload_time(duration: float) -> None:

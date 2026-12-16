@@ -16,13 +16,13 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 - **Multi-Track Canonical Timeline:** Normalized `tracks[].clips[]` schema with optimistic locking (`expected_version` -> `409 Conflict`), snapshot-based undo, split/ripple-delete, Ripple/Roll/Slip/Slide trims (`trim-advanced`), J/K/L shuttle controls, and frame stepping.
 - **FFmpeg Compilation & GPU/CPU Rendering:** List-form `FFmpeg`/`FFprobe` subprocess execution with escaped `drawtext`/`subtitles` filter inputs, runtime hardware encoder probing (`nvenc`, `qsv`, `amf`, `videotoolbox`) with `libx264` fallback, SHA-256 `RenderCache` hit/miss reuse, and queued `POST /api/v1/rendering/jobs` Celery or sync-fallback dispatch.
 - **Audio, Color, Graphics & Multicam:** Multi-track `AudioMixer` (dB gain normalization, fades, ducking), `ColorWheels` & Lumetri grading (`eq` + `colorbalance`), compositing transforms, `xfade` transitions, FFmpeg 8kHz mono PCM + NumPy FFT cross-correlation multicam audio sync, Pillow image/thumbnail processing, and EDL/FCPXML/XMEML/OTIO interchange.
-- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), transcript/caption endpoints (no speech-to-text engine is bundled in this build — see Gap 7 decision in FIX_REPORT.md), deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
+- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), transcript/caption endpoints via faster-whisper==1.2.1 (CPU int8, `base` model ~145MB downloaded on first use; if the model cannot load, endpoints return explicit transcription-unavailable errors, never fake captions), deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
 
 ## Repository Layout
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (48 API modules; 302 routes = 301 HTTP routes + 1 WebSocket, counted via len(app.routes) 2026-12-16)
+├── backend/                  # FastAPI application (48 API modules; 307 routes = 306 HTTP routes + 1 WebSocket, counted via len(app.routes) 2026-12-16)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
@@ -34,7 +34,7 @@ ai-video-director/
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
 │   │   ├── app/              # App Router pages (/login, /register, /projects, /projects/[id], /admin, ...)
-│   │   ├── components/       # 63 TSX files (find frontend/src -name '*.tsx', 2026-12-16)
+│   │   ├── components/       # 57 TSX files (find frontend/src -name '*.tsx', 2026-12-16)
 │   │   └── lib/              # Axios API client (CSRF + cookie auth), stores, types
 │   └── e2e/                  # Playwright Chromium/Chrome E2E tests
 ├── video_engine/             # Standalone FFmpeg compiler, renderer, SmartCut & timeline builder

@@ -35,12 +35,14 @@ def test_docs_have_no_broken_windows_links_or_false_claims():
     fix = (ROOT / "FIX_REPORT.md").read_text()
     assert "8/8" not in fix
     assert "0 drift" not in fix and "0 drifted" not in fix
-    # Route count is stated WITH its counting method (verified 2026-12-16:
-    # 302 total routes = 301 HTTP + 1 websocket, 305 method/path pairs).
-    assert "301 HTTP routes" in fix and "302" in fix
+    # Route count is stated WITH its counting method (verified 2026-12-16
+    # integration: 307 total routes = 306 HTTP + 1 websocket, len(app.routes)).
+    assert "306 HTTP routes" in fix and "307" in fix
     readme = (ROOT / "README.md").read_text()
-    # faster-whisper is not a dependency; README must not claim it (Gap 6/7)
-    assert "faster-whisper" not in readme
+    # faster-whisper==1.2.1 IS a dependency now (Gap 7); README claim must
+    # state the opt-in/model-download terms, never unconditional transcription.
+    assert "faster-whisper==1.2.1" in readme
+    assert "TRANSCRIPTION_ENABLED" in (ROOT / ".env.example").read_text()
 
 
 def test_stale_docs_marked_and_tb_status_real():

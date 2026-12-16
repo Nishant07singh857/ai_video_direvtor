@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_ENABLED: bool = False
     ALLOW_MOCK_AI: bool = False
+    # Speech-to-text is opt-in: enabling downloads the faster-whisper model
+    # on first use (~145MB for base) into the HF cache. Never implicit.
+    TRANSCRIPTION_ENABLED: bool = False
+    TRANSCRIPTION_TIMEOUT_SECONDS: float = 600.0
 
     # Queue/render behaviour.
     RENDER_SYNC_FALLBACK: bool = True

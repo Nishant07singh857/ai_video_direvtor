@@ -33,13 +33,12 @@ async def extract_decisions(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if require_opt_in:
-        try:
-            await privacy_manager.assert_training_allowed(db, current_user)
-        except PrivacyViolationError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-    data = await dataset_builder.extract_user_training_records(db, current_user)
+    # Consent is mandatory; require_opt_in=False cannot bypass it.
+    try:
+        await privacy_manager.assert_training_allowed(db, current_user)
+        data = await dataset_builder.extract_user_training_records(db, current_user)
+    except (PrivacyViolationError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return {"count": len(data), "decisions": data}
 
 
@@ -49,12 +48,10 @@ async def export_dataset(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if request.require_opt_in:
-        try:
-            await privacy_manager.assert_training_allowed(db, current_user)
-        except PrivacyViolationError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-    data = await dataset_builder.extract_user_training_records(db, current_user)
+    try:
+        await privacy_manager.assert_training_allowed(db, current_user)
+        data = await dataset_builder.extract_user_training_records(db, current_user)
+    except (PrivacyViolationError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     filepath = dataset_builder.export_to_jsonl(data, request.filename)
     return {"status": "success", "records": len(data), "filepath": filepath}

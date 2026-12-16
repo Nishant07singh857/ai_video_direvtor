@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Measured on branch fix/industry-level-remaining-7 (Team B) at d472315 +
 # Gap2/3/6 changes (no routes added/removed by Team B).
-EXPECTED_ROUTE_COUNT = 302  # len(app.routes): 297 APIRoute + 4 Route + 1 websocket
+EXPECTED_ROUTE_COUNT = 307  # len(app.routes): 302 APIRoute + 4 Route + 1 websocket (2026-12-16 integration: +correction-log status/alias, +color/suggest, +audio-mixer/normalize-file)
 
 
 def test_route_count_matches_documented_constant():

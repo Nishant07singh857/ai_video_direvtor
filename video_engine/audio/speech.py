@@ -1,4 +1,15 @@
+import os
 from abc import ABC, abstractmethod
+
+def _transcription_enabled() -> bool:
+    return os.getenv('TRANSCRIPTION_ENABLED','false').strip().lower() in ('1','true','yes','on')
+
+def _transcription_timeout() -> float:
+    try:
+        return max(10.0, float(os.getenv('TRANSCRIPTION_TIMEOUT_SECONDS','600')))
+    except ValueError:
+        return 600.0
+
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 from enum import Enum as PyEnum
@@ -386,8 +397,13 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
         self._available = self._check_availability()
 
     def _check_availability(self) -> bool:
+        # Never implicitly download a model on an upload/request path.
+        # Transcription is opt-in (TRANSCRIPTION_ENABLED=true, set in prod
+        # compose with a persistent HF cache volume) or a local model path.
+        if not _transcription_enabled() and not os.path.isdir(str(self.config.model_size)):
+            return False
         try:
-            import faster_whisper
+            import faster_whisper  # noqa: F401
             return True
         except ImportError:
             return False
@@ -462,7 +478,7 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
 
         try:
             loop = asyncio.get_event_loop()
-            segments, lang, dur = await loop.run_in_executor(None, _do_transcribe)
+            segments, lang, dur = await asyncio.wait_for(loop.run_in_executor(None, _do_transcribe), timeout=_transcription_timeout())
             return TranscriptResult(
                 segments=segments,
                 language=lang,
@@ -493,7 +509,7 @@ def get_speech_analyzer() -> SpeechAnalyzer | UnavailableSpeechAnalyzer:
             else:
                 analyzer = WhisperSpeechAnalyzer()
                 _speech_analyzer = analyzer if analyzer.is_available else UnavailableSpeechAnalyzer(
-                    "Whisper is not installed; transcription was skipped"
+                    "Transcription disabled or Whisper not installed; set TRANSCRIPTION_ENABLED=true to enable (model downloads on first use)"
                 )
         except Exception as exc:
             _speech_analyzer = UnavailableSpeechAnalyzer(str(exc))
@@ -591,6 +607,10 @@ async def transcribe_video(
     # ------------------------------------------------------------------
     # 1. Extract audio track to a temporary WAV file using FFmpeg
     # ------------------------------------------------------------------
+    if not _transcription_enabled() and not _os.path.isdir(str(model_size)):
+        return {"segments": [], "language": None, "srt_path": None,
+                "status": "unavailable",
+                "error": "Transcription disabled; set TRANSCRIPTION_ENABLED=true to enable faster-whisper (model downloads on first use)."}
     tmp_dir = _tempfile.mkdtemp(prefix="aivd_speech_")
     tmp_wav = _os.path.join(tmp_dir, "audio.wav")
 

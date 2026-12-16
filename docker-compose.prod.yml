@@ -25,9 +25,12 @@ services:
       - STORAGE_PROVIDER=${STORAGE_PROVIDER:-local}
       - CELERY_ENABLED=true
       - RENDER_SYNC_FALLBACK=false
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-true}
+      - HF_HOME=/data/hf-cache
       - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS:?BACKEND_CORS_ORIGINS must be set}
     volumes:
       - media_data:${MEDIA_STORAGE_ROOT:-/data/media}
+      - hf_cache:/data/hf-cache
       - backups_data:${BACKUPS_ROOT:-/data/backups}
     depends_on:
       db:
@@ -57,8 +60,11 @@ services:
       - STORAGE_PROVIDER=${STORAGE_PROVIDER:-local}
       - CELERY_ENABLED=true
       - RENDER_SYNC_FALLBACK=false
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-true}
+      - HF_HOME=/data/hf-cache
     volumes:
       - media_data:${MEDIA_STORAGE_ROOT:-/data/media}
+      - hf_cache:/data/hf-cache
     depends_on:
       db:
         condition: service_healthy
@@ -82,8 +88,11 @@ services:
       - STORAGE_PROVIDER=${STORAGE_PROVIDER:-local}
       - CELERY_ENABLED=true
       - RENDER_SYNC_FALLBACK=false
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-true}
+      - HF_HOME=/data/hf-cache
     volumes:
       - media_data:${MEDIA_STORAGE_ROOT:-/data/media}
+      - hf_cache:/data/hf-cache
     depends_on:
       db:
         condition: service_healthy
@@ -107,8 +116,11 @@ services:
       - STORAGE_PROVIDER=${STORAGE_PROVIDER:-local}
       - CELERY_ENABLED=true
       - RENDER_SYNC_FALLBACK=false
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-true}
+      - HF_HOME=/data/hf-cache
     volumes:
       - media_data:${MEDIA_STORAGE_ROOT:-/data/media}
+      - hf_cache:/data/hf-cache
     depends_on:
       db:
         condition: service_healthy
@@ -159,3 +171,4 @@ volumes:
   postgres_data:
   media_data:
   backups_data:
+  hf_cache:  # faster-whisper model cache (downloaded on first transcription)

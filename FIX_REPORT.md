@@ -53,11 +53,11 @@
 |---|---|---|
 | Backend full pytest suite | `cd backend; python -u -m pytest tests/ -q --tb=short` | **87 passed, 0 failed, 0 skipped** (`305.51s`, 17 test files incl. `test_p0_security_and_dispatch.py`, `test_p1_ai_honesty.py`, `test_p2_video_engine_and_auth.py`, `test_real_media_e2e.py`, `test_wave10`–`test_wave15`) |
 | Live full-stack browser E2E | `PW_USE_START=true PW_CHANNEL=chrome npx playwright test --reporter=list` | **5 passed (`15.8s`)** in Google Chrome against live Uvicorn `:8000` & Next.js `:3000` (tests auth cookies/CSRF, upload, `/clips`, `AudioMixer`, `ColorWheels`, `HistoryPanel` rename, `NLCommandBar`, FFmpeg preview `Ready`, `/admin`, zero `5xx`/`pageerror`s) |
-| Frontend typecheck & build | `cd frontend; npx tsc --noEmit; npm run build` | **Exit 0** — compiled 6 real pages (`/`, `/admin`, `/login`, `/projects`, `/projects/[id]`, `/register`) plus `/_not-found` (earlier route-count claim corrected 2026-12-16) |
+| Frontend typecheck & build | `cd frontend; npx tsc --noEmit; npm run build` | **Exit 0** — compiled 7 real pages (`/`, `/admin`, `/login`, `/projects`, `/projects/[id]`, `/register`, `/review/[token]`) plus `/_not-found` (earlier route-count claim corrected 2026-12-16) |
 | Python compile check | `python -m compileall -q backend/app video_engine` | **Exit 0** (`COMPILEALL_OK=True`) |
 | Alembic schema parity & SQL | `alembic upgrade head --sql` + SQLite metadata drift check | **Exit 0** — 54 model tables across 8 revisions at d472315; drift existed (see correction) and 2 revisions were not frozen — both fixed 2026-12-16, chain now 10 explicit-DDL revisions |
 | Hygiene grep | `rg -n "MockAIProvider\|shell=True\|postgres:postgres\|UPLOAD_DIR\|egg-info\|link_extractor\|project_management\|auto_director\|AIVideoDirector-Model\|48/50\|47/48\|98%" ...` | **0 code hits** (only `config.py:123` prod credential rejection check & `PROGRESS.md` deletion notes) |
-| Inventory check | Python app & FS inspection | **48** API modules, **301 HTTP routes** (302 total routes incl. 1 WebSocket, 305 method/path pairs; `len(app.routes)`, re-verified 2026-12-16), **63** TSX files (not 54) |
+| Inventory check | Python app & FS inspection | **48** API modules, **306 HTTP routes** (307 total routes incl. 1 WebSocket; `len(app.routes)`, re-verified 2026-12-16), **57** TSX files (7 dead components deleted 2026-12-16) |
 
 ---
 
@@ -111,8 +111,8 @@ local Docker/Postgres run that did not happen.
   tests. Fixing conftest is a coordinator follow-up (outside Team B files).
 - `docker` job: compose `config -q` for both files, build both images,
   `pg_dump --version` in backend image, non-root check in frontend image.
-- Route count is an **assert** against `EXPECTED_ROUTE_COUNT = 302`
-  (`len(app.routes)` = 297 APIRoute + 4 Route + 1 WebSocket; 301 HTTP
+- Route count is an **assert** against `EXPECTED_ROUTE_COUNT = 307`
+  (`len(app.routes)` = 302 APIRoute + 4 Route + 1 WebSocket; 306 HTTP
   routes, 305 method/path pairs) in `test_gap3_ci_contract.py`. Other teams
   adding/removing routes must adjust it at merge.
 - mypy is installed (pinned) with no `|| true`; baseline config in
