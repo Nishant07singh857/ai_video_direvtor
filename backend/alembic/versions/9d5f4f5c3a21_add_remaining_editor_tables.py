@@ -155,6 +155,10 @@ def _create_all(existing) -> None:
             sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
             sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
             sa.PrimaryKeyConstraint('id'),
+            *([] if op.get_bind().dialect.name == 'postgresql' else [
+                sa.ForeignKeyConstraint(['active_angle_id'], ['multicam_angles.id'], ondelete='SET NULL'),
+                sa.ForeignKeyConstraint(['audio_source_angle_id'], ['multicam_angles.id'], ondelete='SET NULL'),
+            ]),
         )
         op.create_index('ix_multicam_sequences_project_id', 'multicam_sequences', ['project_id'], unique=False)
         op.create_index('ix_multicam_sequences_active_angle_id', 'multicam_sequences', ['active_angle_id'], unique=False)
@@ -276,7 +280,7 @@ def _create_all(existing) -> None:
         )
         op.create_index('ix_multicam_angles_sequence_id', 'multicam_angles', ['sequence_id'], unique=False)
         op.create_index('ix_multicam_angles_media_asset_id', 'multicam_angles', ['media_asset_id'], unique=False)
-    if 'multicam_sequences' not in existing:
+    if 'multicam_sequences' not in existing and op.get_bind().dialect.name == 'postgresql':
         # Circular FK (sequences <-> angles): add angle FKs only after
         # multicam_angles exists; Postgres rejects forward references.
         op.create_foreign_key(
@@ -638,7 +642,7 @@ def _drop_all(existing) -> None:
         op.drop_index('ix_proxy_media_media_asset_id', table_name='proxy_media')
         op.drop_index('ix_proxy_media_status', table_name='proxy_media')
         op.drop_table('proxy_media')
-    if 'multicam_sequences' in existing and 'multicam_angles' in existing:
+    if 'multicam_sequences' in existing and 'multicam_angles' in existing and op.get_bind().dialect.name == 'postgresql':
         op.drop_constraint('fk_multicam_sequences_active_angle_id', 'multicam_sequences', type_='foreignkey')
         op.drop_constraint('fk_multicam_sequences_audio_source_angle_id', 'multicam_sequences', type_='foreignkey')
     if 'multicam_angles' in existing:
