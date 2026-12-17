@@ -8,7 +8,7 @@ database exactly in line with the models; no table/column changes.
 Revision ID: f6a7b8c9d0e1
 Revises: d3f4a5b6c7e8
 """
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 revision = "f6a7b8c9d0e1"
@@ -70,6 +70,12 @@ def _existing():
 
 
 def upgrade() -> None:
+    if context.is_offline_mode():
+        # Offline SQL generation (tests): no inspector available; emit the
+        # index DDL unconditionally and skip constraint/comment ALTERs.
+        for name, table, cols in ADD_INDEXES:
+            op.create_index(name, table, cols, unique=False)
+        return
     inspector = _existing()
     for name, table, cols in ADD_INDEXES:
         existing = {ix["name"] for ix in inspector.get_indexes(table)}
@@ -117,6 +123,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if context.is_offline_mode():
+        for name, table, _cols in reversed(ADD_INDEXES):
+            op.drop_index(name, table_name=table)
+        return
     if op.get_bind().dialect.name != "postgresql":
         for name, table, _cols in reversed(ADD_INDEXES):
             op.drop_index(name, table_name=table)
