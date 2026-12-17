@@ -76,6 +76,11 @@ def upgrade() -> None:
         if name not in existing:
             op.create_index(name, table, cols, unique=False)
 
+    if op.get_bind().dialect.name != "postgresql":
+        # SQLite cannot ALTER constraints or set column comments; the drift
+        # this migration fixes is Postgres-only (indexes above still apply).
+        return
+
     for table, old, new in RENAME_UNIQUES:
         names = {uc["name"] for uc in inspector.get_unique_constraints(table)}
         if old in names and new not in names:
@@ -112,6 +117,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_bind().dialect.name != "postgresql":
+        for name, table, _cols in reversed(ADD_INDEXES):
+            op.drop_index(name, table_name=table)
+        return
     for table, column, _comment, col_type in COMMENTS:
         op.alter_column(
             table, column,
