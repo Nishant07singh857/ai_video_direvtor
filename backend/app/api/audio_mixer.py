@@ -89,7 +89,8 @@ async def normalize_loudness_file(
     db: AsyncSession = Depends(get_db),
 ):
     """Real two-pass loudnorm render into the user's media storage."""
-    import os, re
+    import os
+    import re
     from app.core.config import settings
     resolved_path = await resolve_media_path(
         db=db, current_user=current_user, media_id=body.media_id, file_path=body.file_path
