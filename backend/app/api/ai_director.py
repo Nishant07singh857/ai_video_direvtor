@@ -15,7 +15,7 @@ router = APIRouter()
 
 def _validated_caption_segments(raw) -> list:
     """Return only real timed segments ({start,end,text}); drop anything else."""
-    segments = []
+    segments: list[dict] = []
     if not isinstance(raw, list):
         return segments
     for seg in raw:
@@ -36,13 +36,15 @@ def _validated_caption_segments(raw) -> list:
 
 
 def _segments_stored_on_timeline(tl_json: dict) -> list:
-    subtitles = tl_json.get("subtitles") if isinstance(tl_json.get("subtitles"), dict) else {}
+    raw_subtitles = tl_json.get("subtitles")
+    subtitles: dict = raw_subtitles if isinstance(raw_subtitles, dict) else {}
+    raw_metadata = tl_json.get("metadata")
+    metadata: dict = raw_metadata if isinstance(raw_metadata, dict) else {}
     for candidate in (
         subtitles.get("segments"),
         tl_json.get("captions"),
         tl_json.get("transcript_segments"),
-        (tl_json.get("metadata") or {}).get("transcript_segments")
-        if isinstance(tl_json.get("metadata"), dict) else None,
+        metadata.get("transcript_segments"),
     ):
         segments = _validated_caption_segments(candidate)
         if segments:
