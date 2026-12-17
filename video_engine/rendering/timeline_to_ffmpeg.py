@@ -597,20 +597,40 @@ class TimelineCompiler:
 
         # Extract audio metadata for effects
         metadata = timeline_json.get("metadata", {})
+        if not isinstance(metadata, dict):
+            metadata = {}
         audio_meta = metadata.get("audio", {})
+        if not isinstance(audio_meta, dict):
+            audio_meta = {}
         audio_settings = timeline_json.get("audio_settings", {})
+        if not isinstance(audio_settings, dict):
+            audio_settings = {}
         
         apply_normalize = audio_meta.get("normalize", audio_settings.get("normalize", False))
         apply_ducking = audio_meta.get("ducking", audio_settings.get("ducking", False))
+        # Mixer master (canonical: audio_settings.master_volume/master_muted)
+        master_volume = audio_settings.get("master_volume", audio_meta.get("master_volume", 1.0))
+        try:
+            master_volume = float(master_volume)
+        except (TypeError, ValueError):
+            raise ValueError("audio_settings.master_volume is not a number")
+        if not math.isfinite(master_volume) or master_volume < 0:
+            raise ValueError("audio_settings.master_volume must be finite and >= 0")
+        if audio_settings.get("master_muted", audio_meta.get("master_muted", False)):
+            master_volume = 0.0
 
         # Extract video color metadata (supports color_correction, color_settings, and color_grading / color_wheels)
         video_meta = metadata.get("video", {})
-        global_color_meta = dict(
+        # Canonical timeline preset location: color_settings. Legacy
+        # color_meta (pre-Gap-1 writer) is honoured underneath it so a
+        # timeline compiled without normalisation still renders its grade.
+        global_color_meta = dict(timeline_json.get("color_meta") or {})
+        global_color_meta.update(dict(
             video_meta.get("color_correction")
             or video_meta.get("color")
             or timeline_json.get("color_settings")
             or {}
-        )
+        ))
         color_grading = timeline_json.get("color_grading") or {}
         if isinstance(color_grading, dict) and color_grading:
             if "exposure" in color_grading and color_grading["exposure"] is not None:
@@ -650,6 +670,7 @@ class TimelineCompiler:
         filter_complex, has_video, has_audio = self._build_filter_complex(
             video_clips, audio_clips, output_settings, apply_normalize, apply_ducking,
             global_color_meta, graphics_layers, total_duration,
+            master_volume=master_volume,
         )
 
         # Build output mapping
@@ -766,6 +787,7 @@ class TimelineCompiler:
         "CHROMA_KEY": lambda e: (
             build_chromakey_filter(None, e)
         ),
+        "STABILIZE": lambda e: "deshake",
         "BRIGHTNESS": lambda e: (
             f"eq=brightness={(float(e.get('intensity', 1.0)) - 0.5):g}"
         ),
@@ -815,6 +837,7 @@ class TimelineCompiler:
         global_color_meta: Dict[str, Any] = None,
         graphics_layers: List[Dict[str, Any]] = None,
         total_duration: float = 0.0,
+        master_volume: float = 1.0,
     ) -> Tuple[str, bool, bool]:
         """Build the FFmpeg filter complex string."""
         if global_color_meta is None:
@@ -850,7 +873,11 @@ class TimelineCompiler:
                 label = f"v{i}_prep"
                 
                 props = clip.properties
-                color_meta = props.get("color_correction", props.get("color", {}))
+                # Canonical per-clip grade: properties.color_grading
+                color_meta = (props.get("color_grading") or props.get("color_correction")
+                              or props.get("color") or {})
+                if not isinstance(color_meta, dict):
+                    color_meta = {}
                 
                 # 1. Color correction
                 eq_params = []
@@ -865,6 +892,11 @@ class TimelineCompiler:
                 if eq_params:
                     color_filter += f"eq={':'.join(eq_params)},"
                     
+                temperature = str(color_meta.get("temperature", "")).lower()
+                if temperature == "warm":
+                    color_filter += "colortemperature=temperature=4500,"
+                elif temperature == "cold":
+                    color_filter += "colortemperature=temperature=7500,"
                 if "lut_path" in color_meta:
                     lut_escaped = self._escape_filter_path(color_meta['lut_path'])
                     color_filter += f"lut3d=file='{lut_escaped}',"
@@ -908,12 +940,31 @@ class TimelineCompiler:
                         f"fps={fps}"
                     ])
                 else:
-                    prep_filters.extend([
-                        f"scale={w}:{h}:force_original_aspect_ratio=decrease",
-                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
-                        "setsar=1",
-                        f"fps={fps}"
-                    ])
+                    # Transform/PiP scale: properties.scale_x/scale_y are
+                    # fractions of the output frame (PiP writes 0.25-0.5).
+                    try:
+                        scale_x = float(props.get("scale_x", 1.0) or 1.0)
+                        scale_y = float(props.get("scale_y", 1.0) or 1.0)
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Clip {clip.clip_id} has invalid scale")
+                    if not (math.isfinite(scale_x) and math.isfinite(scale_y)) or scale_x <= 0 or scale_y <= 0:
+                        raise ValueError(f"Clip {clip.clip_id} has invalid scale")
+                    if abs(scale_x - 1.0) > 1e-6 or abs(scale_y - 1.0) > 1e-6:
+                        tw = max(2, int(round(w * scale_x)) // 2 * 2)
+                        th = max(2, int(round(h * scale_y)) // 2 * 2)
+                        prep_filters.extend([
+                            f"scale={tw}:{th}:force_original_aspect_ratio=decrease",
+                            f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2",
+                            "setsar=1",
+                            f"fps={fps}"
+                        ])
+                    else:
+                        prep_filters.extend([
+                            f"scale={w}:{h}:force_original_aspect_ratio=decrease",
+                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+                            "setsar=1",
+                            f"fps={fps}"
+                        ])
                 
                 if color_filter:
                     prep_filters.append(color_filter.rstrip(","))
@@ -922,12 +973,18 @@ class TimelineCompiler:
                 prep_filters.append("format=yuva420p")
 
                 if "opacity" in props:
-                    opacity = props["opacity"]
-                    prep_filters.append(f"colorchannelmixer=aa={opacity}")
+                    try:
+                        opacity = float(props["opacity"])
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Clip {clip.clip_id} has invalid opacity")
+                    if not math.isfinite(opacity):
+                        raise ValueError(f"Clip {clip.clip_id} has invalid opacity")
+                    opacity = max(0.0, min(1.0, opacity))
+                    prep_filters.append(f"colorchannelmixer=aa={opacity:g}")
 
                 # 4. Rotate
-                if "rotate" in props:
-                    angle = props["rotate"]
+                if "rotate" in props or "rotation" in props:
+                    angle = props.get("rotate", props.get("rotation"))
                     # Convert degrees to radians for rotate filter
                     prep_filters.append(f"rotate={angle}*PI/180:c=none:ow=rotw({angle}*PI/180):oh=roth({angle}*PI/180)")
 
@@ -1010,11 +1067,17 @@ class TimelineCompiler:
 
                     next_bg = f"bg_ov_{i}"
                     props = clip.properties
-                    blend_mode = props.get("blend_mode", "normal").lower()
+                    blend_mode = str(props.get("blend_mode") or "normal").lower()
 
                     pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
                     pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
-                    pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+                    if props.get("pip_parent") and isinstance(pos_x, (int, float)) and isinstance(pos_y, (int, float)):
+                        # PiP stores a normalised centre offset (-0.35..0.35);
+                        # convert to an overlay expression in output pixels.
+                        pos_params = (f"x='(W-w)/2+{float(pos_x):g}*W':"
+                                      f"y='(H-h)/2+{float(pos_y):g}*H':")
+                    else:
+                        pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
 
                     if blend_mode == "normal":
                         overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
@@ -1049,10 +1112,16 @@ class TimelineCompiler:
 
                     next_bg = f"bg_{i}"
                     props = clip.properties
-                    blend_mode = props.get("blend_mode", "normal").lower()
+                    blend_mode = str(props.get("blend_mode") or "normal").lower()
                     pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
                     pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
-                    pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+                    if props.get("pip_parent") and isinstance(pos_x, (int, float)) and isinstance(pos_y, (int, float)):
+                        # PiP stores a normalised centre offset (-0.35..0.35);
+                        # convert to an overlay expression in output pixels.
+                        pos_params = (f"x='(W-w)/2+{float(pos_x):g}*W':"
+                                      f"y='(H-h)/2+{float(pos_y):g}*H':")
+                    else:
+                        pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
 
                     if blend_mode == "normal":
                         overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
@@ -1186,6 +1255,12 @@ class TimelineCompiler:
             if global_eq:
                 global_filters.append(f"eq={':'.join(global_eq)}")
 
+            g_temperature = str(global_color_meta.get("temperature", "")).lower()
+            if g_temperature == "warm":
+                global_filters.append("colortemperature=temperature=4500")
+            elif g_temperature == "cold":
+                global_filters.append("colortemperature=temperature=7500")
+
             cw = global_color_meta.get("color_wheels")
             if isinstance(cw, dict):
                 def _clamp_wheel(d: Any, ch: str) -> float:
@@ -1247,16 +1322,63 @@ class TimelineCompiler:
                     tempo_filters.append("atempo=0.5")
                     tempo *= 2
                 tempo_filters.append(f"atempo={tempo}")
-                volume = 0 if c.properties.get("muted") else float(c.properties.get("volume", 1.0))
-                if not math.isfinite(volume) or volume < 0:
-                    raise ValueError(f"Clip {c.clip_id} has invalid volume")
+                # Mixer chain: clip volume x track volume x master volume;
+                # muted at clip/track/master level or solo-excluded = silent.
+                def _gain(key, default=1.0):
+                    try:
+                        value = float(c.properties.get(key, default))
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Clip {c.clip_id} has invalid {key}")
+                    if not math.isfinite(value) or value < 0:
+                        raise ValueError(f"Clip {c.clip_id} has invalid {key}")
+                    return value
+                muted = bool(c.properties.get("muted") or c.properties.get("track_muted")
+                             or c.properties.get("track_solo_excluded"))
+                volume = 0.0 if muted else _gain("volume") * _gain("track_volume") * master_volume
+                extra_filters = []
+                eq = c.properties.get("eq")
+                if isinstance(eq, dict):
+                    for freq, width, key in ((100, 200, "bass"), (1000, 500, "mid"), (8000, 3000, "treble")):
+                        try:
+                            gain_db = float(eq.get(key, 0) or 0)
+                        except (TypeError, ValueError):
+                            raise ValueError(f"Clip {c.clip_id} has invalid eq.{key}")
+                        if abs(gain_db) > 0.01:
+                            gain_db = max(-20.0, min(20.0, gain_db))
+                            extra_filters.append(f"equalizer=f={freq}:t=o:w={width}:g={gain_db:.1f}")
+                try:
+                    fade_in = float(c.properties.get("fade_in", 0) or 0)
+                    fade_out = float(c.properties.get("fade_out", 0) or 0)
+                except (TypeError, ValueError):
+                    raise ValueError(f"Clip {c.clip_id} has invalid fade")
+                if fade_in > 0:
+                    extra_filters.append(f"afade=t=in:st=0:d={fade_in:g}")
+                if fade_out > 0:
+                    extra_filters.append(
+                        f"afade=t=out:st={max(0.0, c.timeline_duration - fade_out):g}:d={fade_out:g}")
+                extra = ("," + ",".join(extra_filters)) if extra_filters else ""
                 audio_filter = (
                     f"[{input_idx}:a]asetpts=PTS-STARTPTS,{','.join(tempo_filters)},"
-                    f"atrim=duration={c.timeline_duration},volume={volume},"
+                    f"atrim=duration={c.timeline_duration},volume={volume:g}{extra},"
                     f"aresample={output_settings.get('audio_sample_rate', 48000)},"
                     f"aformat=channel_layouts=stereo:sample_fmts=fltp,"
                     f"adelay={delay_ms}|{delay_ms}[{lbl}]"
                 )
+                # Pan (clip pan wins over track pan): constant-centre gains.
+                pan_raw = c.properties.get("pan", c.properties.get("track_pan", 0))
+                try:
+                    pan = float(pan_raw or 0)
+                except (TypeError, ValueError):
+                    raise ValueError(f"Clip {c.clip_id} has invalid pan")
+                if not math.isfinite(pan):
+                    raise ValueError(f"Clip {c.clip_id} has invalid pan")
+                pan = max(-1.0, min(1.0, pan))
+                if abs(pan) > 1e-6:
+                    left = 1.0 if pan <= 0 else 1.0 - pan
+                    right = 1.0 if pan >= 0 else 1.0 + pan
+                    audio_filter = audio_filter.replace(
+                        f"adelay={delay_ms}|{delay_ms}",
+                        f"pan=stereo|c0={left:g}*c0|c1={right:g}*c1,adelay={delay_ms}|{delay_ms}")
                 filter_parts.append(audio_filter)
                 labels.append(lbl)
             

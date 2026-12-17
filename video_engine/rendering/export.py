@@ -1,6 +1,10 @@
 """
-Export rendering settings and presets.
-High-quality rendering for final output.
+Export rendering settings and presets — SINGLE SOURCE OF TRUTH (Gap 1).
+
+CANONICAL_EXPORT_PRESETS below is the only preset table in the repo.
+backend/app/services/render_presets.py derives its EXPORT_PRESETS dict and
+DB seed defaults from it; export_presets_service/batch export derive their
+FFmpeg args from that. Do not add a second hardcoded preset list anywhere.
 """
 
 from typing import Dict, Any, Optional, List
@@ -36,6 +40,11 @@ class ExportPreset:
     pixel_format: str = "yuv420p"
     audio_sample_rate: int = 48000
     container: str = "mp4"
+    key: str = ""
+    audio_only: bool = False
+    is_default: bool = False
+    db_default: bool = False
+    db_platform: Optional[str] = None  # backend RenderPresetPlatform value if different
     # Advanced options
     profile: Optional[str] = None  # e.g., "high" for H.264
     level: Optional[str] = None    # e.g., "4.1" for H.264
@@ -58,6 +67,7 @@ class ExportPreset:
             "pixel_format": self.pixel_format,
             "audio_sample_rate": self.audio_sample_rate,
             "container": self.container,
+            "audio_only": self.audio_only,
         }
         # Add advanced options if set
         if self.profile:
@@ -73,123 +83,45 @@ class ExportPreset:
         return d
 
 
-# Default export presets
-EXPORT_PRESETS: List[ExportPreset] = [
-    # Preview (fast, low quality)
-    ExportPreset(
-        name="Preview (Fast)",
-        platform=ExportPlatform.CUSTOM,
-        width=640,
-        height=360,
-        fps=30,
-        crf=28,
-        preset="ultrafast",
-    ),
-
-    # Generic 1080p
-    ExportPreset(
-        name="Generic 1080p",
-        platform=ExportPlatform.GENERIC,
-        width=1920,
-        height=1080,
-        fps=30,
-        crf=23,
-        preset="medium",
-    ),
-
-    # YouTube 1080p
-    ExportPreset(
-        name="YouTube 1080p",
-        platform=ExportPlatform.YOUTUBE,
-        width=1920,
-        height=1080,
-        fps=30,
-        crf=18,
-        preset="medium",
-        audio_bitrate="192k",
-        profile="high",
-        level="4.1",
-    ),
-
-    # YouTube 4K
-    ExportPreset(
-        name="YouTube 4K",
-        platform=ExportPlatform.YOUTUBE,
-        width=3840,
-        height=2160,
-        fps=30,
-        crf=15,
-        preset="slow",
-        audio_bitrate="320k",
-        profile="high",
-        level="5.1",
-    ),
-
-    # Shorts/Reels/TikTok (vertical 1080x1920)
-    ExportPreset(
-        name="Shorts/Reels 1080x1920",
-        platform=ExportPlatform.SHORTS,
-        width=1080,
-        height=1920,
-        fps=30,
-        crf=20,
-        preset="medium",
-        profile="high",
-        level="4.1",
-    ),
-
-    # Instagram Feed (square 1080x1080)
-    ExportPreset(
-        name="Instagram Feed 1080x1080",
-        platform=ExportPlatform.INSTAGRAM,
-        width=1080,
-        height=1080,
-        fps=30,
-        crf=23,
-        preset="medium",
-        profile="high",
-        level="4.1",
-    ),
-
-    # Instagram Story/Reels (same as Shorts)
-    ExportPreset(
-        name="Instagram Story/Reels 1080x1920",
-        platform=ExportPlatform.REELS,
-        width=1080,
-        height=1920,
-        fps=30,
-        crf=23,
-        preset="medium",
-        profile="high",
-        level="4.1",
-    ),
-
-    # High Quality Generic
-    ExportPreset(
-        name="High Quality 1080p",
-        platform=ExportPlatform.GENERIC,
-        width=1920,
-        height=1080,
-        fps=30,
-        crf=18,
-        preset="slow",
-        profile="high",
-        level="4.1",
-    ),
-
-    # 4K High Quality
-    ExportPreset(
-        name="High Quality 4K",
-        platform=ExportPlatform.GENERIC,
-        width=3840,
-        height=2160,
-        fps=30,
-        crf=18,
-        preset="slow",
-        profile="high",
-        level="5.1",
-    ),
+# Canonical preset table: (key, name, platform, width, height, fps, crf,
+# encoder preset, audio bitrate, extra kwargs)
+CANONICAL_EXPORT_PRESETS: List[ExportPreset] = [
+    ExportPreset(key="preview_fast", name="Preview (Fast)", platform=ExportPlatform.CUSTOM,
+                 width=640, height=360, crf=28, preset="ultrafast", audio_bitrate="96k",
+                 is_default=True, db_default=True),
+    ExportPreset(key="generic_1080p", name="Generic 1080p", platform=ExportPlatform.GENERIC,
+                 width=1920, height=1080, crf=23, preset="medium", db_default=True),
+    ExportPreset(key="youtube_1080p", name="YouTube 1080p", platform=ExportPlatform.YOUTUBE,
+                 width=1920, height=1080, crf=18, preset="medium", audio_bitrate="192k",
+                 profile="high", level="4.1", is_default=True, db_default=True),
+    ExportPreset(key="youtube_4k", name="YouTube 4K", platform=ExportPlatform.YOUTUBE,
+                 width=3840, height=2160, crf=15, preset="slow", audio_bitrate="320k",
+                 profile="high", level="5.1", db_default=True),
+    ExportPreset(key="instagram_reels", name="Shorts/Reels 1080x1920", platform=ExportPlatform.SHORTS,
+                 width=1080, height=1920, crf=20, preset="medium", db_platform="shorts",
+                 is_default=True, db_default=True),
+    ExportPreset(key="tiktok", name="TikTok 1080x1920", platform=ExportPlatform.TIKTOK,
+                 width=1080, height=1920, crf=22, preset="medium", db_platform="shorts",
+                 db_default=True),
+    ExportPreset(key="twitter", name="Twitter/X 720p", platform=ExportPlatform.GENERIC,
+                 width=1280, height=720, crf=23, preset="medium", db_default=True),
+    ExportPreset(key="instagram_feed", name="Instagram Feed 1080x1080", platform=ExportPlatform.INSTAGRAM,
+                 width=1080, height=1080, crf=23, preset="medium", profile="high", level="4.1",
+                 db_default=True),
+    ExportPreset(key="instagram_story", name="Instagram Story/Reels 1080x1920", platform=ExportPlatform.REELS,
+                 width=1080, height=1920, crf=23, preset="medium", profile="high", level="4.1"),
+    ExportPreset(key="high_quality_1080p", name="High Quality 1080p", platform=ExportPlatform.GENERIC,
+                 width=1920, height=1080, crf=18, preset="slow", profile="high", level="4.1"),
+    ExportPreset(key="high_quality_4k", name="High Quality 4K", platform=ExportPlatform.GENERIC,
+                 width=3840, height=2160, crf=18, preset="slow", profile="high", level="5.1"),
+    ExportPreset(key="podcast_audio", name="Podcast Audio", platform=ExportPlatform.CUSTOM,
+                 width=0, height=0, fps=0, crf=0, preset="medium", video_codec="",
+                 audio_codec="libmp3lame", audio_bitrate="192k", pixel_format="",
+                 container="mp3", audio_only=True),
 ]
+
+# Backwards-compatible alias — same objects, not a duplicate table.
+EXPORT_PRESETS: List[ExportPreset] = CANONICAL_EXPORT_PRESETS
 
 
 def get_export_presets() -> List[ExportPreset]:

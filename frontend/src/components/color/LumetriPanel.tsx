@@ -40,7 +40,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
   const [suggestedPreset, setSuggestedPreset] = useState<string | null>(null);
   const [loadingPresets, setLoadingPresets] = useState(false);
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
   const [presetError, setPresetError] = useState<string | null>(null);
 
   // Load presets on mount
@@ -86,23 +86,53 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
     }
   }, [activeTimelineId]);
 
-  // AI suggest — uses a basic mock shot_analysis payload derived from current state
-  const handleAiSuggest = useCallback(async () => {
+  // Rule-based preset picker (not AI): deterministic backend rules applied
+  // to REAL shot analysis from the vision pipeline. No fabricated payload:
+  // without analysed shots this reports an error and suggests nothing.
+  const handleRuleBasedSuggest = useCallback(async () => {
     if (!activeTimelineId) {
       setPresetError('No active timeline selected.');
       return;
     }
+    if (!projectId) {
+      setPresetError('No project selected, so no shot analysis is available.');
+      return;
+    }
     setPresetError(null);
-    setAiLoading(true);
+    setSuggestLoading(true);
     try {
-      // Derive simple shot_analysis from current slider values
-      const shotAnalysis = {
-        brightness_score: Math.max(0, Math.min(1, 0.5 + exposure * 0.1)),
-        motion_energy: 0.3,
-        is_talking_head: false,
-        temperature: 'neutral',
+      const vision: any = await aiDirectorApi.getVisionAnalysis(projectId);
+      const shots: any[] = vision?.data?.analysis?.shots || [];
+      if (!Array.isArray(shots) || shots.length === 0) {
+        throw new Error(
+          'No shot analysis available for this project yet; run vision analysis on real media first.',
+        );
+      }
+      const brightnessValues = shots
+        .map((shot) => shot.brightness_score)
+        .filter((v) => typeof v === 'number' && Number.isFinite(v));
+      const motionMap: Record<string, number> = {
+        static: 0, low: 0.25, medium: 0.5, high: 0.85,
       };
-      const res = await api.post('/color/ai-suggest', {
+      const motionValues = shots
+        .map((shot) => motionMap[String(shot.motion_energy || '').toLowerCase()])
+        .filter((v) => typeof v === 'number');
+      if (brightnessValues.length === 0 || motionValues.length === 0) {
+        throw new Error(
+          'Shot analysis is missing brightness/motion measurements; no preset suggested.',
+        );
+      }
+      const mean = (values: number[]) =>
+        values.reduce((sum, v) => sum + v, 0) / values.length;
+      const shotAnalysis = {
+        // Vision brightness is 0-255; the rule endpoint expects 0-1.
+        brightness_score: Math.max(0, Math.min(1, mean(brightnessValues) / 255)),
+        motion_energy: mean(motionValues),
+        is_talking_head:
+          shots.filter((shot) => shot.shot_type === 'A-ROLL').length * 2 > shots.length,
+        // temperature intentionally omitted: vision analysis does not measure it.
+      };
+      const res = await api.post('/color/suggest', {
         shot_analysis: shotAnalysis,
         timeline_id: activeTimelineId,
       });
@@ -110,11 +140,13 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
       setSuggestedPreset(suggested);
       setActivePreset(suggested);
     } catch (err: any) {
-      setPresetError(err?.response?.data?.detail || 'AI suggestion failed.');
+      setPresetError(
+        err?.response?.data?.detail || err?.message || 'Rule-based preset suggestion failed.',
+      );
     } finally {
-      setAiLoading(false);
+      setSuggestLoading(false);
     }
-  }, [activeTimelineId, exposure]);
+  }, [activeTimelineId, projectId]);
 
   return (
     <div className={`w-full bg-gray-900 border border-gray-800 rounded-lg p-3 overflow-y-auto flex flex-col text-gray-200 ${className}`}>
@@ -127,17 +159,17 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm font-semibold text-gray-300 uppercase tracking-wide">Presets</h3>
           <button
-            onClick={handleAiSuggest}
-            disabled={aiLoading || !activeTimelineId}
+            onClick={handleRuleBasedSuggest}
+            disabled={suggestLoading || !activeTimelineId}
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            title="AI picks the best preset for this timeline"
+            title="Deterministic rules pick a preset from real shot analysis (not AI)"
           >
-            {aiLoading ? (
+            {suggestLoading ? (
               <span className="animate-spin">⏳</span>
             ) : (
-              <span>🤖</span>
+              <span>◎</span>
             )}
-            AI Suggest
+            Suggest from Shot Analysis
           </button>
         </div>
 
@@ -178,7 +210,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
                       </span>
                       {isSuggested && (
                         <span className="text-xs bg-yellow-600 text-yellow-100 px-1 rounded">
-                          AI Pick
+                          Rule-based pick
                         </span>
                       )}
                     </div>

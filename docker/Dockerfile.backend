@@ -4,11 +4,23 @@ WORKDIR /app
 ENV PYTHONPATH=/app:/app/backend
 
 # Install system dependencies including FFmpeg for media analysis & rendering
+# postgresql-client-16 (pg_dump/psql matching the pgvector/pgvector:pg16 server;
+# Debian bookworm's default client is 15 and pg_dump refuses a newer server).
+# Installed from the official PGDG apt repository.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
     ffmpeg \
     curl \
+    ca-certificates \
+    gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+       | gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+       > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies

@@ -1,4 +1,9 @@
-# Backend dependencies
+# Backend dependencies -- SINGLE SOURCE OF TRUTH (Gap 3).
+# requirements.txt = runtime + test deps (what CI and Docker install).
+# pyproject.toml mirrors these exact specifiers: [project] dependencies =
+# runtime below, [project.optional-dependencies].dev = test deps below +
+# mypy/ruff pins (CI installs those two pins explicitly; they are not in the
+# production image). backend/tests/test_gap3_ci_contract.py fails on drift.
 fastapi==0.110.1
 uvicorn[standard]==0.29.0
 sqlalchemy==2.0.30
@@ -31,3 +36,4 @@ pgvector==0.2.1
 google-api-python-client==2.108.0
 google-auth-httplib2==0.1.1
 google-auth-oauthlib==1.1.0
+faster-whisper==1.2.1

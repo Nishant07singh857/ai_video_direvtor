@@ -1,7 +1,7 @@
 # AI Video Director Project Task List
 
 ## 1. Frontend UI vs Application State Drift
-- [x] Update `frontend/src/app/projects/[id]/page.tsx` to use the `NLEWorkspace` layout.
+- [ ] Update `frontend/src/app/projects/[id]/page.tsx` to use the `NLEWorkspace` layout. <!-- corrected 2026-12-16 (Gap 5/6): was falsely checked; NLEWorkspace is unimported dead code at d472315, deletion/wiring is Team A Gap 5 scope -->
 - [x] Connect editing panels (`AudioMixer`, `LumetriPanel`, etc.) to the application state.
 
 ## 2. Backend Services Logic Mismatch

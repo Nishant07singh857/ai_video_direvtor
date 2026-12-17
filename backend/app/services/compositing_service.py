@@ -6,6 +6,7 @@ Integrates with ClipCompositing model and Timeline representations.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from typing import Any, Dict, Optional, Union
 from uuid import UUID
@@ -36,6 +37,22 @@ def _resolve_blend_mode(blend_mode: Union[str, BlendMode]) -> BlendMode:
     except Exception:
         # Fallback to normal if invalid
         return BlendMode.NORMAL
+
+
+def _clip_properties(clip: Dict[str, Any]) -> Dict[str, Any]:
+    """Canonical clip["properties"] dict, lifting legacy top-level keys.
+
+    The render compiler reads only properties, so compositing writes must
+    land there; any legacy top-level value is migrated, never dropped.
+    """
+    props = dict(clip.get("properties") or {}) if isinstance(clip.get("properties"), dict) else {}
+    for key in ("blend_mode", "opacity", "chroma_key", "chroma_key_color",
+                "position_x", "position_y", "scale_x", "scale_y", "rotation", "pip_parent"):
+        if key in clip and clip[key] is not None and key not in props:
+            props[key] = clip[key]
+        clip.pop(key, None)
+    clip["properties"] = props
+    return props
 
 
 async def _find_timeline_for_clip(
@@ -158,14 +175,15 @@ async def apply_blend_mode(
     tl_res = await db.execute(select(Timeline).where(Timeline.id == comp.timeline_id))
     timeline = tl_res.scalar_one_or_none()
     if timeline and timeline.timeline_json:
-        timeline_dict = dict(timeline.timeline_json)
+        timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
         updated = False
         for track in timeline_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
-                    clip["blend_mode"] = mode_enum.value
+                    props = _clip_properties(clip)
+                    props["blend_mode"] = mode_enum.value
                     if opacity is not None:
-                        clip["opacity"] = comp.opacity
+                        props["opacity"] = comp.opacity
                     updated = True
         if updated:
             timeline.timeline_json = timeline_dict
@@ -193,12 +211,12 @@ async def set_clip_opacity(
     tl_res = await db.execute(select(Timeline).where(Timeline.id == comp.timeline_id))
     timeline = tl_res.scalar_one_or_none()
     if timeline and timeline.timeline_json:
-        timeline_dict = dict(timeline.timeline_json)
+        timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
         updated = False
         for track in timeline_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
-                    clip["opacity"] = norm_opacity
+                    _clip_properties(clip)["opacity"] = norm_opacity
                     updated = True
         if updated:
             timeline.timeline_json = timeline_dict
@@ -286,7 +304,7 @@ async def apply_picture_in_picture(
     comp.scale_y = scale
 
     # Record PiP relationship in timeline_json
-    timeline_dict = dict(timeline.timeline_json or {})
+    timeline_dict = copy.deepcopy(dict(timeline.timeline_json or {}))
     pip_list = list(timeline_dict.get("pip_relationships") or [])
     pip_list = [p for p in pip_list if str(p.get("overlay_clip_id")) != str(overlay_clip_id)]
 
@@ -307,11 +325,12 @@ async def apply_picture_in_picture(
     for track in timeline_dict.get("tracks", []):
         for clip in track.get("clips", []):
             if str(clip.get("id")) == str(overlay_clip_id):
-                clip["position_x"] = pos_x
-                clip["position_y"] = pos_y
-                clip["scale_x"] = scale
-                clip["scale_y"] = scale
-                clip["pip_parent"] = str(main_clip_id)
+                props = _clip_properties(clip)
+                props["position_x"] = pos_x
+                props["position_y"] = pos_y
+                props["scale_x"] = scale
+                props["scale_y"] = scale
+                props["pip_parent"] = str(main_clip_id)
 
     timeline.timeline_json = timeline_dict
     flag_modified(timeline, "timeline_json")
@@ -423,17 +442,18 @@ async def apply_chroma_key(
     tl_res = await db.execute(select(Timeline).where(Timeline.id == comp.timeline_id))
     timeline = tl_res.scalar_one_or_none()
     if timeline and timeline.timeline_json:
-        timeline_dict = dict(timeline.timeline_json)
+        timeline_dict = copy.deepcopy(dict(timeline.timeline_json))
         updated = False
         for track in timeline_dict.get("tracks", []):
             for clip in track.get("clips", []):
                 if str(clip.get("id")) == str(clip_id):
-                    clip["chroma_key"] = {
+                    props = _clip_properties(clip)
+                    props["chroma_key"] = {
                         "color": clean_color,
                         "similarity": similarity,
                         "blend": blend,
                     }
-                    clip["chroma_key_color"] = clean_color
+                    props["chroma_key_color"] = clean_color
                     updated = True
         if updated:
             timeline.timeline_json = timeline_dict

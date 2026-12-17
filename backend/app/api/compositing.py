@@ -130,9 +130,10 @@ async def render_timeline_preview_frame(timeline: Timeline, time_seconds: float)
                     source_start = float(clip.get("source_start", 0.0))
                     target_offset = max(0.0, source_start + (time_seconds - start))
 
-                    ck = clip.get("chroma_key") or clip.get("chromakey")
-                    if not ck and clip.get("chroma_key_color"):
-                        ck = {"color": clip.get("chroma_key_color")}
+                    props = clip.get("properties") or {}
+                    ck = props.get("chroma_key") or clip.get("chroma_key") or clip.get("chromakey")
+                    if not ck and (props.get("chroma_key_color") or clip.get("chroma_key_color")):
+                        ck = {"color": props.get("chroma_key_color") or clip.get("chroma_key_color")}
                     if ck and ck.get("color"):
                         raw_col = str(ck["color"]).strip()
                         if re.fullmatch(r"#?[0-9a-fA-F]{6}", raw_col):

@@ -56,7 +56,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
   const [actionStatus, setActionStatus] = useState<string | null>(null);
 
   // Subtitle state
-  const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(false); // only after real segments attach
   const [subtitleStyle, setSubtitleStyle] = useState('viral-yellow');
   const [subtitlePosition, setSubtitlePosition] = useState<'bottom' | 'center' | 'top'>('bottom');
   const [subtitleFontSize, setSubtitleFontSize] = useState(28);
@@ -249,10 +249,24 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
   const handleGenerateCaptions = async () => {
     if (!projectId) return;
     setGeneratingSubtitles(true);
-    setSubtitlesStatus('Listening & transcribing speech...');
+    // Honest flow: this attaches existing timed transcript segments only.
+    // It does not transcribe; the backend returns 501 when none exist.
+    setSubtitlesStatus('Checking for existing timed transcript segments...');
     try {
-      await aiDirectorApi.promptEdit(projectId, 'Generate animated viral subtitles with yellow highlight text', activeTimelineId);
-      setSubtitlesStatus('Auto-captions generated and synced to timeline!');
+      const res: any = await aiDirectorApi.promptEdit(
+        projectId,
+        'Attach captions from existing transcript segments with yellow highlight text',
+        activeTimelineId,
+      );
+      const segments = res?.data?.timeline_json?.subtitles?.segments;
+      if (!Array.isArray(segments) || segments.length === 0) {
+        throw new Error(
+          'transcription_unavailable: backend returned no timed caption segments, so no captions were created',
+        );
+      }
+      setSubtitlesStatus(
+        `Attached ${segments.length} existing timed transcript segment(s) as captions.`,
+      );
       setSubtitlesEnabled(true);
       onUpdate?.({
         subtitles: {
@@ -261,11 +275,16 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
           position: subtitlePosition,
           fontSize: subtitleFontSize,
           hasBox: subtitleBox,
+          segments,
         },
       });
     } catch (e: any) {
       setSubtitlesEnabled(false);
-      const errMsg = e?.response?.data?.detail || e?.message || 'Caption generation failed';
+      const detail = e?.response?.data?.detail;
+      const errMsg =
+        (typeof detail === 'string' ? detail : detail?.message) ||
+        e?.message ||
+        'Captions unavailable';
       setSubtitlesStatus(`Error: ${errMsg}`);
     } finally {
       setGeneratingSubtitles(false);
@@ -633,7 +652,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             <div className="p-2.5 bg-primary-950/40 rounded-lg border border-primary-700/40 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white text-xs flex items-center gap-1.5">
-                  <Wand2 className="w-3.5 h-3.5 text-primary-400" /> Auto AI Captions
+                  <Wand2 className="w-3.5 h-3.5 text-primary-400" /> Captions from Transcript
                 </span>
                 <input
                   type="checkbox"
@@ -643,7 +662,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 />
               </div>
               <p className="text-[10px] text-gray-400">
-                Automatically transcribe speech from your video and sync animated captions.
+                Attach existing timed transcript segments as captions. Transcription is not available in this build; without stored segments this will report an error.
               </p>
               <button
                 onClick={handleGenerateCaptions}
@@ -651,7 +670,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 className="w-full py-1.5 px-3 bg-primary-600 hover:bg-primary-500 disabled:bg-gray-700 text-white rounded font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {generatingSubtitles ? 'Transcribing...' : 'Generate Auto Captions'}
+                {generatingSubtitles ? 'Checking transcript...' : 'Attach Captions from Transcript'}
               </button>
               {subtitlesStatus && (
                 <div

@@ -3,7 +3,7 @@ Color Grading API — Phase 12B
 Endpoints:
   GET  /api/v1/color/presets
   POST /api/v1/color/apply-preset
-  POST /api/v1/color/ai-suggest
+  POST /api/v1/color/suggest (rule-based; /ai-suggest legacy alias)
   POST /api/v1/color/per-clip
 """
 
@@ -83,7 +83,8 @@ async def apply_color_preset(
     return result
 
 
-@router.post("/ai-suggest", summary="AI suggests the best colour preset")
+@router.post("/suggest", summary="Rule-based colour preset suggestion from shot analysis")
+@router.post("/ai-suggest", summary="Rule-based colour preset suggestion (legacy alias)", deprecated=True)
 async def ai_suggest_color(
     body: AISuggestRequest = Body(...),
     db: AsyncSession = Depends(get_db),
@@ -97,6 +98,7 @@ async def ai_suggest_color(
 
     response: Dict[str, Any] = {
         "suggested_preset": suggested_preset,
+        "engine": "rule_based_shot_analysis",
         "preset_info": cg_service.BUILTIN_LUTS.get(suggested_preset, {}),
     }
 

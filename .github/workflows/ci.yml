@@ -2,15 +2,31 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
   pull_request:
     branches: [main]
 
+# Gap 3: CI must test the production path, not only SQLite.
+# - backend-sqlite: fast gate (ruff, mypy, route-count assert, pytest+coverage)
+# - backend-postgres: pgvector Postgres + Redis services, real
+#   `alembic upgrade head` + `alembic check`, PG-specific tests, full suite.
+#   NOTE (honest): backend/tests/conftest.py forces per-test SQLite engines,
+#   so the shared suite's fixtures do not run on Postgres; the Postgres gate
+#   is migrations + alembic check + tests/test_gap*_*.py PG checks gated on
+#   TEST_DATABASE_URL_SYNC (set only here). Changing conftest is out of
+#   Team B ownership; coordinator follow-up.
+# - docker: build both images + validate both compose files.
+# - frontend: tsc + eslint (npm run lint) + build, Node 20 (matches Dockerfile).
+# - e2e: Playwright journey (unchanged scope).
+
 jobs:
-  backend:
+  backend-sqlite:
     runs-on: ubuntu-latest
     env:
       PYTHONPATH: .:..
+      CELERY_ENABLED: 'false'
+      RENDER_SYNC_FALLBACK: 'true'
+      LLM_ENABLED: 'false'
     defaults:
       run:
         working-directory: backend
@@ -26,16 +42,118 @@ jobs:
         with:
           path: ~/.cache/pip
           key: pip-${{ hashFiles('backend/requirements.txt') }}
+      - name: Install dependencies (incl. pinned mypy/ruff from pyproject dev extras)
+        run: |
+          pip install -r requirements.txt
+          pip install "mypy==1.10.0" "ruff==0.4.4"
+      - name: Ruff (backend)
+        run: python -m ruff check app tests
+      - name: Mypy (real gate, baseline config in pyproject.toml)
+        run: python -m mypy app
+      - name: Route count assert (exact; update EXPECTED_ROUTE_COUNT deliberately)
+        run: |
+          python - <<'PY'
+          from app.main import app
+          from tests.test_gap3_ci_contract import EXPECTED_ROUTE_COUNT
+          actual = len(app.routes)
+          print(f"routes: actual={actual} expected={EXPECTED_ROUTE_COUNT}")
+          assert actual == EXPECTED_ROUTE_COUNT, (
+              "Route count changed. If intentional, update "
+              "EXPECTED_ROUTE_COUNT in backend/tests/test_gap3_ci_contract.py "
+              "in the same PR."
+          )
+          PY
+      - name: Run tests with coverage gate
+        run: python -m pytest tests/ -q --tb=short --cov=app --cov-report=term --cov-fail-under=50  # measured 57% total 2026-12-16
+
+  backend-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: director
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_video_director_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U director -d ai_video_director_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PYTHONPATH: .:..
+      ENVIRONMENT: test
+      SECRET_KEY: ci-ephemeral-secret-key-at-least-32-chars
+      DATABASE_URL: postgresql+asyncpg://director:ci-only-password@localhost:5432/ai_video_director_ci
+      DATABASE_URL_SYNC: postgresql://director:ci-only-password@localhost:5432/ai_video_director_ci
+      TEST_DATABASE_URL_SYNC: postgresql://director:ci-only-password@localhost:5432/ai_video_director_ci
+      REDIS_URL: redis://localhost:6379/0
+      MEDIA_STORAGE_ROOT: /tmp/ai_vd_ci_media
+      BACKUPS_ROOT: /tmp/ai_vd_ci_backups
+      BACKEND_CORS_ORIGINS: http://localhost:3000
+      CELERY_ENABLED: 'false'
+      RENDER_SYNC_FALLBACK: 'true'
+      LLM_ENABLED: 'false'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install FFmpeg + postgresql-client-16
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg postgresql-client
       - name: Install dependencies
         run: pip install -r requirements.txt
-      - name: Verify backend imports & Alembic schema chain
+      - name: Migrations on real Postgres (pgvector) + alembic check (zero drift gate)
         run: |
-          python -c "from app.main import app; print('OK:', len(app.routes))"
-          python -c "from alembic import command; from alembic.config import Config; c = Config('alembic.ini'); command.upgrade(c, 'head', sql=True)" > /dev/null
-      - name: Type check (mypy)
-        run: python -m mypy app --ignore-missing-imports --no-error-summary || true
-      - name: Run tests
+          mkdir -p /tmp/ai_vd_ci_media /tmp/ai_vd_ci_backups
+          python -m alembic upgrade head
+          python -m alembic check
+          PGPASSWORD=ci-only-password psql -h localhost -U director -d ai_video_director_ci \
+            -tAc "SELECT extname FROM pg_extension WHERE extname='vector'" | grep -x vector
+          PGPASSWORD=ci-only-password psql -h localhost -U director -d ai_video_director_ci \
+            -tAc "SELECT data_type FROM information_schema.columns WHERE table_name='render_jobs' AND column_name='duration'" | grep -x "double precision"
+      - name: Redis reachable
+        run: python -c "import redis; assert redis.Redis.from_url('redis://localhost:6379/0').ping()"
+      - name: Full pytest suite (fixtures are SQLite; PG checks via TEST_DATABASE_URL_SYNC)
         run: python -m pytest tests/ -q --tb=short
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key-at-least-32-chars
+          POSTGRES_USER: director
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_video_director
+          DATABASE_URL: postgresql+asyncpg://director:ci-only-password@db:5432/ai_video_director
+          DATABASE_URL_SYNC: postgresql://director:ci-only-password@db:5432/ai_video_director
+          REDIS_URL: redis://redis:6379/0
+          BACKEND_CORS_ORIGINS: http://localhost:3000
+          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+        run: |
+          docker compose -f docker-compose.prod.yml config -q
+          docker compose -f docker/docker-compose.yml config -q
+      - name: Build backend image (postgresql-client-16 + pg_dump present)
+        run: |
+          docker build -f docker/Dockerfile.backend -t ai-video-director-backend:ci .
+          docker run --rm --entrypoint sh ai-video-director-backend:ci -c "pg_dump --version && psql --version && id -u"
+      - name: Build frontend image (public/ present, non-root)
+        run: |
+          docker build -f docker/Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1 -t ai-video-director-frontend:ci .
+          test "$(docker run --rm --entrypoint id ai-video-director-frontend:ci -u)" != "0"
 
   frontend:
     runs-on: ubuntu-latest
@@ -56,16 +174,41 @@ jobs:
         run: npm ci
       - name: TypeScript check
         run: npx tsc --noEmit
+      - name: ESLint
+        run: npm run lint
       - name: Build
         run: npm run build
 
   e2e:
     runs-on: ubuntu-latest
-    needs: [backend, frontend]
+    needs: [backend-sqlite, frontend]
+    # Migrations are Postgres-targeted (gen_random_uuid() defaults); running
+    # `alembic upgrade head` on SQLite cannot work (verified 2026-12-16), so
+    # E2E runs on the same pgvector Postgres + Redis as production.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: director
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_video_director_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U director -d ai_video_director_e2e"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       PYTHONPATH: .:..
-      DATABASE_URL: sqlite+aiosqlite:///./ci_e2e.db
-      DATABASE_URL_SYNC: sqlite:///./ci_e2e.db
+      DATABASE_URL: postgresql+asyncpg://director:ci-only-password@localhost:5432/ai_video_director_e2e
+      DATABASE_URL_SYNC: postgresql://director:ci-only-password@localhost:5432/ai_video_director_e2e
+      REDIS_URL: redis://localhost:6379/0
       MEDIA_STORAGE_ROOT: /tmp/ai_vd_ci_media
       BACKUPS_ROOT: /tmp/ai_vd_ci_backups
       BACKEND_CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000

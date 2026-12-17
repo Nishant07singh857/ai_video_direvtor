@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /admin
+Disallow: /projects
+Disallow: /login
+Disallow: /register
+Allow: /

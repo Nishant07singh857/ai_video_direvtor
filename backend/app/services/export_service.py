@@ -310,7 +310,14 @@ class ExportService:
             pass
 
     async def _resolve_clips(self, timeline_json: Dict[str, Any], project_id: uuid.UUID, db) -> List[Any]:
-        """Resolve timeline clips to source file paths."""
+        """Resolve timeline clips to source file paths.
+
+        Normalising here (idempotent) guarantees legacy top-level
+        effects/compositing/mixer settings are lifted into
+        clip["properties"] — the only place the compiler reads — even if a
+        caller hands this resolver an un-normalised timeline.
+        """
+        timeline_json = normalize_timeline(timeline_json)
         assets_result = await db.execute(select(MediaAsset).where(MediaAsset.project_id == project_id))
         assets = {str(asset.id): asset for asset in assets_result.scalars().all()}
         resolved = []

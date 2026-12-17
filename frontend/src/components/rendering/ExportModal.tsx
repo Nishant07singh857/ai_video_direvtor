@@ -13,6 +13,9 @@ export interface ExportPresetConfig {
   aspect: string;
 }
 
+// Presentation metadata only (icon/badge/aspect). Encoding parameters live
+// solely in the backend canonical preset table (video_engine CANONICAL_EXPORT_PRESETS);
+// every id below must exist there (contract-tested).
 export const EXPORT_PRESETS: ExportPresetConfig[] = [
   {
     id: 'youtube_1080p',

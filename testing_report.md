@@ -1,3 +1,7 @@
+> **STALE / HISTORICAL (marked 2026-12-16, Gap 6):** this document predates
+> the d472315 remediation and the remaining-7-gaps work. Claims below are
+> NOT current status. Current status: `FIX_REPORT.md` + `PROGRESS.md`.
+
 # Deep Testing Report: AI Models & Video Rendering Components
 
 ## Environment Setup Issues

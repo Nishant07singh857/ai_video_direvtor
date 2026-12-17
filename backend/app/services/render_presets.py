@@ -1,10 +1,10 @@
 """
 Idempotent seed data for the built-in render presets.
 
-Phase 32A: Extended presets covering YouTube 1080p/4K, Instagram Reels,
-TikTok, Twitter/X, and podcast audio-only.  An in-memory EXPORT_PRESETS dict
-is also provided so the rendering service can look up preset parameters by
-name without a DB round-trip when building FFmpeg commands.
+EXPORT_PRESETS and the DB seed defaults are DERIVED from the canonical
+table in video_engine.rendering.export.CANONICAL_EXPORT_PRESETS (single
+source of truth, Gap 1) so the rendering service can look up preset
+parameters by key without a DB round-trip.
 """
 
 from __future__ import annotations
@@ -21,85 +21,26 @@ from app.models import RenderPreset, RenderPresetPlatform
 # In-memory preset definitions used for FFmpeg command building (Phase 32A)
 # ---------------------------------------------------------------------------
 
+from video_engine.rendering.export import CANONICAL_EXPORT_PRESETS
+
+# Derived from the canonical table in video_engine.rendering.export —
+# the single source of truth. Keys are the canonical preset keys.
 EXPORT_PRESETS: Dict[str, Dict[str, Any]] = {
-    "youtube_1080p": {
-        "width": 1920,
-        "height": 1080,
-        "fps": 30,
-        "crf": 18,
-        "preset": "medium",
-        "video_codec": "libx264",
-        "audio_codec": "aac",
-        "audio_bitrate": "192k",
-        "pixel_format": "yuv420p",
-        "container": "mp4",
-        "audio_only": False,
-    },
-    "youtube_4k": {
-        "width": 3840,
-        "height": 2160,
-        "fps": 30,
-        "crf": 15,
-        "preset": "slow",
-        "video_codec": "libx264",
-        "audio_codec": "aac",
-        "audio_bitrate": "320k",
-        "pixel_format": "yuv420p",
-        "container": "mp4",
-        "audio_only": False,
-    },
-    "instagram_reels": {
-        "width": 1080,
-        "height": 1920,
-        "fps": 30,
-        "crf": 20,
-        "preset": "medium",
-        "video_codec": "libx264",
-        "audio_codec": "aac",
-        "audio_bitrate": "128k",
-        "pixel_format": "yuv420p",
-        "container": "mp4",
-        "audio_only": False,
-    },
-    "tiktok": {
-        "width": 1080,
-        "height": 1920,
-        "fps": 30,
-        "crf": 22,
-        "preset": "medium",
-        "video_codec": "libx264",
-        "audio_codec": "aac",
-        "audio_bitrate": "128k",
-        "pixel_format": "yuv420p",
-        "container": "mp4",
-        "audio_only": False,
-    },
-    "twitter": {
-        "width": 1280,
-        "height": 720,
-        "fps": 30,
-        "crf": 23,
-        "preset": "medium",
-        "video_codec": "libx264",
-        "audio_codec": "aac",
-        "audio_bitrate": "128k",
-        "pixel_format": "yuv420p",
-        "container": "mp4",
-        "audio_only": False,
-    },
-    "podcast_audio": {
-        "width": 0,
-        "height": 0,
-        "fps": 0,
-        "crf": 0,
-        "preset": "medium",
-        "video_codec": "",
-        "audio_codec": "libmp3lame",
-        "audio_bitrate": "192k",
-        "pixel_format": "",
-        "container": "mp3",
-        "audio_only": True,
-    },
+    preset.key: {
+        "name": preset.name,
+        "width": preset.width,
+        "height": preset.height,
+        "fps": preset.fps,
+        "crf": preset.crf,
+        "preset": preset.preset,
+        "video_codec": preset.video_codec,
+        "audio_codec": preset.audio_codec,
+        "audio_bitrate": preset.audio_bitrate,
+        "pixel_format": preset.pixel_format,
+        "container": preset.container,
+        "audio_only": preset.audio_only,
+    }
+    for preset in CANONICAL_EXPORT_PRESETS
 }
 
 
@@ -181,31 +122,20 @@ def build_export_ffmpeg_cmd(
 # DB seed data (existing + extended)
 # ---------------------------------------------------------------------------
 
-DEFAULT_PRESETS = (
-    dict(name="Preview (Fast)", platform=RenderPresetPlatform.CUSTOM,
-         width=640, height=360, fps=30, crf=28, preset="ultrafast", is_default=True,
-         audio_bitrate="96k"),
-    dict(name="YouTube 1080p", platform=RenderPresetPlatform.YOUTUBE,
-         width=1920, height=1080, fps=30, crf=18, preset="medium", is_default=True,
-         audio_bitrate="192k"),
-    dict(name="YouTube 4K", platform=RenderPresetPlatform.YOUTUBE,
-         width=3840, height=2160, fps=30, crf=15, preset="slow", is_default=False,
-         audio_bitrate="320k"),
-    dict(name="Shorts/Reels 1080x1920", platform=RenderPresetPlatform.SHORTS,
-         width=1080, height=1920, fps=30, crf=20, preset="medium", is_default=True,
-         audio_bitrate="128k"),
-    dict(name="TikTok 1080x1920", platform=RenderPresetPlatform.SHORTS,
-         width=1080, height=1920, fps=30, crf=22, preset="medium", is_default=False,
-         audio_bitrate="128k"),
-    dict(name="Twitter/X 720p", platform=RenderPresetPlatform.GENERIC,
-         width=1280, height=720, fps=30, crf=23, preset="medium", is_default=False,
-         audio_bitrate="128k"),
-    dict(name="Instagram Feed 1080x1080", platform=RenderPresetPlatform.INSTAGRAM,
-         width=1080, height=1080, fps=30, crf=23, preset="medium", is_default=True,
-         audio_bitrate="128k"),
-    dict(name="Generic 1080p", platform=RenderPresetPlatform.GENERIC,
-         width=1920, height=1080, fps=30, crf=23, preset="medium", is_default=False,
-         audio_bitrate="128k"),
+DEFAULT_PRESETS = tuple(
+    dict(
+        name=preset.name,
+        platform=RenderPresetPlatform(preset.db_platform or preset.platform.value),
+        width=preset.width,
+        height=preset.height,
+        fps=preset.fps,
+        crf=preset.crf,
+        preset=preset.preset,
+        is_default=preset.is_default,
+        audio_bitrate=preset.audio_bitrate,
+    )
+    for preset in CANONICAL_EXPORT_PRESETS
+    if preset.db_default
 )
 
 

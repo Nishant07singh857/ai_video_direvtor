@@ -17,7 +17,7 @@ os.environ.update({
     "DATABASE_URL": "sqlite+aiosqlite:///:memory:", "DATABASE_URL_SYNC": "sqlite:///:memory:",
     "MEDIA_STORAGE_ROOT": _test_storage.name, "BACKUPS_ROOT": _test_backups.name, "STORAGE_PROVIDER": "local",
     "CELERY_ENABLED": "false", "RENDER_SYNC_FALLBACK": "true",
-    "LLM_ENABLED": "false", "ALLOW_MOCK_AI": "false",
+    "LLM_ENABLED": "false", "ALLOW_MOCK_AI": "false", "TRANSCRIPTION_ENABLED": "false",
 })
 
 import pytest

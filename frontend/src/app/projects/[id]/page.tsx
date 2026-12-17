@@ -242,7 +242,11 @@ export default function ProjectDetailPage() {
           if (prev) URL.revokeObjectURL(prev);
           return URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
         });
+      } else {
+        setPageError('Subtitle generation returned no captions for this media.');
       }
+    } catch (error) {
+      setPageError(errorMessage(error, 'Subtitle generation failed. Transcription may be unavailable in this build.'));
     } finally {
       setGenSubsBusy(false);
     }

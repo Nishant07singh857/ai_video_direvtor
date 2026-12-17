@@ -1,3 +1,7 @@
+> **STALE / HISTORICAL (marked 2026-12-16, Gap 6):** this document predates
+> the d472315 remediation and the remaining-7-gaps work. Claims below are
+> NOT current status. Current status: `FIX_REPORT.md` + `PROGRESS.md`.
+
 # AI Video Director - Project Specification
 
 This document serves as the long-term source of truth for the project. It replaces the need to repeatedly send the entire master prompt.

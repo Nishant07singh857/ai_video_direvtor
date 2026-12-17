@@ -264,7 +264,7 @@ async def test_p0_3_real_zip_backup_checksum_and_full_restore(
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = zf.namelist()
-        assert "sqlite_dump.sql" in names or "postgres_dump.sql" in names
+        assert "project_scoped_dump.json" in names
         assert "manifest.json" in names
         manifest = json.loads(zf.read("manifest.json"))
         assert manifest["project"]["id"] == str(test_project.id)

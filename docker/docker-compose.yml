@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16  # pgvector: video_shots.embedding Vector column requires the extension
     container_name: ai-video-director-postgres
     restart: always
     environment:

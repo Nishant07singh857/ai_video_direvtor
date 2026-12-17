@@ -1,11 +1,16 @@
-"""RLHF / Error-Learning loop — Phase 25.
+"""Correction log (formerly mislabelled "RLHF") -- Phase 25.
 
-Captures user corrections, render failures, and manual edits into a
-portable JSONL log (path resolved relative to the project root, not
-hardcoded to D:\\). Provides:
+This is NOT reinforcement learning from human feedback: there is no reward
+model, preference optimisation, or automatic retraining. It is an append-only
+JSONL correction/error log whose recent entries can be summarised into an
+LLM prompt ("avoid these past mistakes") and reviewed offline. The module
+and route names keep the legacy ``rlhf`` spelling only for backward
+compatibility; new code should use ``CorrectionLogEngine`` /
+``get_correction_log_engine``.
+
   - capture_user_correction()  — stores prompt/AI-out/correction triple
   - log_render_failure()       — structured error event with suggested fix
-  - get_recent_corrections()   — last N entries for the /rlhf/corrections API
+  - get_recent_corrections()   — last N entries for the correction API
   - generate_correction_prompt() — summary string injected into LLM prompts
 """
 
@@ -22,7 +27,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _DEFAULT_LOG = _REPO_ROOT / "logs" / "correction_logs.jsonl"
 
 
-class ContinuousLearningEngine:
+class CorrectionLogEngine:
     def __init__(self, log_file_path: Optional[str] = None):
         self.log_file_path = Path(log_file_path) if log_file_path else _DEFAULT_LOG
         self.log_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,7 +41,7 @@ class ContinuousLearningEngine:
                 f.write(json.dumps(entry, default=str) + "\n")
             return True
         except Exception as exc:
-            logger.warning("RLHF log write failed: %s", exc)
+            logger.warning("Correction log write failed: %s", exc)
             return False
 
     def _read_all(self) -> List[Dict[str, Any]]:
@@ -63,7 +68,7 @@ class ContinuousLearningEngine:
         new_correct_output: str,
         project_id: Optional[str] = None,
     ) -> bool:
-        """Store a prompt/AI-output/user-correction triple for RLHF."""
+        """Store a prompt/AI-output/user-correction triple in the correction log."""
         return self._append({
             "event_type": "user_correction",
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -207,22 +212,30 @@ class ContinuousLearningEngine:
     def summarize_pending_corrections(self) -> Dict[str, int]:
         """Count pending corrections in the JSONL log without claiming automatic model retraining."""
         count = len([e for e in self._read_all() if e.get("status") == "pending_review"])
-        logger.info("RLHF: %d pending corrections available for offline review/training", count)
+        logger.info("Correction log: %d pending corrections available for offline review", count)
         return {"pending_corrections": count}
 
 
+# Backward-compatible aliases (legacy "RLHF"/"learning" naming).
+ContinuousLearningEngine = CorrectionLogEngine
+
 # Module-level singleton
-_engine: Optional[ContinuousLearningEngine] = None
+_engine: Optional[CorrectionLogEngine] = None
 
 
-def get_learning_engine() -> ContinuousLearningEngine:
+def get_correction_log_engine() -> CorrectionLogEngine:
     global _engine
     if _engine is None:
-        _engine = ContinuousLearningEngine()
+        _engine = CorrectionLogEngine()
     return _engine
+
+
+def get_learning_engine() -> CorrectionLogEngine:
+    """Legacy alias for get_correction_log_engine()."""
+    return get_correction_log_engine()
 
 
 async def suggest_fix(error_type: str, error_msg: str) -> str:
     """Convenience module function for generating a fix suggestion."""
-    engine = get_learning_engine()
+    engine = get_correction_log_engine()
     return await engine.suggest_fix(error_type=error_type, error_msg=error_msg)
