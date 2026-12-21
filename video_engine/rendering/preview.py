@@ -3,7 +3,8 @@ Preview rendering settings and utilities.
 Fast, low-resolution rendering for quick feedback.
 """
 
-from typing import Dict, Any
+import re
+from typing import Dict, Any, Mapping, Optional, Tuple
 from dataclasses import dataclass
 
 
@@ -44,10 +45,110 @@ class PreviewSettings:
 # Default preview settings
 DEFAULT_PREVIEW_SETTINGS = PreviewSettings()
 
+# Preview long edge. Landscape 1920x1080 -> 640x360 (the historical
+# default), vertical 1080x1920 -> 360x640, square -> 640x640.
+PREVIEW_LONG_EDGE = 640
 
-def get_preview_settings() -> PreviewSettings:
-    """Get default preview settings."""
-    return DEFAULT_PREVIEW_SETTINGS
+
+def _positive_pair(width: Any, height: Any) -> Optional[Tuple[float, float]]:
+    try:
+        w, h = float(width), float(height)
+    except (TypeError, ValueError):
+        return None
+    if w > 0 and h > 0:
+        return w, h
+    return None
+
+
+def _timeline_source_dimensions(
+    timeline_json: Optional[Mapping[str, Any]],
+) -> Optional[Tuple[float, float]]:
+    """Extract declared timeline dimensions/aspect, in canonical-first order.
+
+    Timeline creation stores ``resolution_width``/``resolution_height``;
+    other writers use ``output_settings``, ``resolution`` (dict, [w, h] or
+    "WxH") or a bare ``aspect_ratio`` ("9:16"). Returns None when the
+    timeline declares none of them.
+    """
+    if not isinstance(timeline_json, Mapping):
+        return None
+
+    pair = _positive_pair(
+        timeline_json.get("resolution_width"), timeline_json.get("resolution_height")
+    )
+    if pair:
+        return pair
+
+    output_settings = timeline_json.get("output_settings")
+    if isinstance(output_settings, Mapping):
+        pair = _positive_pair(output_settings.get("width"), output_settings.get("height"))
+        if pair:
+            return pair
+
+    resolution = timeline_json.get("resolution")
+    if isinstance(resolution, Mapping):
+        pair = _positive_pair(resolution.get("width"), resolution.get("height"))
+        if pair:
+            return pair
+    elif isinstance(resolution, (list, tuple)) and len(resolution) >= 2:
+        pair = _positive_pair(resolution[0], resolution[1])
+        if pair:
+            return pair
+    elif isinstance(resolution, str):
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[x:]\s*(\d+(?:\.\d+)?)\s*", resolution)
+        if match:
+            pair = _positive_pair(match.group(1), match.group(2))
+            if pair:
+                return pair
+
+    pair = _positive_pair(timeline_json.get("width"), timeline_json.get("height"))
+    if pair:
+        return pair
+
+    aspect = timeline_json.get("aspect_ratio")
+    if isinstance(aspect, str):
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*", aspect)
+        if match:
+            return _positive_pair(match.group(1), match.group(2))
+    return None
+
+
+def _even(value: float) -> int:
+    """Round to the nearest even integer >= 2 (yuv420p requires even dims)."""
+    return max(2, int(round(value / 2.0)) * 2)
+
+
+def timeline_preview_dimensions(
+    timeline_json: Optional[Mapping[str, Any]],
+    long_edge: int = PREVIEW_LONG_EDGE,
+) -> Optional[Tuple[int, int]]:
+    """Preview (width, height) preserving the timeline aspect, or None.
+
+    Scales the declared timeline size so its long edge is ``long_edge``;
+    preview size is fixed regardless of source resolution.
+    """
+    source = _timeline_source_dimensions(timeline_json)
+    if source is None:
+        return None
+    src_w, src_h = source
+    scale = long_edge / max(src_w, src_h)
+    return _even(src_w * scale), _even(src_h * scale)
+
+
+def get_preview_settings(
+    timeline_json: Optional[Mapping[str, Any]] = None,
+) -> PreviewSettings:
+    """Get preview settings, respecting the timeline aspect when given.
+
+    Without timeline dimensions this is the historical 640x360 landscape
+    default; a vertical (1080x1920) timeline yields 360x640 instead of a
+    letterboxed landscape frame.
+    """
+    dimensions = timeline_preview_dimensions(timeline_json)
+    if dimensions is None:
+        return PreviewSettings()
+    width, height = dimensions
+    return PreviewSettings(width=width, height=height)
 
 
 def create_preview_settings(

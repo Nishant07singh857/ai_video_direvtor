@@ -93,6 +93,11 @@ class MediaAssetUpdate(BaseModel):
 class MediaAssetResponse(MediaAssetBase):
     id: UUID
     project_id: UUID
+    # Owner-authenticated routes only (upload/list/get in api/media.py all
+    # verify project ownership; no public/review endpoint uses this schema).
+    # Clients need it to build timeline clips via raw PATCH, whose render
+    # resolver requires source.storage_key.
+    storage_key: str
     status: str
     error_message: Optional[str] = None
     duration: Optional[float] = None

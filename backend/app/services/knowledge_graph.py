@@ -108,10 +108,14 @@ class KnowledgeGraphService:
         )
         transcripts = transcript_result.scalars().all()
         
+        # Latest row wins; tolerate duplicate rows left by pre-fix re-runs
         audio_result = await db.execute(
-            select(AudioAnalysis).where(AudioAnalysis.media_asset_id == media.id)
+            select(AudioAnalysis)
+            .where(AudioAnalysis.media_asset_id == media.id)
+            .order_by(AudioAnalysis.created_at.desc())
+            .limit(1)
         )
-        audio = audio_result.scalar_one_or_none()
+        audio = audio_result.scalars().first()
         
         node_id_map = {}  # Track nodes for edge creation
         

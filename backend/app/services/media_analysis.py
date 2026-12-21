@@ -2,15 +2,19 @@ import uuid
 from typing import Optional, List, Dict, Any
 
 from app.core import database
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 
 from app.models import (
+    AnalysisJob,
     AnalysisStatus,
     AnalysisType,
     AudioAnalysis,
+    ColorAdjustment,
     Keyframe,
     MediaAsset,
     MediaStatus,
+    ShotRanking,
+    StoryShot,
     VideoScene,
     VideoShot,
     TranscriptSegment,
@@ -121,11 +125,49 @@ class MediaAnalysisService:
                                 detection_method="single_shot_fallback",
                             )]
                 
-                # Save shots to database
+                # Save shots to database, replacing any prior analysis for
+                # this media (idempotent re-runs). Rows that reference the
+                # old shots are deleted first so this also works where FK
+                # cascades are not enforced (e.g. SQLite without the pragma);
+                # derived story_shots/shot_rankings are rebuilt by the AI
+                # Director pipeline against the new shots.
                 async with database.async_session_maker() as db3:
                     result3 = await db3.execute(select(MediaAsset).where(MediaAsset.id == media_asset_id))
                     media3 = result3.scalar_one_or_none()
                     if media3:
+                        old_shot_ids = select(VideoShot.id).where(
+                            VideoShot.media_asset_id == media_asset_id
+                        )
+                        await db3.execute(
+                            delete(Keyframe).where(Keyframe.media_asset_id == media_asset_id)
+                        )
+                        await db3.execute(
+                            delete(ShotRanking).where(
+                                ShotRanking.video_shot_id.in_(old_shot_ids)
+                            )
+                        )
+                        await db3.execute(
+                            delete(ColorAdjustment).where(
+                                or_(
+                                    ColorAdjustment.video_shot_id.in_(old_shot_ids),
+                                    ColorAdjustment.story_shot_id.in_(
+                                        select(StoryShot.id).where(
+                                            StoryShot.video_shot_id.in_(old_shot_ids)
+                                        )
+                                    ),
+                                )
+                            )
+                        )
+                        await db3.execute(
+                            delete(StoryShot).where(
+                                StoryShot.video_shot_id.in_(old_shot_ids)
+                            )
+                        )
+                        await db3.execute(
+                            delete(VideoShot).where(
+                                VideoShot.media_asset_id == media_asset_id
+                            )
+                        )
                         for boundary in boundaries:
                             shot = VideoShot(
                                 media_asset_id=media_asset_id,
@@ -180,6 +222,10 @@ class MediaAnalysisService:
                     f"projects/{media.project_id}/analysis/{media.id}/keyframes"
                 )
                 
+                # Extract everything first, then replace prior keyframes in
+                # one transaction (idempotent re-runs; also avoids the
+                # unique storage_key colliding with the previous run).
+                extracted = []
                 for shot in shots:
                     keyframes = await extractor.extract_keyframes_for_shot(
                         video_path=storage.get_path(media.storage_key),
@@ -188,24 +234,27 @@ class MediaAnalysisService:
                         shot_index=shot.shot_index,
                         output_dir=output_dir,
                     )
-                    
-                    # Save keyframes
-                    async with database.async_session_maker() as db2:
-                        for kf in keyframes:
-                            keyframe = Keyframe(
-                                media_asset_id=media_asset_id,
-                                shot_id=shot.id,
-                                timestamp=kf.timestamp,
-                                frame_index=kf.frame_index,
-                                storage_key=(
-                                    f"projects/{media.project_id}/analysis/{media.id}/keyframes/"
-                                    f"{kf.storage_key}"
-                                ),
-                                width=kf.width,
-                                height=kf.height,
-                            )
-                            db2.add(keyframe)
-                        await db2.commit()
+                    extracted.extend((shot.id, kf) for kf in keyframes)
+
+                async with database.async_session_maker() as db2:
+                    await db2.execute(
+                        delete(Keyframe).where(Keyframe.media_asset_id == media_asset_id)
+                    )
+                    for shot_id, kf in extracted:
+                        keyframe = Keyframe(
+                            media_asset_id=media_asset_id,
+                            shot_id=shot_id,
+                            timestamp=kf.timestamp,
+                            frame_index=kf.frame_index,
+                            storage_key=(
+                                f"projects/{media.project_id}/analysis/{media.id}/keyframes/"
+                                f"{kf.storage_key}"
+                            ),
+                            width=kf.width,
+                            height=kf.height,
+                        )
+                        db2.add(keyframe)
+                    await db2.commit()
                 
                 return True
                 
@@ -249,7 +298,10 @@ class MediaAnalysisService:
                     shot_boundaries=shot_boundaries,
                 )
                 
-                # Save scenes
+                # Save scenes, replacing prior scene analysis for this media
+                await db.execute(
+                    delete(VideoScene).where(VideoScene.media_asset_id == media_asset_id)
+                )
                 for scene in scenes:
                     scene_obj = VideoScene(
                         media_asset_id=media_asset_id,
@@ -286,7 +338,12 @@ class MediaAnalysisService:
                 analyzer = self._audio_analyzer
                 audio_info = await analyzer.analyze(file_path)
                 
-                # Save audio analysis
+                # Save audio analysis, replacing the prior row for this media
+                await db.execute(
+                    delete(AudioAnalysis).where(
+                        AudioAnalysis.media_asset_id == media_asset_id
+                    )
+                )
                 audio_analysis = AudioAnalysis(
                     media_asset_id=media_asset_id,
                     has_audio=audio_info.has_audio,
@@ -314,11 +371,14 @@ class MediaAnalysisService:
             if not media:
                 return False
             
-            # Check if media has audio
+            # Check if media has audio (latest row; tolerate legacy duplicates)
             audio_result = await db.execute(
-                select(AudioAnalysis).where(AudioAnalysis.media_asset_id == media_asset_id)
+                select(AudioAnalysis)
+                .where(AudioAnalysis.media_asset_id == media_asset_id)
+                .order_by(AudioAnalysis.created_at.desc())
+                .limit(1)
             )
-            audio = audio_result.scalar_one_or_none()
+            audio = audio_result.scalars().first()
             
             if not audio or not audio.has_audio:
                 # No audio to transcribe
@@ -338,6 +398,12 @@ class MediaAnalysisService:
                 result = await analyzer.transcribe(file_path)
                 
                 if result.status == SpeechRecognitionStatus.COMPLETED:
+                    # Replace prior transcript for this media (idempotent)
+                    await db.execute(
+                        delete(TranscriptSegment).where(
+                            TranscriptSegment.media_asset_id == media_asset_id
+                        )
+                    )
                     for segment in result.segments:
                         transcript = TranscriptSegment(
                             media_asset_id=media_asset_id,
@@ -383,6 +449,22 @@ class MediaAnalysisService:
                 AnalysisType.SPEECH_TRANSCRIPTION.value,
             ]
         
+        # Replace prior jobs of the requested types so re-running analysis
+        # keeps job counts stable instead of accumulating duplicates.
+        async with database.async_session_maker() as db:
+            for analysis_type in analysis_types:
+                try:
+                    type_filter = AnalysisJob.analysis_type == AnalysisType(analysis_type)
+                except ValueError:
+                    continue
+                await db.execute(
+                    delete(AnalysisJob).where(
+                        AnalysisJob.media_asset_id == media_asset_id,
+                        type_filter,
+                    )
+                )
+            await db.commit()
+
         # Create analysis jobs
         jobs = []
         for analysis_type in analysis_types:
@@ -473,11 +555,14 @@ class MediaAnalysisService:
             )
             transcript = transcript_result.scalars().all()
             
-            # Get audio analysis
+            # Get audio analysis (latest row; tolerate legacy duplicates)
             audio_result = await db.execute(
-                select(AudioAnalysis).where(AudioAnalysis.media_asset_id == media_asset_id)
+                select(AudioAnalysis)
+                .where(AudioAnalysis.media_asset_id == media_asset_id)
+                .order_by(AudioAnalysis.created_at.desc())
+                .limit(1)
             )
-            audio = audio_result.scalar_one_or_none()
+            audio = audio_result.scalars().first()
             
             # Get jobs
             jobs = await self._job_service.get_jobs_for_media(media_asset_id)
