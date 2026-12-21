@@ -616,3 +616,119 @@ async def style_by_mood(
         "version_number": timeline.version_number,
         "applied": True,
     }
+
+
+class SwarmRequest(BaseModel):
+    # Accepted for forward compatibility; the swarm runs on the project's
+    # own primary media, never on a caller-supplied filesystem path.
+    max_story_candidates: int = 5
+
+
+@router.post("/projects/{project_id}/ai-director/swarm")
+async def run_ai_director_swarm(
+    project_id: UUID,
+    body: Optional[SwarmRequest] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run the LLM agent swarm (SwarmOrchestrator.run_swarm) for a project.
+
+    Honest degradation, never fake clips:
+    - LLM disabled/unconfigured -> 501 swarm_unavailable_llm_not_configured
+      with an empty clip list and a pointer to the deterministic
+      perception storyline pipeline (POST .../ai-director/analyze).
+    - No project media file on disk -> 501 swarm_media_unavailable.
+    - Swarm ran but selected no clips -> 502 with the agents' errors.
+    - Otherwise 200 with the swarm timeline and its real status
+      ("degraded" when some agents failed but real clips were selected).
+    """
+    from sqlalchemy import select
+
+    from app.core.config import settings
+    from app.models import MediaAsset
+
+    await get_project(project_id, db, current_user)
+
+    if not (settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL):
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "status": "degraded",
+                "mode": "swarm_unavailable_llm_not_configured",
+                "error": (
+                    "swarm_unavailable: the agent swarm requires a configured "
+                    "LLM (LLM_ENABLED=true, LLM_API_URL, LLM_MODEL); no clips "
+                    "were generated. Use POST "
+                    f"/projects/{project_id}/ai-director/analyze for the "
+                    "deterministic perception-grounded storyline pipeline."
+                ),
+                "clips": [],
+                "clip_count": 0,
+            },
+        )
+
+    media = (
+        await db.execute(
+            select(MediaAsset)
+            .where(MediaAsset.project_id == project_id)
+            .order_by(MediaAsset.created_at.asc())
+        )
+    ).scalars().first()
+    file_path = None
+    if media is not None and media.storage_key:
+        from app.services.storage import get_storage_service
+
+        candidate_path = get_storage_service().get_path(media.storage_key)
+        if candidate_path and os.path.exists(candidate_path):
+            file_path = candidate_path
+    if not file_path:
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "status": "degraded",
+                "mode": "swarm_media_unavailable",
+                "error": (
+                    "swarm_unavailable: no project media file is available on "
+                    "disk for the swarm to analyse; no clips were generated."
+                ),
+                "clips": [],
+                "clip_count": 0,
+            },
+        )
+
+    from app.services.swarm_orchestrator import SwarmOrchestrator
+
+    timeline_state = await SwarmOrchestrator().run_swarm(
+        str(project_id), file_path=file_path
+    )
+    clips = [
+        clip
+        for track in timeline_state.get("tracks", [])
+        for clip in track.get("clips", [])
+    ]
+    swarm_status = timeline_state.get("status") or ("degraded" if timeline_state.get("agents_failed") else "completed")
+    if swarm_status == "failed" or not clips:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "status": "failed",
+                "mode": "llm_swarm",
+                "error": timeline_state.get("error") or (
+                    "swarm_failed: no clips could be selected from real "
+                    "analysis; see agent_errors"
+                ),
+                "agents_failed": timeline_state.get("agents_failed", []),
+                "agent_errors": timeline_state.get("agent_errors", []),
+                "clips": [],
+                "clip_count": 0,
+            },
+        )
+    return {
+        "status": swarm_status,
+        "mode": "llm_swarm",
+        "project_id": str(project_id),
+        "clip_count": len(clips),
+        "agents_failed": timeline_state.get("agents_failed", []),
+        "agent_errors": timeline_state.get("agent_errors", []),
+        "timeline": timeline_state,
+    }

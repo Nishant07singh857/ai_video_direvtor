@@ -1108,3 +1108,141 @@ export const adminOpsApi = {
     }),
   runEvalSuite: () => apiJson<any>('/api/v1/admin/system/eval'),
 };
+
+// Perception + storyline (Phase 2). Backend contract:
+//   POST /projects/{id}/perception/run
+//   GET  /projects/{id}/perception/events
+//   GET  /projects/{id}/perception/summary
+// A 501 from any of these means perception is disabled in this deployment;
+// callers must surface that honestly instead of showing placeholder data.
+// Requests go through the shared axios client, so the cookie session and the
+// double-submit X-CSRF-Token header (request interceptor above) apply.
+export type PerceptionEventKind =
+  | 'object_detection'
+  | 'ocr_text'
+  | 'transcript'
+  | 'dialogue'
+  | (string & {});
+
+export interface PerceptionEvent {
+  id?: string;
+  kind?: PerceptionEventKind;
+  /** Alternate kind spellings tolerated until the backend contract settles. */
+  type?: string;
+  event_type?: string;
+  category?: string;
+  label?: string | null;
+  text?: string | null;
+  transcript?: string | null;
+  confidence?: number | null;
+  score?: number | null;
+  start_time?: number | null;
+  end_time?: number | null;
+  timestamp?: number | null;
+  time?: number | null;
+  start?: number | null;
+  media_id?: string | null;
+  media_asset_id?: string | null;
+  bbox?: number[] | Record<string, number> | null;
+  metadata?: Record<string, unknown> | null;
+  details?: Record<string, unknown> | null;
+  source?: string | null;
+  model_name?: string | null;
+  created_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface PerceptionEventsResponse {
+  events?: PerceptionEvent[];
+  items?: PerceptionEvent[];
+  total?: number;
+  count?: number;
+  [key: string]: unknown;
+}
+
+export interface PerceptionSummary {
+  perception_enabled?: boolean;
+  transcription_enabled?: boolean;
+  event_count?: number;
+  counts_by_source?: Record<string, number>;
+  objects?: Record<string, number>;
+  notes?: string[];
+  enabled?: boolean;
+  status?: string;
+  message?: string;
+  total_events?: number;
+  total?: number;
+  count?: number;
+  counts_by_kind?: Record<string, number>;
+  by_kind?: Record<string, number>;
+  kind_counts?: Record<string, number>;
+  media_count?: number;
+  last_run_at?: string | null;
+  updated_at?: string | null;
+  summary?: PerceptionSummary;
+  [key: string]: unknown;
+}
+
+export interface PerceptionRunRequest {
+  media_asset_id?: string;
+  kinds?: string[];
+}
+
+export interface PerceptionRunResponse {
+  project_id?: string;
+  runs?: Array<Record<string, unknown>>;
+  total_events_created?: number;
+  status?: string;
+  message?: string;
+  job_id?: string;
+  events_created?: number;
+  events_count?: number;
+  total_events?: number;
+  [key: string]: unknown;
+}
+
+export interface PerceptionEventsParams {
+  kind?: string;
+  mediaId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** Story candidate as returned by POST /projects/{id}/ai-director/analyze. */
+export interface StoryCandidateSummary {
+  id?: string;
+  title?: string | null;
+  description?: string | null;
+  confidence?: number | null;
+  /** Present when the storyline backend reports a generation mode. */
+  mode?: string | null;
+  structure_type?: string | null;
+  status?: string | null;
+  estimated_duration?: number | null;
+  themes?: string[];
+  perception_event_count?: number;
+  [key: string]: unknown;
+}
+
+export function runPerception(projectId: string, body?: PerceptionRunRequest) {
+  return api.post<PerceptionRunResponse>(`/projects/${projectId}/perception/run`, body ?? {});
+}
+
+export function getPerceptionEvents(projectId: string, params?: PerceptionEventsParams) {
+  return api.get<PerceptionEventsResponse | PerceptionEvent[]>(
+    `/projects/${projectId}/perception/events`,
+    {
+      params: {
+        ...(params?.kind ? { kind: params.kind } : {}),
+        ...(params?.mediaId ? { media_asset_id: params.mediaId } : {}),
+        ...(params?.limit != null ? { limit: params.limit } : {}),
+        ...(params?.offset != null ? { skip: params.offset } : {}),
+      },
+    }
+  );
+}
+
+export function getPerceptionSummary(projectId: string) {
+  return api.get<PerceptionSummary>(`/projects/${projectId}/perception/summary`);
+}
+

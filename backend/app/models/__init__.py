@@ -31,6 +31,7 @@ from .notification import Notification
 from .template import VideoTemplate
 from .style import StyleClone
 from .error_event import ErrorEvent, ErrorEventType
+from .perception import PerceptionEvent, PERCEPTION_KINDS, PERCEPTION_SOURCES
 
 __all__ = [
     "User",
@@ -109,5 +110,8 @@ __all__ = [
     "VideoTemplate",
     "StyleClone",
     "ErrorEvent",
-    "ErrorEventType"
-]
+    "ErrorEventType",
+    "PerceptionEvent",
+    "PERCEPTION_KINDS",
+    "PERCEPTION_SOURCES"
+]

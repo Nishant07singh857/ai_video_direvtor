@@ -8,7 +8,7 @@ import {
   Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Share2, Sparkles, Subtitles, Upload,
   Wand2, X,
 } from 'lucide-react';
-import { aiDirectorApi, generateSubtitles, getSubtitles, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
+import { StoryCandidateSummary, aiDirectorApi, generateSubtitles, getSubtitles, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
 import { Timeline } from '@/components/timeline';
 import { RenderJobList } from '@/components/rendering/RenderJobList';
 import { useProjectStore } from '@/lib/store';
@@ -54,6 +54,7 @@ import { ProjectBin } from '@/components/media/ProjectBin';
 import { ImageProperties } from '@/components/media/ImageProperties';
 import { ExportInterchangeModal } from '@/components/project/ExportInterchangeModal';
 import { ScreenplayPanel } from '@/components/film/ScreenplayPanel';
+import { PerceptionPanel } from '@/components/ai/PerceptionPanel';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'bins' | 'reference' | 'search' | 'multicam';
@@ -61,7 +62,7 @@ type InspectorTab =
   | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
   | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'image' | 'screenplay' | 'review'
   | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
-  | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing';
+  | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing' | 'perception';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
   return <div className="director-notice error" role="alert"><AlertCircle size={15} /><span className="flex-1">{children}</span>{onRetry && <button className="director-btn" onClick={onRetry}>Retry</button>}</div>;
@@ -99,6 +100,8 @@ export default function ProjectDetailPage() {
   const [templateMessage, setTemplateMessage] = useState('');
   const [aiMessage, setAiMessage] = useState('');
   const [aiRunning, setAiRunning] = useState(false);
+  const [storyCandidates, setStoryCandidates] = useState<StoryCandidateSummary[]>([]);
+  const [selectedStoryId, setSelectedStoryId] = useState<string | undefined>(undefined);
   const [templateBusy, setTemplateBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -293,6 +296,8 @@ export default function ProjectDetailPage() {
     try {
       const response = await aiDirectorApi.runAIDirector(projectId);
       const result = response.data;
+      if (Array.isArray(result?.story_candidates)) setStoryCandidates(result.story_candidates);
+      if (result?.selected_story?.id) setSelectedStoryId(String(result.selected_story.id));
       if (!result?.success) setAiMessage(result?.error || 'AI Director could not create a timeline.');
       else { setAiMessage('Analysis complete. The new canonical timeline is ready.'); await fetchTimelines(); }
     } catch (error) { setAiMessage(errorMessage(error, 'AI Director failed.')); }
@@ -450,6 +455,7 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'screenplay'} onClick={() => setInspectorTab('screenplay')}>Screenplay</button>
             <button aria-pressed={inspectorTab === 'review'} onClick={() => setInspectorTab('review')}>Review</button>
             <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
+            <button aria-pressed={inspectorTab === 'perception'} onClick={() => setInspectorTab('perception')}>Perception</button>
           </div>
           {inspectorTab === 'timeline' && <TimelineInspector projectId={projectId} timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
@@ -581,6 +587,14 @@ export default function ProjectDetailPage() {
           {inspectorTab === 'errors' && <ErrorLearningPanel projectId={projectId} />}
           {inspectorTab === 'social' && <SocialAIPanel projectId={projectId} timelineId={selectedTimeline?.id} />}
           {inspectorTab === 'billing' && <BillingPanel projectId={projectId} />}
+          {inspectorTab === 'perception' && (
+            <PerceptionPanel
+              projectId={projectId}
+              storyCandidates={storyCandidates}
+              selectedStoryId={selectedStoryId}
+              onSeek={handleSeek}
+            />
+          )}
           <div className="mt-6 border-t border-[#29313b] pt-4"><button className="director-btn w-full text-rose-300" onClick={() => void deleteProject()} disabled={deleting}>{deleting ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Delete project</button></div>
         </div>
       </aside>
