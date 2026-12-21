@@ -25,6 +25,154 @@ class PlannedSequence:
     story_shots: List[Dict[str, Any]]
     total_duration: float
     shot_count: int
+    # "perception_salience" when hook/climax came from real perception
+    # evidence, "positional" for the previous position-only assignment.
+    mode: str = "positional"
+    salience: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+def compute_shot_salience(
+    shots: List[VideoShot],
+    events: List[Dict[str, Any]],
+    transcripts: Optional[List[TranscriptSegment]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Per-shot perception salience from real evidence only.
+
+    Score components (all from stored detections/OCR/dialogue, never
+    invented): each object detection contributes 1 + confidence; OCR text
+    presence contributes 2 + confidence (on-screen text is a strong hook
+    signal); transcript/dialogue contributes 1.5 + confidence, plus the
+    same for pre-existing transcript segments overlapping the shot.
+    Events are attributed by shot_id first, else by media + timestamp
+    overlap with the shot.
+    """
+    salience: Dict[str, Dict[str, Any]] = {
+        str(shot.id): {
+            "score": 0.0, "detections": 0, "ocr_texts": 0, "dialogue": 0,
+            "entities": [], "texts": [],
+        }
+        for shot in shots
+    }
+    by_id = {str(s.id): s for s in shots}
+
+    def _shot_for(event: Dict[str, Any]) -> Optional[VideoShot]:
+        shot_id = event.get("shot_id")
+        if shot_id and str(shot_id) in by_id:
+            return by_id[str(shot_id)]
+        start = event.get("start_time")
+        if start is None:
+            return None
+        for shot in shots:
+            if event.get("media_asset_id") and str(shot.media_asset_id) != str(event["media_asset_id"]):
+                continue
+            if shot.start_time <= start < shot.end_time:
+                return shot
+        return None
+
+    for event in events or []:
+        shot = _shot_for(event)
+        if shot is None:
+            continue
+        entry = salience[str(shot.id)]
+        confidence = event.get("confidence")
+        confidence = 0.5 if confidence is None else max(0.0, min(1.0, float(confidence)))
+        kind = str(event.get("kind") or "").lower()
+        if kind == "object_detection" or (event.get("label") and not event.get("text")):
+            entry["score"] += 1.0 + confidence
+            entry["detections"] += 1
+            if event.get("label") and event["label"] not in entry["entities"]:
+                entry["entities"].append(event["label"])
+        elif "ocr" in kind:
+            entry["score"] += 2.0 + confidence
+            entry["ocr_texts"] += 1
+            if event.get("text") and event["text"] not in entry["texts"]:
+                entry["texts"].append(event["text"])
+        elif kind in ("transcript", "dialogue") or event.get("text"):
+            entry["score"] += 1.5 + confidence
+            entry["dialogue"] += 1
+            if event.get("text") and event["text"] not in entry["texts"]:
+                entry["texts"].append(event["text"])
+    for segment in transcripts or []:
+        for shot in shots:
+            if str(shot.media_asset_id) != str(segment.media_asset_id):
+                continue
+            if segment.start_time < shot.end_time and segment.end_time > shot.start_time:
+                entry = salience[str(shot.id)]
+                # Perception transcript events already counted this line
+                # when they carry the same text; avoid double-counting.
+                if segment.text in entry["texts"]:
+                    continue
+                confidence = segment.confidence if segment.confidence is not None else 0.5
+                entry["score"] += 1.5 + max(0.0, min(1.0, float(confidence)))
+                entry["dialogue"] += 1
+                if segment.text not in entry["texts"]:
+                    entry["texts"].append(segment.text)
+                break
+    for entry in salience.values():
+        entry["score"] = round(entry["score"], 3)
+    return salience
+
+
+def assign_salience_roles(
+    story_shots: List[Dict[str, Any]],
+    salience: Dict[str, Dict[str, Any]],
+) -> bool:
+    """Reassign hook/climax/resolution by perception salience, in place.
+
+    Climax = most salient shot overall (ties: later position wins, so the
+    peak lands late).  Hook = most salient shot in the first half other
+    than the climax (falling back to the most salient remaining shot), so
+    the opening carries real evidence instead of merely being first.
+    Resolution = last shot unless it already holds hook/climax.  Shot
+    order and selection are untouched.  Returns False (positional roles
+    kept) when no shot has any perception salience.
+    """
+    if len(story_shots) < 2:
+        return False
+    scores = [
+        float((salience.get(str(plan["video_shot_id"])) or {}).get("score") or 0.0)
+        for plan in story_shots
+    ]
+    if not any(score > 0 for score in scores):
+        return False
+    climax_idx = max(range(len(scores)), key=lambda i: (scores[i], i))
+    first_half = max(1, (len(story_shots) + 1) // 2)
+    hook_candidates = [i for i in range(first_half) if i != climax_idx] or [
+        i for i in range(len(story_shots)) if i != climax_idx
+    ]
+    hook_idx = max(hook_candidates, key=lambda i: (scores[i], -i))
+    last_idx = len(story_shots) - 1
+    for idx, plan in enumerate(story_shots):
+        entry = salience.get(str(plan["video_shot_id"])) or {}
+        if idx == climax_idx:
+            plan["role"] = StoryShotRole.CLIMAX.value
+            label = "climax"
+        elif idx == hook_idx:
+            plan["role"] = StoryShotRole.HOOK.value
+            label = "hook"
+        elif idx == last_idx:
+            plan["role"] = StoryShotRole.RESOLUTION.value
+            label = "resolution"
+        else:
+            plan["role"] = StoryShotRole.DEVELOPMENT.value
+            label = "development"
+        signals = []
+        if entry.get("detections"):
+            signals.append(f"{entry['detections']} detection(s)")
+        if entry.get("ocr_texts"):
+            signals.append(f"{entry['ocr_texts']} OCR text(s)")
+        if entry.get("dialogue"):
+            signals.append(f"{entry['dialogue']} dialogue line(s)")
+        if entry.get("entities"):
+            signals.append("entities: " + ", ".join(entry["entities"][:3]))
+        plan["salience_score"] = scores[idx]
+        plan["reasoning"] = (
+            f"Perception salience {label}: score {scores[idx]:.2f}"
+            + (f" ({'; '.join(signals)})" if signals else " (no perception evidence in this shot)")
+        )
+        if scores[idx] > 0:
+            plan["confidence"] = max(float(plan.get("confidence") or 0.7), 0.85)
+    return True
 
 
 class SequencePlannerService:
@@ -81,10 +229,25 @@ class SequencePlannerService:
                 StoryShot.__table__.delete().where(StoryShot.story_candidate_id == story_candidate_id)
             )
             
+            # Real perception evidence for salience-based roles (defensive:
+            # [] when the perception layer is absent/empty, in which case
+            # the positional role assignment below stands as before).
+            from app.services.story_generator import (
+                has_perception_events,
+                load_perception_events,
+            )
+
+            perception_events = await load_perception_events(
+                db, project_id, list({s.media_asset_id for s in all_shots})
+            )
+            salience = compute_shot_salience(all_shots, perception_events, transcripts)
+
             # Plan sequence based on story structure
             structure = story.narrative_arc.get("structure", "chronological") if story.narrative_arc else "chronological"
-            
-            if structure == "chronological":
+
+            if structure == "perception_grounded":
+                planned = self._plan_grounded(story, all_shots, transcripts)
+            elif structure == "chronological":
                 planned = self._plan_chronological(story, all_shots, transcripts)
             elif structure == "highlight_reel":
                 planned = self._plan_highlight_reel(story, all_shots, transcripts)
@@ -96,7 +259,16 @@ class SequencePlannerService:
                 planned = self._plan_educational(story, all_shots, transcripts)
             else:
                 planned = self._plan_chronological(story, all_shots, transcripts)
-            
+
+            # Hook/climax by perception salience instead of pure position.
+            # Only real perception events trigger this; transcript-only or
+            # empty perception keeps the positional assignment.
+            mode = "positional"
+            if has_perception_events(perception_events) and assign_salience_roles(
+                planned["story_shots"], salience
+            ):
+                mode = "perception_salience"
+
             # Persist story shots
             sequence_order = 0
             for shot_plan in planned["story_shots"]:
@@ -120,7 +292,67 @@ class SequencePlannerService:
                 story_shots=planned["story_shots"],
                 total_duration=planned["total_duration"],
                 shot_count=len(planned["story_shots"]),
+                mode=mode,
+                salience=salience if mode == "perception_salience" else None,
             )
+
+    def _plan_grounded(
+        self,
+        story: StoryCandidate,
+        shots: List[VideoShot],
+        transcripts: List[TranscriptSegment],
+    ) -> Dict[str, Any]:
+        """Plan a perception/LLM-grounded story in its acts' shot order.
+
+        Shot order comes from the acts' shot_ids (falling back to the
+        candidate's source_shot_ids, then all shots in time order); only
+        real project shots are used.  Roles start positional and are
+        reassigned by perception salience in plan_sequence().
+        """
+        arc = story.narrative_arc or {}
+        by_id = {str(s.id): s for s in shots}
+        ordered_ids: List[str] = []
+        act_by_shot: Dict[str, Dict[str, Any]] = {}
+        for act in arc.get("acts") or []:
+            if not isinstance(act, dict):
+                continue
+            for shot_id in act.get("shot_ids") or []:
+                if str(shot_id) in by_id and str(shot_id) not in ordered_ids:
+                    ordered_ids.append(str(shot_id))
+                    act_by_shot[str(shot_id)] = act
+        if not ordered_ids:
+            for shot_id in arc.get("source_shot_ids") or []:
+                if str(shot_id) in by_id and str(shot_id) not in ordered_ids:
+                    ordered_ids.append(str(shot_id))
+        selected = [by_id[sid] for sid in ordered_ids] or list(shots)
+
+        story_shots = []
+        total_duration = 0.0
+        for i, shot in enumerate(selected):
+            if i == 0:
+                role = StoryShotRole.HOOK
+            elif i == len(selected) - 1 and len(selected) > 1:
+                role = StoryShotRole.RESOLUTION
+            elif i > 2 * len(selected) // 3:
+                role = StoryShotRole.CLIMAX
+            else:
+                role = StoryShotRole.DEVELOPMENT
+            act = act_by_shot.get(str(shot.id)) or {}
+            reasoning = f"Grounded act: {act.get('title')}" if act.get("title") else (
+                f"Grounded story position {i + 1}/{len(selected)}"
+            )
+            if act.get("entities"):
+                reasoning += f" (entities: {', '.join(act['entities'][:3])})"
+            story_shots.append({
+                "video_shot_id": shot.id,
+                "start_time": shot.start_time,
+                "end_time": shot.end_time,
+                "role": role.value,
+                "reasoning": reasoning,
+                "confidence": 0.85,
+            })
+            total_duration += shot.duration or 0
+        return {"story_shots": story_shots, "total_duration": total_duration}
     
     def _plan_chronological(
         self,

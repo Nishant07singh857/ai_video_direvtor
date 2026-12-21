@@ -118,13 +118,29 @@ class StoryRankerService:
         confidence = max(0.0, min(1.0, float(story.confidence or 0.0)))
         details["confidence"] = confidence
         
+        # Grounded-evidence bonus: candidates built from real perception
+        # events (or a validated LLM draft over them) cite detected
+        # entities/texts with timestamps, so they outrank template-only
+        # candidates of otherwise equal structure.  Deterministic and
+        # capped; ungrounded candidates get no bonus.
+        arc = story.narrative_arc or {}
+        mode = arc.get("mode")
+        grounded_bonus = 0.0
+        if mode in ("deterministic_grounded_perception", "llm_grounded") and (
+            arc.get("entities") or arc.get("grounded_texts")
+        ):
+            grounded_bonus = 0.05 if mode == "deterministic_grounded_perception" else 0.06
+        details["mode"] = mode
+        details["grounded_bonus"] = grounded_bonus
+
         # Composite score
-        composite = (
+        composite = min(1.0,
             self.weights["coherence"] * coherence +
             self.weights["engagement"] * engagement +
             self.weights["completeness"] * completeness +
             self.weights["footage_coverage"] * footage_coverage +
-            self.weights["confidence"] * confidence
+            self.weights["confidence"] * confidence +
+            grounded_bonus
         )
         
         return StoryRankingResult(
@@ -248,6 +264,8 @@ class StoryRankerService:
                     "rank": c.rank,
                     "confidence": c.confidence,
                     "estimated_duration": c.estimated_duration,
+                    "mode": (c.narrative_arc or {}).get("mode"),
+                    "entities": (c.narrative_arc or {}).get("entities", []),
                 }
                 for c in candidates
             ]

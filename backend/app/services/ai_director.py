@@ -149,8 +149,22 @@ class AIDirectorService:
                                 }
                             )
                     metadata = dict(canonical.get("metadata") or {})
+                    _candidates = stories_stage.data if isinstance(stories_stage.data, list) else []
+                    _selected = next(
+                        (c for c in _candidates if c.get("id") == selected_id), None
+                    )
                     metadata["director"] = {
-                        "mode": "deterministic_source_grounded",
+                        # Honest label of what actually produced the story:
+                        # deterministic_grounded_perception / llm_grounded
+                        # when real perception evidence (or a validated LLM
+                        # draft over it) drove the selected candidate, else
+                        # the previous deterministic_source_grounded.
+                        "mode": (_selected or {}).get("mode") or "deterministic_source_grounded",
+                        "entities": (_selected or {}).get("entities", []),
+                        "perception_event_count": (_selected or {}).get(
+                            "perception_event_count", 0
+                        ),
+                        "sequence_mode": (sequence_stage.data or {}).get("mode", "positional"),
                         "stages": [
                             {"stage": stage.stage.value, "status": "completed" if stage.success else "failed", "message": stage.message}
                             for stage in stages
@@ -310,6 +324,11 @@ class AIDirectorService:
                     "confidence": s.confidence,
                     "status": s.status.value,
                     "themes": s.narrative_arc.get("themes", []) if s.narrative_arc else [],
+                    "mode": s.narrative_arc.get("mode") if s.narrative_arc else None,
+                    "entities": s.narrative_arc.get("entities", []) if s.narrative_arc else [],
+                    "perception_event_count": (
+                        s.narrative_arc.get("perception_event_count", 0) if s.narrative_arc else 0
+                    ),
                 } for s in stories],
             )
         except Exception as e:
@@ -360,6 +379,7 @@ class AIDirectorService:
                     "story_candidate_id": str(sequence.story_candidate_id),
                     "shot_count": sequence.shot_count,
                     "total_duration": sequence.total_duration,
+                    "mode": getattr(sequence, "mode", "positional"),
                 },
             )
         except Exception as e:
@@ -428,6 +448,10 @@ class AIDirectorService:
             status["stages"]["story_generation"] = {
                 "completed": len(stories) > 0,
                 "candidates": len(stories),
+                "modes": sorted({
+                    (s.narrative_arc or {}).get("mode")
+                    for s in stories if (s.narrative_arc or {}).get("mode")
+                }),
             }
             
             # Story rankings

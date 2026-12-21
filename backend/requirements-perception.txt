@@ -1,0 +1,20 @@
+# OPTIONAL perception dependencies (YOLO + OCR).  NOT installed by core CI
+# or the production image; install explicitly to enable perception:
+#   pip install -r backend/requirements-perception.txt
+#   PERCEPTION_ENABLED=true
+# Model weights (YOLO .pt, PaddleOCR/EasyOCR models) download on first
+# explicit perception run only -- never implicitly at import/startup.
+#
+# WARNING: this stack is HEAVY (torch via ultralytics, paddlepaddle).
+# Expect multiple GB on disk and slow CPU inference; a GPU is recommended
+# for anything beyond short clips.
+ultralytics>=8.3.0
+# Primary OCR engine (PERCEPTION_OCR_ENGINE=paddleocr, the default).
+paddleocr>=2.9.0
+paddlepaddle>=3.0.0
+# Light OCR alternative (PERCEPTION_OCR_ENGINE=tesseract): also requires
+# the system `tesseract` binary (apt install tesseract-ocr).  Uncomment
+# instead of the paddle pair if you only want the light path.
+# pytesseract>=0.3.13
+# Alternative OCR engine (PERCEPTION_OCR_ENGINE=easyocr); pulls torch too.
+# easyocr>=1.7.2

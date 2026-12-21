@@ -17,7 +17,7 @@ runtime-clicked. Buttons/fields columns are static counts from source.
 | app/admin/page.tsx | Page | 7 | 2 | adminOpsApi, nleAdvancedApi, privacyApi | WORKING | contract+tsc+build+lint |
 | app/login/page.tsx | Page | 0 | 0 | authApi | WORKING | contract+tsc+build+lint |
 | app/page.tsx | Page | 0 | 0 | healthApi | WORKING | contract+tsc+build+lint |
-| app/projects/[id]/page.tsx | Page | 55 | 9 | aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi | FIXED | Gen CC failure now surfaced (was silent); E2E journey |
+| app/projects/[id]/page.tsx | Page | 56 | 9 | aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi | FIXED | Gen CC failure now surfaced (was silent); E2E journey |
 | app/projects/page.tsx | Page | 6 | 3 | projectsApi | WORKING | contract+tsc+build+lint |
 | app/register/page.tsx | Page | 0 | 0 | authApi | WORKING | contract+tsc+build+lint |
 | app/review/[token]/page.tsx | Page | 2 | 4 | reviewPortalApi | FIXED (new) | implemented portal; E2E journey covers share->feedback |
@@ -27,6 +27,7 @@ runtime-clicked. Buttons/fields columns are static counts from source.
 | components/ai/AICriticPanel.tsx | Panel/component | 5 | 0 | aiCriticApi | FIXED | dead auto-fix/self-revise endpoints -> real /revise; no fake fixed-count |
 | components/ai/AIMemoryPanel.tsx | Panel/component | 3 | 2 | aiMemoryApi | WORKING | contract+tsc+build+lint |
 | components/ai/BRollSuggesterPanel.tsx | Panel/component | 3 | 1 | brollApi | WORKING | contract+tsc+build+lint |
+| components/ai/PerceptionPanel.tsx | Panel/component | 4 | 0 | perceptionApi (runPerception/getPerceptionEvents/getPerceptionSummary) | NEW | detections/OCR/transcript grouped by kind + summary + story candidates from latest analyze response; 501 = honest disabled state, no placeholder data; contract+tsc+build+lint |
 | components/ai/ErrorLearningPanel.tsx | Panel/component | 4 | 0 | errorLearningApi | WORKING | contract+tsc+build+lint |
 | components/ai/SocialAIPanel.tsx | Panel/component | 6 | 1 | nleAdvancedApi | WORKING | contract+tsc+build+lint |
 | components/audio/AudioMixer.tsx | Panel/component | 3 | 2 | aiDirectorApi | WORKING | contract+tsc+build+lint |

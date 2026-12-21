@@ -69,6 +69,20 @@ class Settings(BaseSettings):
     TRANSCRIPTION_ENABLED: bool = False
     TRANSCRIPTION_TIMEOUT_SECONDS: float = 600.0
 
+    # Perception (YOLO object detection + OCR) is opt-in and heavy: enabling
+    # it and explicitly running perception downloads the YOLO weights on
+    # first use.  Optional deps live in requirements-perception.txt, never
+    # in core requirements.  When disabled (or deps missing) the API
+    # returns an honest 501 instead of fabricating detections.
+    PERCEPTION_ENABLED: bool = False
+    PERCEPTION_YOLO_MODEL: str = "yolo11n.pt"
+    # paddleocr (primary, heavy) | easyocr | tesseract (light, needs the
+    # tesseract binary + pytesseract)
+    PERCEPTION_OCR_ENGINE: str = "paddleocr"
+    PERCEPTION_SAMPLE_INTERVAL_SECONDS: float = 2.0
+    PERCEPTION_CONFIDENCE_THRESHOLD: float = 0.25
+    PERCEPTION_MAX_FRAMES: int = 300
+
     # Queue/render behaviour.
     RENDER_SYNC_FALLBACK: bool = True
     CELERY_ENABLED: bool = False
