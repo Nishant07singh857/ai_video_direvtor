@@ -72,12 +72,14 @@ async def find_best_frames(
     )
     svc = get_thumbnail_service()
     output_dir = _thumb_temp_dir(str(uuid.uuid4()))
-    frames = await svc.find_best_frames(video_path, body.count, output_dir)
-    if not frames:
-        # Fallback: sample evenly spaced frames when scene delta threshold finds none
-        fallback = await svc.extract_frame(video_path, 0.5, os.path.join(output_dir, "thumb_001.jpg"))
-        if os.path.exists(fallback):
+    try:
+        frames = await svc.find_best_frames(video_path, body.count, output_dir)
+        if not frames:
+            # Fallback: sample a frame when scene delta threshold finds none
+            fallback = await svc.extract_frame(video_path, 0.5, os.path.join(output_dir, "thumb_001.jpg"))
             frames = [{"index": 1, "path": fallback, "timestamp": 0.5, "exists": True}]
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"frames": frames, "count": len(frames)}
 
 
@@ -107,5 +109,7 @@ async def add_text_overlay(
             image_path, out, body.title, body.subtitle or "", body.font_size, body.font_color
         )
         return {"output_path": path, "exists": os.path.exists(path)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

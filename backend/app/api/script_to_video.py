@@ -24,5 +24,7 @@ async def parse_script(body: ScriptParseRequest = Body(...), current_user: User 
 async def suggest_broll(body: ScriptParseRequest = Body(...), current_user: User = Depends(get_current_user)):
     svc = get_script_to_video_service()
     segments = svc.parse_script(body.script_text)
+    if not segments:
+        raise HTTPException(status_code=400, detail='Could not parse any segments from script')
     suggestions = svc.suggest_broll_for_segments(segments)
     return {'suggestions': suggestions}

@@ -35,11 +35,16 @@ async def generate_title_card(body: TitleCardRequest = Body(...), current_user: 
     try:
         path = await svc.generate_title_card(body.text, body.style, body.width, body.height, body.duration)
         return {'output_path': path, 'style': body.style, 'text': body.text}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post('/drawtext-filter')
 async def get_drawtext_filter(body: DrawtextRequest = Body(...), current_user: User = Depends(get_current_user)):
     svc = get_title_card_service()
-    filt = svc.build_drawtext_filter(body.text, body.style, body.x, body.y, body.start_time, body.duration, body.fade_in, body.fade_out)
+    try:
+        filt = svc.build_drawtext_filter(body.text, body.style, body.x, body.y, body.start_time, body.duration, body.fade_in, body.fade_out)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {'filter': filt, 'style': body.style}

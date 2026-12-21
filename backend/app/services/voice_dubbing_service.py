@@ -20,6 +20,24 @@ class VoiceDubbingService:
         self._output_dir = Path(output_dir) if output_dir else (Path(settings.MEDIA_STORAGE_ROOT) / 'dubbed')
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
+    def _validated_output(self, output_path: Optional[str], prefix: str, ext: str) -> str:
+        """Confine caller-supplied output paths to the dubbed output directory.
+
+        Without this any authenticated user could make ffmpeg overwrite an
+        arbitrary filesystem path (output_path was passed through verbatim).
+        """
+        if output_path is None:
+            return str(self._output_dir / f'{prefix}_{uuid.uuid4().hex[:8]}.{ext}')
+        candidate = Path(output_path)
+        if not candidate.is_absolute():
+            candidate = self._output_dir / candidate
+        candidate = candidate.resolve()
+        root = self._output_dir.resolve()
+        if root != candidate and root not in candidate.parents:
+            raise ValueError('output_path must be inside the dubbed output directory')
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        return str(candidate)
+
     async def replace_audio(
         self,
         video_path: str,
@@ -33,9 +51,7 @@ class VoiceDubbingService:
         keep_original_volume: 0.0 = full mute, 1.0 = keep original at full
         new_audio_volume: volume multiplier for new audio
         """
-        if output_path is None:
-            output_path = str(self._output_dir / f'dubbed_{uuid.uuid4().hex[:8]}.mp4')
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        output_path = self._validated_output(output_path, 'dubbed', 'mp4')
 
         ffmpeg_bin = settings.FFMPEG_PATH or 'ffmpeg'
         if keep_original_volume <= 0.01:
@@ -77,9 +93,7 @@ class VoiceDubbingService:
 
     async def extract_audio(self, video_path: str, output_path: Optional[str] = None) -> str:
         """Extract audio track from video as separate file."""
-        if output_path is None:
-            output_path = str(self._output_dir / f'audio_{uuid.uuid4().hex[:8]}.wav')
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        output_path = self._validated_output(output_path, 'audio', 'wav')
 
         cmd = [settings.FFMPEG_PATH or 'ffmpeg', '-y', '-i', video_path, '-vn', '-acodec', 'pcm_s16le', '-ar', '44100', output_path]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -90,9 +104,7 @@ class VoiceDubbingService:
 
     async def mute_video(self, video_path: str, output_path: Optional[str] = None) -> str:
         """Remove all audio from video."""
-        if output_path is None:
-            output_path = str(self._output_dir / f'muted_{uuid.uuid4().hex[:8]}.mp4')
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        output_path = self._validated_output(output_path, 'muted', 'mp4')
 
         cmd = [settings.FFMPEG_PATH or 'ffmpeg', '-y', '-i', video_path, '-an', '-c:v', 'copy', output_path]
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

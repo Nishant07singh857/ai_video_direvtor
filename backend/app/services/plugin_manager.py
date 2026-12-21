@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
@@ -63,8 +64,18 @@ class PluginManager:
                 discovered.append(entry.name)
         return discovered
 
+    @staticmethod
+    def _validate_name(plugin_name: str) -> str:
+        # Plugin names are bare module names. Without this, "../.." path
+        # segments let any authenticated user load (execute) an arbitrary
+        # .py file on disk.
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", plugin_name or ""):
+            raise ValueError(f"Invalid plugin name '{plugin_name}'")
+        return plugin_name
+
     def load_plugin(self, plugin_name: str) -> PluginInfo:
         """Load a plugin by name from plugins directory."""
+        plugin_name = self._validate_name(plugin_name)
         py_file = self._plugins_dir / f"{plugin_name}.py"
         pkg_dir = self._plugins_dir / plugin_name / '__init__.py'
         
@@ -99,6 +110,7 @@ class PluginManager:
         return info
 
     def unload_plugin(self, plugin_name: str) -> bool:
+        plugin_name = self._validate_name(plugin_name)
         if plugin_name in self._plugins:
             del self._plugins[plugin_name]
             return True
@@ -111,6 +123,7 @@ class PluginManager:
         return [p.to_dict() for p in self._plugins.values()]
 
     def enable_plugin(self, plugin_name: str) -> bool:
+        plugin_name = self._validate_name(plugin_name)
         p = self._plugins.get(plugin_name)
         if p:
             p.enabled = True
@@ -118,6 +131,7 @@ class PluginManager:
         return False
 
     def disable_plugin(self, plugin_name: str) -> bool:
+        plugin_name = self._validate_name(plugin_name)
         p = self._plugins.get(plugin_name)
         if p:
             p.enabled = False
@@ -126,6 +140,8 @@ class PluginManager:
 
     def execute_hook(self, hook_name: str, **kwargs) -> List[Any]:
         """Execute a named hook across all enabled plugins that support it."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", hook_name or ""):
+            raise ValueError(f"Invalid hook name '{hook_name}'")
         results = []
         for name, plugin in self._plugins.items():
             if not plugin.enabled:

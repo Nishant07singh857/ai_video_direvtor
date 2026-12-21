@@ -22,14 +22,14 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (49 API modules; 315 routes = 314 HTTP routes + 1 WebSocket, counted via len(app.routes) 2026-12-21)
+├── backend/                  # FastAPI application (49 API modules; 317 routes = 316 HTTP routes + 1 WebSocket, counted via len(app.routes) 2026-12-21)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
-│   │   ├── models/           # 55 SQLAlchemy ORM tables
+│   │   ├── models/           # 56 SQLAlchemy ORM tables
 │   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
 │   │   └── workers/          # Celery task definitions & separated queues
-│   ├── alembic/              # 13 explicit-DDL (frozen) Alembic revisions covering all 55 ORM tables
+│   ├── alembic/              # 14 explicit-DDL (frozen) Alembic revisions covering all 56 ORM tables
 │   └── tests/                # Pytest backend & FFmpeg E2E test suites
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
@@ -100,6 +100,17 @@ Open `http://localhost:3000`. Interactive API docs are available at `http://loca
 - Keep `RENDER_SYNC_FALLBACK=false` and `CELERY_ENABLED=true` so rendering runs inside dedicated workers rather than API web workers.
 - Terminate TLS at a reverse proxy (Nginx/Caddy/Traefik) forwarding `/` -> frontend `:3000` and `/api/` + WebSockets -> backend `:8000` so `Secure`, `HttpOnly`, `SameSite=Lax` cookies work over HTTPS.
 - Inspect [`docker-compose.prod.yml`](docker-compose.prod.yml) and ensure strong non-default `POSTGRES_PASSWORD`, `SECRET_KEY`, and `BACKEND_CORS_ORIGINS` before deploying.
+
+### 5. External Systems: Honest Limits
+
+Covered by `backend/tests/test_phase4_external.py`; what those tests do and do not prove:
+
+- **LLM (opt-in, no bundled model):** only when `LLM_ENABLED=true` with `LLM_API_URL` + `LLM_MODEL` pointing at an OpenAI-compatible chat-completions endpoint. Tests drive `call_llm` against a local stub server and validate story drafts against grounded perception evidence (hallucinated shot IDs/timestamps/entities are rejected) — they do not prove any real provider's output quality. Disabled/unconfigured or provider errors fail visibly (`501`/error), never with invented text.
+- **S3 storage (`STORAGE_PROVIDER=s3`):** requires a real bucket + credentials (`S3_*`/`AWS_*`). Tests use botocore's Stubber to verify request shaping and error mapping (missing key -> `None`/`False`, permission errors propagate); no live AWS/MinIO bucket is exercised.
+- **Redis + Celery:** production rendering/AI queues (`render_gpu`, `ai_analysis`, `maintenance`) need a real Redis broker and running workers; without them, dispatch fails or (local dev only) falls back to sync rendering when `RENDER_SYNC_FALLBACK=true`. Tests verify topology/registration/routing and eager dispatch, plus honest connection failure — not a live broker round-trip (CI separately pings a real Redis service).
+- **GPU encoding:** hardware encoders (`nvenc`/`qsv`/`amf`/`videotoolbox`) are reported usable only after a runtime 1-frame FFmpeg test passes; a compiled-in encoder on a GPU-less host is reported compiled-but-unusable, and rendering falls back to CPU `libx264`. No GPU is required, and none is claimed when absent.
+- **Whisper transcription (opt-in):** off by default (`TRANSCRIPTION_ENABLED=false`); enabling it may download the faster-whisper `base` model (~145MB) on first use. Note `docker-compose.prod.yml` defaults `TRANSCRIPTION_ENABLED=true` (explicit production opt-in with a persistent `hf_cache` volume — override it to disable). While off or unavailable, endpoints return honest `501`/unavailable results, never fake captions. Tests verify the gating without downloading any model.
+- **Docker Compose:** CI validates both compose files (`docker compose config`) and builds both images; a full production stack boot (API + workers + Postgres + Redis + frontend together) is an operator deployment step, not something the test suite runs.
 
 ## Testing & Verification
 

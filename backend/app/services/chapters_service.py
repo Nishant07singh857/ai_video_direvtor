@@ -26,7 +26,9 @@ class ChaptersService:
         Returns: [{time: 0, title: 'Introduction'}, ...]
         """
         if not segments:
-            return [{'time': 0, 'time_str': '0:00', 'title': 'Introduction'}]
+            # Honest empty result: no transcript, no chapters. Previously a
+            # fabricated "Introduction" chapter was returned as if derived.
+            return []
 
         chapters = []
         current_start = 0.0
@@ -111,6 +113,8 @@ class ChaptersService:
             lines.append(prefix)
             lines.append('')
         for ch in chapters:
+            if not isinstance(ch, dict) or 'time_str' not in ch or 'title' not in ch:
+                raise ValueError('each chapter must have time_str and title')
             lines.append(f"{ch['time_str']} {ch['title']}")
         return '\n'.join(lines)
 

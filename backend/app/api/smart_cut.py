@@ -23,9 +23,9 @@ router = APIRouter()
 
 class SmartCutRequest(BaseModel):
     media_id: str = Field(..., description="Media asset UUID")
-    noise_db: float = Field(-40.0, description="Silence threshold dB (e.g. -40.0)")
-    silence_min_duration: float = Field(0.5, description="Minimum silence duration seconds")
-    scene_threshold: float = Field(0.3, description="Scene change detection threshold 0-1")
+    noise_db: float = Field(-40.0, ge=-90.0, le=0.0, description="Silence threshold dB (e.g. -40.0)")
+    silence_min_duration: float = Field(0.5, ge=0.05, le=60.0, description="Minimum silence duration seconds")
+    scene_threshold: float = Field(0.3, ge=0.0, le=1.0, description="Scene change detection threshold 0-1")
 
 
 @router.post("/analyze")
@@ -63,7 +63,10 @@ async def detect_silence(
         db=db, current_user=current_user, media_id=body.media_id
     )
     svc = get_smart_cut_service()
-    silences = await svc.detect_silence(file_path, body.noise_db, body.silence_min_duration)
+    try:
+        silences = await svc.detect_silence(file_path, body.noise_db, body.silence_min_duration)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"media_id": body.media_id, "silence_regions": silences}
 
 
@@ -78,5 +81,8 @@ async def detect_scenes(
         db=db, current_user=current_user, media_id=body.media_id
     )
     svc = get_smart_cut_service()
-    scenes = await svc.detect_scene_changes(file_path, body.scene_threshold)
+    try:
+        scenes = await svc.detect_scene_changes(file_path, body.scene_threshold)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"media_id": body.media_id, "scene_changes": scenes}

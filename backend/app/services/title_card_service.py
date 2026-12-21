@@ -5,9 +5,12 @@ Supports multiple styles, animations (fade in/out), backgrounds, and positioning
 import asyncio
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +42,35 @@ TITLE_STYLES = {
 }
 
 
+def _font_param() -> str:
+    """Resolve a real font file cross-platform (was hardcoded C:/Windows/...,
+    which made every title-card generation fail on Linux). Empty string lets
+    ffmpeg fontconfig fall back when no file is found."""
+    try:
+        from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler
+
+        font_path = TimelineCompiler._resolve_font_path("Arial")
+        if font_path:
+            return f":fontfile='{TimelineCompiler._escape_filter_path(font_path)}'"
+    except Exception:
+        pass
+    return ""
+
+
+def _escape_drawtext(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\").replace("'", "").replace('"', "")
+        .replace(":", "\\:").replace("%", "\\%").replace(",", "\\,")
+        .replace(";", "\\;").replace("[", "\\[").replace("]", "\\]")
+    )
+
+
+_XY_RE = re.compile(r"^[A-Za-z0-9_+\-*/(). ]+$")
+
+
 class TitleCardService:
-    def __init__(self, output_dir: str = "media_storage/titles"):
-        self._output_dir = Path(output_dir)
+    def __init__(self, output_dir: Optional[str] = None):
+        self._output_dir = Path(output_dir) if output_dir else Path(settings.MEDIA_STORAGE_ROOT) / "titles"
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
     def build_drawtext_filter(
@@ -56,15 +85,20 @@ class TitleCardService:
         fade_out: float = 0.5,
     ) -> str:
         """Build FFmpeg drawtext filter with animation."""
-        s = TITLE_STYLES.get(style, TITLE_STYLES["minimal"])
-        safe_text = text.replace("'", "").replace('"', '').replace(':', '\\:')
-        
-        # Windows font path fallback
-        font_path = 'C\\:/Windows/Fonts/arial.ttf'
-        
+        if style not in TITLE_STYLES:
+            raise ValueError(f"Unknown title card style '{style}'. Valid: {sorted(TITLE_STYLES)}")
+        if not _XY_RE.match(x) or not _XY_RE.match(y):
+            raise ValueError("x/y must be plain ffmpeg position expressions (no filter separators)")
+        s = TITLE_STYLES[style]
+        safe_text = _escape_drawtext(text)
+        font_param = _font_param().lstrip(":")
+
         parts = [
             f"drawtext=text='{safe_text}'",
-            f"fontfile='{font_path}'",
+        ]
+        if font_param:
+            parts.append(font_param)
+        parts += [
             f"fontsize={s['fontsize']}",
             f"fontcolor={s['fontcolor']}",
             f"x={x}",
@@ -74,6 +108,13 @@ class TitleCardService:
             f"shadowy={s['shadow']}",
             f"enable='between(t,{start_time},{start_time + duration})'",
         ]
+        if fade_in > 0 or fade_out > 0:
+            end = start_time + duration
+            alpha = (
+                f"alpha='if(lt(t,{start_time + fade_in}),(t-{start_time})/{fade_in or 0.001},"
+                f"if(gt(t,{end - fade_out}),({end}-t)/{fade_out or 0.001},1))'"
+            )
+            parts.append(alpha)
         
         # Add box background
         if s.get('bg_color') and s['bg_color'] != 'none':
@@ -96,15 +137,21 @@ class TitleCardService:
         if output_path is None:
             output_path = str(self._output_dir / f"title_{uuid.uuid4().hex[:8]}.mp4")
         
+        if style not in TITLE_STYLES:
+            raise ValueError(f"Unknown title card style '{style}'. Valid: {sorted(TITLE_STYLES)}")
+        # Confine caller output paths to the titles directory.
+        candidate = Path(output_path).resolve()
+        root = self._output_dir.resolve()
+        if root != candidate and root not in candidate.parents:
+            raise ValueError('output_path must be inside the titles output directory')
+        output_path = str(candidate)
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        s = TITLE_STYLES.get(style, TITLE_STYLES["minimal"])
-        bg = s.get('bg_color', 'black').split('@')[0]  # Remove alpha for color source
-        safe_text = text.replace("'", "").replace('"', '').replace(':', '\\:')
-        font_path = 'C\\:/Windows/Fonts/arial.ttf'
+        s = TITLE_STYLES[style]
+        safe_text = _escape_drawtext(text)
 
         vf = (
             f"drawtext=text='{safe_text}'"
-            f":fontfile='{font_path}'"
+            f"{_font_param()}"
             f":fontsize={s['fontsize']}"
             f":fontcolor={s['fontcolor']}"
             f":x=(w-text_w)/2:y=(h-text_h)/2"
@@ -128,8 +175,8 @@ class TitleCardService:
             stderr=asyncio.subprocess.PIPE
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Title card generation failed: {stderr.decode()[-500:]}")
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+            raise RuntimeError(f"Title card generation failed: {stderr.decode(errors='replace')[-500:]}")
         
         return output_path
 

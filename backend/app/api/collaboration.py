@@ -10,7 +10,7 @@ from typing import Dict, Optional, Set
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,10 +48,18 @@ def _parse_uuid(value: str, label: str = "UUID") -> UUID:
 
 
 class CommentIn(BaseModel):
-    text: str
+    text: str = Field(..., min_length=1)
     timestamp_seconds: float = 0.0
     x_coord: Optional[float] = None
     y_coord: Optional[float] = None
+
+    @field_validator("text")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("text must not be blank")
+        return stripped
 
 
 class CommentStatusUpdate(BaseModel):

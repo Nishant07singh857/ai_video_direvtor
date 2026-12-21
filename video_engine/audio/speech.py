@@ -440,7 +440,11 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
             return TranscriptResult(
                 segments=[],
                 status=SpeechRecognitionStatus.UNAVAILABLE,
-                error_message="faster-whisper not installed.",
+                error_message=("Transcription is opt-in and disabled; set "
+                               "TRANSCRIPTION_ENABLED=true to enable it "
+                               "(model downloads on first use)."
+                               if not _transcription_enabled()
+                               else "faster-whisper not installed."),
             )
 
         import asyncio
@@ -506,10 +510,16 @@ def get_speech_analyzer() -> SpeechAnalyzer | UnavailableSpeechAnalyzer:
             fw_analyzer = FasterWhisperSpeechAnalyzer()
             if fw_analyzer.is_available:
                 _speech_analyzer = fw_analyzer
-            else:
+            elif _transcription_enabled():
+                # Legacy openai-whisper path is gated by the same opt-in:
+                # never download/run a model while transcription is off.
                 analyzer = WhisperSpeechAnalyzer()
                 _speech_analyzer = analyzer if analyzer.is_available else UnavailableSpeechAnalyzer(
                     "Transcription disabled or Whisper not installed; set TRANSCRIPTION_ENABLED=true to enable (model downloads on first use)"
+                )
+            else:
+                _speech_analyzer = UnavailableSpeechAnalyzer(
+                    "Transcription disabled; set TRANSCRIPTION_ENABLED=true to enable (model downloads on first use)"
                 )
         except Exception as exc:
             _speech_analyzer = UnavailableSpeechAnalyzer(str(exc))

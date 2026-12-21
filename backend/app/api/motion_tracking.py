@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +42,10 @@ async def detect_motion(
         db=db, current_user=current_user, media_id=body.media_id, file_path=body.file_path
     )
     svc = get_motion_tracking_service()
-    regions = await svc.detect_motion_regions(resolved, body.sensitivity)
+    try:
+        regions = await svc.detect_motion_regions(resolved, body.sensitivity)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"file_path": resolved, "motion_regions": regions, "count": len(regions)}
 
 
@@ -56,7 +59,10 @@ async def crop_track(
         db=db, current_user=current_user, media_id=body.media_id, file_path=body.file_path
     )
     svc = get_motion_tracking_service()
-    crop = await svc.track_crop_region(resolved, body.start_time, body.duration)
+    try:
+        crop = await svc.track_crop_region(resolved, body.start_time, body.duration)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"crop": crop}
 
 
@@ -87,5 +93,8 @@ async def motion_intensity(
         file_path=body.get("file_path"),
     )
     svc = get_motion_tracking_service()
-    stats = await svc.analyze_motion_intensity(resolved)
+    try:
+        stats = await svc.analyze_motion_intensity(resolved)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"file_path": resolved, **stats}

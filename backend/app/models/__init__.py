@@ -32,6 +32,7 @@ from .template import VideoTemplate
 from .style import StyleClone
 from .error_event import ErrorEvent, ErrorEventType
 from .perception import PerceptionEvent, PERCEPTION_KINDS, PERCEPTION_SOURCES
+from .content_calendar import ContentCalendarEntry, CALENDAR_PLATFORMS, CALENDAR_STATUSES
 
 __all__ = [
     "User",
@@ -113,5 +114,8 @@ __all__ = [
     "ErrorEventType",
     "PerceptionEvent",
     "PERCEPTION_KINDS",
-    "PERCEPTION_SOURCES"
+    "PERCEPTION_SOURCES",
+    "ContentCalendarEntry",
+    "CALENDAR_PLATFORMS",
+    "CALENDAR_STATUSES"
 ]
