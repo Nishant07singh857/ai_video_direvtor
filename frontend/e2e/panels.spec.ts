@@ -133,7 +133,7 @@ const INSPECTOR_PANELS: PanelCase[] = [
     check: async (i) => { await expect.soft(i.getByRole('button', { name: /Extract template/i })).toBeDisabled(); } },
   { tab: 'Screenplay', marker: /Parse & Import Fountain Script/,
     check: async (i) => { await expect.soft(i.getByRole('button', { name: /Parse & Import/i })).toBeDisabled(); } },
-  { tab: 'Smart Cut', marker: /Threshold Parameters/ },
+  { tab: 'Smart Cut', marker: /No Cuts Analyzed|No Cuts Found|Apply All Cuts/ },
   { tab: 'Chapters', marker: /Auto-Chapters/,
     check: async (i) => { await expect.soft(i.getByText(/No chapters yet/i)).toBeVisible({ timeout: 10_000 }); } },
   { tab: 'Titles', marker: /Title Cards/,
@@ -215,7 +215,7 @@ test.describe('AI Video Director - Inspector panels, shuttle, Gen CC', () => {
 
     await test.step('panel: semantic search', async () => {
       await binPanel.getByRole('button', { name: /^Search$/ }).click();
-      await expect.soft(binPanel.getByText(/Semantic Search/)).toBeVisible({ timeout: 10_000 });
+      await expect.soft(binPanel.getByText(/Semantic Search/).first()).toBeVisible({ timeout: 10_000 });
       const input = binPanel.getByPlaceholder(/Search shots/i);
       await expect.soft(input).toBeVisible();
       await input.fill('red car driving');
