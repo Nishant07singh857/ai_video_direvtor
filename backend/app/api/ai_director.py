@@ -732,3 +732,364 @@ async def run_ai_director_swarm(
         "agent_errors": timeline_state.get("agent_errors", []),
         "timeline": timeline_state,
     }
+
+
+# ---------------------------------------------------------------------------
+# Story <-> screenplay link
+# ---------------------------------------------------------------------------
+
+class ToScreenplayRequest(BaseModel):
+    title: Optional[str] = None
+    timeline_id: Optional[UUID] = None
+    story_candidate_id: Optional[UUID] = None
+
+
+class ScreenplayToTimelineRequest(BaseModel):
+    screenplay_id: UUID
+    scene_duration: float = 5.0
+
+
+@router.post("/projects/{project_id}/ai-director/to-screenplay", status_code=201)
+async def story_to_screenplay(
+    project_id: UUID,
+    request: ToScreenplayRequest = ToScreenplayRequest(),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Convert the auto-story/timeline into a real screenplay.
+
+    Scene source, in order: explicit story candidate's ordered StoryShots,
+    the given/latest timeline's video clips, analysed VideoScenes, else
+    transcript segments grouped by pauses. Dialogue comes only from real
+    persisted TranscriptSegment rows (speaker_id -> character) overlapping
+    each scene window, falling back to perception transcript/dialogue
+    events. Each scene links its source media as a Take. When there is
+    nothing real to convert this fails 422 instead of creating an empty
+    screenplay.
+    """
+    from sqlalchemy import select as _select
+
+    from app.models import MediaAsset
+    from app.models.analysis import TranscriptSegment, VideoScene, VideoShot
+    from app.models.perception import PerceptionEvent
+    from app.models.phase4 import StoryCandidate, StoryShot, Timeline
+    from app.models.screenplay import Character, DialogueLine, Scene, Screenplay, Take
+
+    project = await get_project(project_id, db, current_user)
+
+    # windows: [{start, end, media_asset_id|None, location|None}]
+    windows: list[dict] = []
+    source = None
+    candidate = None
+    if request.story_candidate_id is not None:
+        candidate = (
+            await db.execute(
+                _select(StoryCandidate).where(
+                    StoryCandidate.id == request.story_candidate_id,
+                    StoryCandidate.project_id == project_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if candidate is None:
+            raise HTTPException(status_code=404, detail="Story candidate not found")
+        shots = (
+            await db.execute(
+                _select(StoryShot, VideoShot)
+                .join(VideoShot, VideoShot.id == StoryShot.video_shot_id)
+                .where(StoryShot.story_candidate_id == candidate.id)
+                .order_by(StoryShot.sequence_order.asc())
+            )
+        ).all()
+        windows = [
+            {"start": float(ss.start_time), "end": float(ss.end_time),
+             "media_asset_id": vs.media_asset_id, "location": None}
+            for ss, vs in shots
+        ]
+        source = "story_candidate"
+
+    if not windows:
+        tl_stmt = _select(Timeline).where(Timeline.project_id == project_id)
+        if request.timeline_id is not None:
+            tl_stmt = tl_stmt.where(Timeline.id == request.timeline_id)
+        timeline = (
+            await db.execute(tl_stmt.order_by(Timeline.version_number.desc()))
+        ).scalars().first()
+        if request.timeline_id is not None and timeline is None:
+            raise HTTPException(status_code=404, detail="Timeline not found")
+        if timeline is not None:
+            normalized = normalize_timeline(timeline.timeline_json or {})
+            for track in normalized.get("tracks", []):
+                if str(track.get("type") or "video") != "video":
+                    continue
+                for clip in track.get("clips", []):
+                    media_id = (clip.get("source") or {}).get("media_asset_id")
+                    try:
+                        media_uuid = UUID(str(media_id)) if media_id else None
+                    except ValueError:
+                        media_uuid = None
+                    windows.append({
+                        "start": float(clip.get("source_start") or 0.0),
+                        "end": float(clip.get("source_end") or 0.0),
+                        "media_asset_id": media_uuid,
+                        "location": clip.get("name") or clip.get("description"),
+                    })
+            windows.sort(key=lambda w: w["start"])
+            if windows:
+                source = "timeline"
+
+    if not windows:
+        scenes = (
+            await db.execute(
+                _select(VideoScene)
+                .join(MediaAsset, MediaAsset.id == VideoScene.media_asset_id)
+                .where(MediaAsset.project_id == project_id)
+                .order_by(VideoScene.start_time.asc())
+            )
+        ).scalars().all()
+        windows = [
+            {"start": float(s.start_time), "end": float(s.end_time),
+             "media_asset_id": s.media_asset_id,
+             "location": s.label or s.description}
+            for s in scenes
+        ]
+        if windows:
+            source = "video_scenes"
+
+    transcript_rows = (
+        await db.execute(
+            _select(TranscriptSegment)
+            .join(MediaAsset, MediaAsset.id == TranscriptSegment.media_asset_id)
+            .where(MediaAsset.project_id == project_id)
+            .order_by(TranscriptSegment.start_time.asc())
+        )
+    ).scalars().all()
+    perception_rows = (
+        await db.execute(
+            _select(PerceptionEvent)
+            .where(
+                PerceptionEvent.project_id == project_id,
+                PerceptionEvent.kind.in_(["transcript", "dialogue"]),
+            )
+            .order_by(PerceptionEvent.start_time.asc())
+        )
+    ).scalars().all()
+
+    if not windows and transcript_rows:
+        # Group transcript by >10s pauses into scenes.
+        group_start = float(transcript_rows[0].start_time)
+        prev_end = float(transcript_rows[0].end_time)
+        media_id = transcript_rows[0].media_asset_id
+        for row in transcript_rows[1:]:
+            if float(row.start_time) - prev_end > 10.0:
+                windows.append({"start": group_start, "end": prev_end,
+                                "media_asset_id": media_id, "location": None})
+                group_start = float(row.start_time)
+                media_id = row.media_asset_id
+            prev_end = max(prev_end, float(row.end_time))
+        windows.append({"start": group_start, "end": prev_end,
+                        "media_asset_id": media_id, "location": None})
+        source = "transcript"
+
+    if not windows:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Nothing to convert: project has no story candidate shots, "
+                "timeline clips, analysed scenes or transcript segments. "
+                "Run AI Director analysis or add timeline clips first."
+            ),
+        )
+
+    title = request.title or (candidate.title if candidate else None) or f"{project.name} — Screenplay"
+    screenplay = Screenplay(project_id=project_id, title=title[:255])
+    db.add(screenplay)
+    await db.flush()
+
+    characters: dict[str, Character] = {}
+
+    async def _character(name: str) -> Character:
+        key = name.strip().upper() or "NARRATOR"
+        if key not in characters:
+            ch = Character(screenplay_id=screenplay.id, name=key[:255])
+            db.add(ch)
+            await db.flush()
+            characters[key] = ch
+        return characters[key]
+
+    dialogue_count = 0
+    take_count = 0
+    for idx, win in enumerate(windows, start=1):
+        scene = Scene(
+            screenplay_id=screenplay.id,
+            scene_number=str(idx),
+            setting=None,
+            location=(str(win["location"])[:255] if win.get("location") else None),
+            time_of_day=None,
+        )
+        db.add(scene)
+        await db.flush()
+        if win.get("media_asset_id"):
+            db.add(Take(scene_id=scene.id, media_asset_id=win["media_asset_id"],
+                        take_number=1,
+                        notes=f"Source {source} {win['start']:.2f}s-{win['end']:.2f}s"))
+            take_count += 1
+        order = 1
+        matched = [
+            r for r in transcript_rows
+            if float(r.start_time) < win["end"] and float(r.end_time) > win["start"]
+            and (win.get("media_asset_id") is None or r.media_asset_id == win["media_asset_id"])
+        ]
+        if matched:
+            for row in matched:
+                ch = await _character(row.speaker_id or "NARRATOR")
+                db.add(DialogueLine(scene_id=scene.id, character_id=ch.id,
+                                    text=row.text, order_index=order))
+                order += 1
+                dialogue_count += 1
+        else:
+            for ev in perception_rows:
+                if not ev.text:
+                    continue
+                if float(ev.start_time) < win["end"] and float(ev.end_time) > win["start"] and (
+                    win.get("media_asset_id") is None or ev.media_asset_id == win["media_asset_id"]
+                ):
+                    ch = await _character(ev.label or "NARRATOR")
+                    db.add(DialogueLine(scene_id=scene.id, character_id=ch.id,
+                                        text=ev.text, order_index=order))
+                    order += 1
+                    dialogue_count += 1
+
+    await db.commit()
+    return {
+        "screenplay_id": str(screenplay.id),
+        "project_id": str(project_id),
+        "title": screenplay.title,
+        "source": source,
+        "scenes_count": len(windows),
+        "characters_count": len(characters),
+        "dialogue_count": dialogue_count,
+        "takes_count": take_count,
+    }
+
+
+@router.post("/projects/{project_id}/ai-director/screenplay-to-timeline", status_code=201)
+async def screenplay_to_timeline(
+    project_id: UUID,
+    request: ScreenplayToTimelineRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Build a new timeline version from a screenplay's scenes.
+
+    One storyboard clip per scene in scene order; scenes with a linked
+    Take carry that media asset, scenes without stay media-less slots
+    (needs_media) rather than inventing footage. Dialogue text rides on
+    the clip so the editor shows what belongs in each slot.
+    """
+    from sqlalchemy import select as _select
+
+    from app.models import MediaAsset
+    from app.models.phase4 import Timeline, TimelineStatus
+    from app.models.screenplay import DialogueLine, Scene, Screenplay, Take
+
+    await get_project(project_id, db, current_user)
+    if not (0.5 <= request.scene_duration <= 120.0):
+        raise HTTPException(status_code=400, detail="scene_duration must be between 0.5 and 120 seconds")
+    screenplay = (
+        await db.execute(
+            _select(Screenplay).where(
+                Screenplay.id == request.screenplay_id,
+                Screenplay.project_id == project_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if screenplay is None:
+        raise HTTPException(status_code=404, detail="Screenplay not found")
+    scenes = list(
+        (
+            await db.execute(
+                _select(Scene).where(Scene.screenplay_id == screenplay.id)
+            )
+        ).scalars().all()
+    )
+    scenes.sort(key=lambda s: (int(s.scene_number) if str(s.scene_number).isdigit() else 9999,
+                               str(s.scene_number)))
+    if not scenes:
+        raise HTTPException(status_code=422, detail="Screenplay has no scenes to convert")
+
+    clips = []
+    cursor = 0.0
+    for scene in scenes:
+        take = (
+            await db.execute(
+                _select(Take, MediaAsset)
+                .join(MediaAsset, MediaAsset.id == Take.media_asset_id)
+                .where(Take.scene_id == scene.id)
+                .order_by(Take.take_number.asc())
+            )
+        ).first()
+        lines = (
+            await db.execute(
+                _select(DialogueLine)
+                .where(DialogueLine.scene_id == scene.id)
+                .order_by(DialogueLine.order_index.asc())
+            )
+        ).scalars().all()
+        duration = float(request.scene_duration)
+        source: dict = {}
+        if take is not None:
+            _take, asset = take
+            source = {"media_asset_id": str(asset.id), "storage_key": asset.storage_key}
+            if asset.duration:
+                duration = min(duration, float(asset.duration)) or duration
+        clips.append({
+            "id": f"scene-{scene.scene_number}",
+            "type": "video",
+            "name": f"Scene {scene.scene_number}",
+            "description": scene.location or "",
+            "source": source,
+            "source_start": 0.0,
+            "source_end": duration,
+            "timeline_start": cursor,
+            "timeline_duration": duration,
+            "needs_media": not bool(source),
+            "dialogue": [ln.text for ln in lines],
+            "properties": {},
+        })
+        cursor += duration
+
+    latest = (
+        await db.execute(
+            _select(Timeline)
+            .where(Timeline.project_id == project_id)
+            .order_by(Timeline.version_number.desc())
+        )
+    ).scalars().first()
+    version = (latest.version_number + 1) if latest else 1
+    timeline_json = normalize_timeline({
+        "schema": "ai-video-director-timeline-v1",
+        "fps": 30,
+        "tracks": [{"id": "video-1", "type": "video", "track_index": 0, "clips": clips}],
+        "total_duration": cursor,
+        "metadata": {"source": "screenplay", "screenplay_id": str(screenplay.id)},
+    })
+    timeline = Timeline(
+        project_id=project_id,
+        version_number=version,
+        timeline_json=timeline_json,
+        total_duration=cursor,
+        status=TimelineStatus.DRAFT,
+    )
+    db.add(timeline)
+    await db.commit()
+    await db.refresh(timeline)
+    return {
+        "timeline_id": str(timeline.id),
+        "project_id": str(project_id),
+        "screenplay_id": str(screenplay.id),
+        "version_number": version,
+        "scene_count": len(scenes),
+        "total_duration": cursor,
+        "clips_with_media": sum(1 for c in clips if not c["needs_media"]),
+        "clips_needing_media": sum(1 for c in clips if c["needs_media"]),
+    }

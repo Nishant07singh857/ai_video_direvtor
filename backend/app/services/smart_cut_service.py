@@ -35,6 +35,10 @@ class SmartCutService:
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
         output = stderr.decode("utf-8", errors="replace")
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Silence detection failed (ffmpeg exit {proc.returncode}): {output[-300:]}"
+            )
 
         silences = []
         start = None
@@ -70,6 +74,10 @@ class SmartCutService:
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
         output = stderr.decode("utf-8", errors="replace")
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Scene detection failed (ffmpeg exit {proc.returncode}): {output[-300:]}"
+            )
 
         scenes = []
         for line in output.splitlines():

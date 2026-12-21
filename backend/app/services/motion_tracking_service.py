@@ -34,6 +34,8 @@ class MotionTrackingService:
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
         output = stderr.decode('utf-8', errors='replace')
+        if proc.returncode != 0:
+            raise RuntimeError(f"Motion detection failed (ffmpeg exit {proc.returncode}): {output[-300:]}")
 
         regions = []
         for line in output.splitlines():
@@ -77,6 +79,8 @@ class MotionTrackingService:
                 }
         if last_crop is not None:
             return last_crop
+        if proc.returncode != 0:
+            raise RuntimeError(f"Crop tracking failed (ffmpeg exit {proc.returncode}): {output[-300:]}")
 
         probe_cmd = [
             settings.FFPROBE_PATH or 'ffprobe', '-v', 'quiet', '-print_format', 'json',
@@ -98,7 +102,7 @@ class MotionTrackingService:
                 }
         except Exception:
             pass
-        return {'w': 0, 'h': 0, 'x': 0, 'y': 0, 'detected': False}
+        raise RuntimeError('Crop tracking failed: no crop region and stream probe returned no video dimensions')
 
     def build_stabilize_filter(self, shakiness: int = 5, accuracy: int = 15, smoothing: int = 10) -> Tuple[str, str]:
         """
@@ -137,13 +141,10 @@ class MotionTrackingService:
         decimated_output = stdout.decode('utf-8', errors='replace') if stdout else ''
         static_count = decimated_output.count('lavfi.decimated')
 
-        if total_frames <= 0:
-            return {
-                'total_frames': 0,
-                'static_frames': 0,
-                'motion_ratio': 0.0,
-                'classification': 'unknown',
-            }
+        if proc.returncode != 0 or total_frames <= 0:
+            raise RuntimeError(
+                f"Motion intensity analysis failed (ffmpeg exit {proc.returncode}): {full_output[-300:]}"
+            )
 
         motion_ratio = max(0.0, min(1.0, 1.0 - (static_count / total_frames)))
 

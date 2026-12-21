@@ -34,8 +34,12 @@ class ThumbnailService:
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Frame extract failed: {stderr.decode(errors='replace')[-300:]}")
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+            # ffmpeg exits 0 with no output when timestamp is past the end;
+            # that must surface as an error, not exists=false success.
+            raise RuntimeError(
+                f"Frame extract failed (no frame at {timestamp}s): {stderr.decode(errors='replace')[-300:]}"
+            )
         return output_path
 
     async def find_best_frames(
@@ -45,19 +49,37 @@ class ThumbnailService:
         output_dir: str | None = None,
     ) -> List[Dict[str, Any]]:
         """Find best thumbnail frames using FFmpeg select filter (scene score)."""
-        target_dir = output_dir or os.path.join(tempfile.gettempdir(), "ai_video_director_thumbnails")
+        target_dir = output_dir or tempfile.mkdtemp(prefix="ai_video_director_thumbnails_")
         os.makedirs(target_dir, exist_ok=True)
         out_pattern = os.path.join(target_dir, "thumb_%03d.jpg")
         cmd = [
             "ffmpeg", "-y", "-i", video_path,
             "-vf", "select='gt(scene,0.3)',scale=1280:720:force_original_aspect_ratio=decrease",
-            "-vsync", "vfr", "-q:v", "2", "-frames:v", str(count),
+            "-fps_mode", "vfr",  # -vsync removed in ffmpeg 9
+             "-q:v", "2", "-frames:v", str(count),
             out_pattern,
         ]
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
-        await asyncio.wait_for(proc.communicate(), timeout=120)
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        produced = [f for f in os.listdir(target_dir) if f.startswith("thumb_")]
+        if proc.returncode != 0 or not produced:
+            # No scene change above threshold (e.g. static/short clip):
+            # fall back to evenly-spaced frames via fps filter. A corrupt
+            # input fails here too and surfaces as an explicit error.
+            fallback = [
+                "ffmpeg", "-y", "-i", video_path,
+                "-vf", "fps=1,scale=1280:720:force_original_aspect_ratio=decrease",
+                "-q:v", "2", "-frames:v", str(count), out_pattern,
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *fallback, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+            produced = [f for f in os.listdir(target_dir) if f.startswith("thumb_")]
+            if proc.returncode != 0 or not produced:
+                raise RuntimeError(f"Best-frames extraction failed: {stderr.decode(errors='replace')[-300:]}")
 
         frames = []
         for i in range(1, count + 1):
@@ -78,9 +100,17 @@ class ThumbnailService:
         """Add text title overlay to a thumbnail image using FFmpeg drawtext."""
         from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler
 
+        import re as _re
+
+        if not _re.fullmatch(r"[A-Za-z]+|0x[0-9A-Fa-f]{6}(@[0-9.]+)?|#[0-9A-Fa-f]{6}", font_color or ""):
+            raise ValueError(f"Invalid font_color '{font_color}'")
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        safe_title = title.replace("'", "").replace(":", "").replace('"', "")
-        safe_sub = subtitle.replace("'", "").replace(":", "").replace('"', "")
+        def _esc(t: str) -> str:
+            return (t.replace("\\", "\\\\").replace("'", "").replace('"', "")
+                     .replace(":", "\\:").replace("%", "\\%").replace(",", "\\,")
+                     .replace(";", "\\;"))
+        safe_title = _esc(title)
+        safe_sub = _esc(subtitle)
 
         font_path = TimelineCompiler._resolve_font_path("Arial")
         font_param = (
@@ -109,7 +139,7 @@ class ThumbnailService:
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f"Thumbnail overlay failed: {stderr.decode(errors='replace')[-300:]}")
         return output_path
 

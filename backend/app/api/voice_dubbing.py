@@ -53,6 +53,8 @@ async def replace_audio(
             vpath, apath, body.output_path, body.keep_original_volume, body.new_audio_volume
         )
         return {"output_path": out, "status": "done"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -70,6 +72,8 @@ async def extract_audio(
     try:
         out = await svc.extract_audio(vpath, body.output_path)
         return {"output_path": out, "status": "done"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -87,5 +91,7 @@ async def mute_video(
     try:
         out = await svc.mute_video(vpath, body.output_path)
         return {"output_path": out, "status": "done"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

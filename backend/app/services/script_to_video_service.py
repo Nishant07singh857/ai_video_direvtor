@@ -68,7 +68,9 @@ class ScriptToVideoService:
             
             # Extract dialogue (in quotes or parentheses)
             dialogue = []
-            for m in re.finditer(r'["\'](.+?)["\']|\((.+?)\)', text):
+            # Double quotes / parentheses only: single quotes match
+            # contractions ("don't") and produced garbage dialogue.
+            for m in re.finditer(r'"(.+?)"|\((.+?)\)', text):
                 dialogue.append(m.group(1) or m.group(2))
             
             segments.append({

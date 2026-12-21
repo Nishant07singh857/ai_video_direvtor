@@ -33,6 +33,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
   const [newMarkerTime, setNewMarkerTime] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
   const loadOverview = useCallback(async () => {
     if (!projectId) return;
@@ -41,8 +42,9 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
       setBins(data?.bins || []);
       setTagsByAsset(data?.tags_by_asset || {});
       setMarkersByAsset(data?.markers_by_asset || {});
-    } catch {
+    } catch (e: any) {
       setBins([]);
+      setError(e?.response?.data?.detail ?? e?.message ?? 'Could not load bins.');
     }
   }, [projectId]);
 
@@ -50,14 +52,25 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
     void loadOverview();
   }, [loadOverview]);
 
+  const run = async (action: () => Promise<void>, fallback: string) => {
+    setError('');
+    try {
+      await action();
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? e?.message ?? fallback);
+    }
+  };
+
   const handleCreateBin = async () => {
     if (!newBinName.trim()) return;
     setBusy(true);
     try {
-      const created = await mediaManagementApi.createBin(projectId, newBinName.trim());
-      setNewBinName('');
-      setExpanded((prev) => ({ ...prev, [created.id]: true }));
-      await loadOverview();
+      await run(async () => {
+        const created = await mediaManagementApi.createBin(projectId, newBinName.trim());
+        setNewBinName('');
+        setExpanded((prev) => ({ ...prev, [created.id]: true }));
+        await loadOverview();
+      }, 'Could not create bin.');
     } finally {
       setBusy(false);
     }
@@ -65,28 +78,36 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
 
   const handleAssignSelected = async (binId: string) => {
     if (!selectedMediaId) return;
-    await mediaManagementApi.assignAsset(projectId, binId, selectedMediaId);
-    await loadOverview();
+    await run(async () => {
+      await mediaManagementApi.assignAsset(projectId, binId, selectedMediaId);
+      await loadOverview();
+    }, 'Could not assign asset to bin.');
   };
 
   const handleAddTag = async () => {
     if (!selectedMediaId || !newTag.trim()) return;
-    await mediaManagementApi.addTag(selectedMediaId, newTag.trim());
-    setNewTag('');
-    await loadOverview();
+    await run(async () => {
+      await mediaManagementApi.addTag(selectedMediaId, newTag.trim());
+      setNewTag('');
+      await loadOverview();
+    }, 'Could not add tag.');
   };
 
   const handleRemoveTag = async (tag: string) => {
     if (!selectedMediaId) return;
-    await mediaManagementApi.removeTag(selectedMediaId, tag);
-    await loadOverview();
+    await run(async () => {
+      await mediaManagementApi.removeTag(selectedMediaId, tag);
+      await loadOverview();
+    }, 'Could not remove tag.');
   };
 
   const handleAddMarker = async () => {
     if (!selectedMediaId || !newMarkerName.trim()) return;
-    await mediaManagementApi.addMarker(selectedMediaId, Number(newMarkerTime) || 0, newMarkerName.trim());
-    setNewMarkerName('');
-    await loadOverview();
+    await run(async () => {
+      await mediaManagementApi.addMarker(selectedMediaId, Number(newMarkerTime) || 0, newMarkerName.trim());
+      setNewMarkerName('');
+      await loadOverview();
+    }, 'Could not add marker.');
   };
 
   const assetById = Object.fromEntries(media.map((m) => [m.id, m]));
@@ -112,6 +133,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
         </button>
       </div>
 
+      {error && <p className="px-2.5 pt-2 text-[11px] text-rose-400" role="alert">{error}</p>}
       <div className="flex-1 overflow-y-auto py-2 px-1 space-y-1">
         {bins.length === 0 && (
           <div className="text-xs text-neutral-500 p-3 text-center">
@@ -158,7 +180,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            void mediaManagementApi.removeAsset(projectId, bin.id, mid).then(loadOverview);
+                            void run(async () => { await mediaManagementApi.removeAsset(projectId, bin.id, mid); await loadOverview(); }, 'Could not remove asset from bin.');
                           }}
                           className="text-neutral-500 hover:text-rose-400 ml-1"
                           title="Remove from bin"

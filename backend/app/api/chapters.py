@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,8 +14,8 @@ router = APIRouter()
 
 
 class TranscriptSegment(BaseModel):
-    start_time: float
-    end_time: float
+    start_time: float = Field(..., ge=0)
+    end_time: float = Field(..., ge=0)
     text: str
 
 
@@ -78,5 +78,8 @@ async def format_youtube_description(
     current_user: User = Depends(get_current_user),
 ):
     svc = get_chapters_service()
-    desc = svc.format_youtube_description(body.chapters, body.prefix or "")
+    try:
+        desc = svc.format_youtube_description(body.chapters, body.prefix or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"description": desc, "chapters_count": len(body.chapters)}
