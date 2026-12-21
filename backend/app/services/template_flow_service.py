@@ -308,7 +308,8 @@ async def extract_template_from_video(
         label_weights: dict[str, float] = {}
         for e in overlapping:
             if e.kind == "object_detection" and e.label:
-                label_weights[e.label.lower()] = label_weights[e.label.lower()] + float(e.confidence or 0.5)
+                _k = e.label.lower()
+                label_weights[_k] = label_weights.get(_k, 0.0) + float(e.confidence or 0.5)
         ranked = [label for label, _ in sorted(label_weights.items(), key=lambda kv: -kv[1])[:3]]
         ocr = [
             e for e in overlapping
