@@ -57,7 +57,7 @@
 | Python compile check | `python -m compileall -q backend/app video_engine` | **Exit 0** (`COMPILEALL_OK=True`) |
 | Alembic schema parity & SQL | `alembic upgrade head --sql` + SQLite metadata drift check | **Exit 0** — 54 model tables across 8 revisions at d472315; drift existed (see correction) and 2 revisions were not frozen — both fixed 2026-12-16, chain now 10 explicit-DDL revisions |
 | Hygiene grep | `rg -n "MockAIProvider\|shell=True\|postgres:postgres\|UPLOAD_DIR\|egg-info\|link_extractor\|project_management\|auto_director\|AIVideoDirector-Model\|48/50\|47/48\|98%" ...` | **0 code hits** (only `config.py:123` prod credential rejection check & `PROGRESS.md` deletion notes) |
-| Inventory check | Python app & FS inspection | **49** API modules, **310 HTTP routes** (311 total routes incl. 1 WebSocket; `len(app.routes)`, re-verified 2026-12-21), **57** TSX files (7 dead components deleted 2026-12-16) |
+| Inventory check | Python app & FS inspection | **49** API modules, **314 HTTP routes** (315 total routes incl. 1 WebSocket; `len(app.routes)`, re-verified 2026-12-21), **57** TSX files (7 dead components deleted 2026-12-16) |
 
 ---
 
@@ -111,8 +111,8 @@ local Docker/Postgres run that did not happen.
   tests. Fixing conftest is a coordinator follow-up (outside Team B files).
 - `docker` job: compose `config -q` for both files, build both images,
   `pg_dump --version` in backend image, non-root check in frontend image.
-- Route count is an **assert** against `EXPECTED_ROUTE_COUNT = 311`
-  (`len(app.routes)` = 302 APIRoute + 4 Route + 1 WebSocket; 310 HTTP
+- Route count is an **assert** against `EXPECTED_ROUTE_COUNT = 315`
+  (`len(app.routes)` = 302 APIRoute + 4 Route + 1 WebSocket; 314 HTTP
   routes, 305 method/path pairs) in `test_gap3_ci_contract.py`. Other teams
   adding/removing routes must adjust it at merge.
 - mypy is installed (pinned) with no `|| true`; baseline config in

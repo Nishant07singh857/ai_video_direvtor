@@ -255,6 +255,161 @@ export const templateApi = {
     }),
 };
 
+// Template upload flow (Phase 3). Backend contract:
+//   POST /templates/from-video        { project_id, media_asset_id, name }
+//   GET  /templates/{id}
+//   POST /templates/{id}/match        { project_id, media_asset_ids, texts }
+//   POST /templates/{id}/generate     { project_id, media_asset_ids, texts }
+// `texts` maps slot_index (as a string) to the caption for that slot;
+// omitted slots get no text layer. Response spellings are tolerated
+// (slots/media_slots,
+// score/confidence, timeline_id/id) until the backend contract settles,
+// mirroring the Perception types below. Requests go through the shared
+// axios client, so the cookie session and X-CSRF-Token header apply.
+export interface TemplateSlot {
+  id?: string;
+  slot_id?: string;
+  slot_index?: number;
+  index?: number;
+  /** What this slot is for, e.g. hook / product / outro. */
+  role?: string | null;
+  target_theme?: string | null;
+  theme?: string | null;
+  label?: string | null;
+  duration?: number | null;
+  duration_seconds?: number | null;
+  target_duration?: number | null;
+  start_time?: number | null;
+  end_time?: number | null;
+  /** Caption text found in the reference, offered as the input hint. */
+  text_placeholder?: string | null;
+  placeholder?: string | null;
+  text?: string | null;
+  default_text?: string | null;
+  media_type?: string | null;
+  aspect_ratio?: string | null;
+  transition?: string | null;
+  start?: number | null;
+  end?: number | null;
+  target_labels?: string[] | null;
+  cinematic_type?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ExtractedTemplate {
+  id?: string;
+  template_id?: string;
+  name?: string | null;
+  description?: string | null;
+  project_id?: string | null;
+  source_media_asset_id?: string | null;
+  media_asset_id?: string | null;
+  status?: string | null;
+  total_duration?: number | null;
+  duration?: number | null;
+  slots?: TemplateSlot[];
+  media_slots?: TemplateSlot[];
+  template_slots?: TemplateSlot[];
+  beatmap?: number[] | null;
+  global_effects?: Record<string, unknown> | null;
+  is_public?: boolean;
+  created_at?: string | null;
+  /** Extract/get responses wrap the template one level deep. */
+  template?: ExtractedTemplate;
+  warnings?: TemplateWarning[];
+  analysis?: Record<string, unknown> | null;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface CreateTemplateFromVideoRequest {
+  project_id: string;
+  media_asset_id: string;
+  name: string;
+}
+
+export interface TemplateMatchAssignment {
+  slot_id?: string | null;
+  slot_index?: number | null;
+  index?: number | null;
+  role?: string | null;
+  media_asset_id?: string | null;
+  media_id?: string | null;
+  asset_id?: string | null;
+  score?: number | null;
+  confidence?: number | null;
+  match_score?: number | null;
+  text?: string | null;
+  reason?: string | null;
+  warning?: string | null;
+  media_type?: string | null;
+  matched_labels?: string[] | null;
+  score_breakdown?: Record<string, number> | null;
+  [key: string]: unknown;
+}
+
+export type TemplateWarning = string | { message?: string; detail?: string; [key: string]: unknown };
+
+export interface TemplateMatchResult {
+  template_id?: string;
+  project_id?: string;
+  assignments?: TemplateMatchAssignment[];
+  matches?: TemplateMatchAssignment[];
+  slots?: TemplateMatchAssignment[] | TemplateSlot[];
+  unfilled_slots?: number[];
+  texts?: Record<string, string>;
+  warnings?: TemplateWarning[];
+  score?: number | null;
+  overall_score?: number | null;
+  average_score?: number | null;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface TemplateMediaSelectionRequest {
+  project_id: string;
+  media_asset_ids: string[];
+  /** Caption per slot, keyed by slot_index as a string. */
+  texts: Record<string, string>;
+}
+
+export interface TemplateGenerateResult {
+  status?: string;
+  template_id?: string;
+  project_id?: string;
+  timeline_id?: string;
+  id?: string;
+  version_number?: number | null;
+  total_duration?: number | null;
+  duration?: number | null;
+  warnings?: TemplateWarning[];
+  message?: string;
+  timeline?: {
+    id?: string;
+    version_number?: number | null;
+    total_duration?: number | null;
+    duration?: number | null;
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+}
+
+export function createTemplateFromVideo(body: CreateTemplateFromVideoRequest) {
+  return api.post<ExtractedTemplate>('/templates/from-video', body);
+}
+
+export function getTemplate(templateId: string) {
+  return api.get<ExtractedTemplate>(`/templates/${templateId}`);
+}
+
+export function matchTemplateMedia(templateId: string, body: TemplateMediaSelectionRequest) {
+  return api.post<TemplateMatchResult>(`/templates/${templateId}/match`, body);
+}
+
+export function generateTemplateTimeline(templateId: string, body: TemplateMediaSelectionRequest) {
+  return api.post<TemplateGenerateResult>(`/templates/${templateId}/generate`, body);
+}
+
 // Search API
 export const searchApi = {
   semanticSearch: (query: string, projectId?: string) =>

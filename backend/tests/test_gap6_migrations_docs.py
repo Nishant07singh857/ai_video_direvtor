@@ -36,8 +36,8 @@ def test_docs_have_no_broken_windows_links_or_false_claims():
     assert "8/8" not in fix
     assert "0 drift" not in fix and "0 drifted" not in fix
     # Route count is stated WITH its counting method (verified 2026-12-16
-    # integration: 311 total routes = 310 HTTP + 1 websocket, len(app.routes)).
-    assert "310 HTTP routes" in fix and "311" in fix
+    # integration: 315 total routes = 314 HTTP + 1 websocket, len(app.routes)).
+    assert "314 HTTP routes" in fix and "315" in fix
     readme = (ROOT / "README.md").read_text()
     # faster-whisper==1.2.1 IS a dependency now (Gap 7); README claim must
     # state the opt-in/model-download terms, never unconditional transcription.

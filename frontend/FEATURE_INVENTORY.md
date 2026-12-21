@@ -17,7 +17,7 @@ runtime-clicked. Buttons/fields columns are static counts from source.
 | app/admin/page.tsx | Page | 7 | 2 | adminOpsApi, nleAdvancedApi, privacyApi | WORKING | contract+tsc+build+lint |
 | app/login/page.tsx | Page | 0 | 0 | authApi | WORKING | contract+tsc+build+lint |
 | app/page.tsx | Page | 0 | 0 | healthApi | WORKING | contract+tsc+build+lint |
-| app/projects/[id]/page.tsx | Page | 56 | 9 | aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi | FIXED | Gen CC failure now surfaced (was silent); E2E journey |
+| app/projects/[id]/page.tsx | Page | 57 | 9 | aiDirectorApi, mediaApi, multicamApi, projectsApi, renderingApi, templateApi, TemplateFlowPanel | FIXED | Gen CC failure now surfaced (was silent); E2E journey |
 | app/projects/page.tsx | Page | 6 | 3 | projectsApi | WORKING | contract+tsc+build+lint |
 | app/register/page.tsx | Page | 0 | 0 | authApi | WORKING | contract+tsc+build+lint |
 | app/review/[token]/page.tsx | Page | 2 | 4 | reviewPortalApi | FIXED (new) | implemented portal; E2E journey covers share->feedback |
@@ -61,6 +61,7 @@ runtime-clicked. Buttons/fields columns are static counts from source.
 | components/review/CommentPanel.tsx | Panel/component | 2 | 1 | - | WORKING | contract+tsc+build+lint |
 | components/review/ShareModal.tsx | Panel/component | 5 | 2 | reviewLinksApi | FIXED | links /review/[token] portal, was backend JSON URL |
 | components/search/SemanticSearchPanel.tsx | Panel/component | 3 | 1 | searchApi | WORKING | contract+tsc+build+lint |
+| components/templates/TemplateFlowPanel.tsx | Panel/component | 4 | 4 | createTemplateFromVideo/getTemplate/matchTemplateMedia/generateTemplateTimeline | NEW | template-from-video flow: pick project video, extract slots (role/duration/text hint), select own photos/videos, text per slot, match preview (assignments/scores/warnings), generate timeline + refetch; honest empty/insufficient/404/501 states, no placeholder data; contract+tsc+build+lint |
 | components/timeline/Clip.tsx | Panel/component | 0 | 0 | - | WORKING | contract+tsc+build+lint |
 | components/timeline/Playhead.tsx | Panel/component | 0 | 0 | - | WORKING | contract+tsc+build+lint |
 | components/timeline/Timeline.tsx | Panel/component | 6 | 0 | - | WORKING | contract+tsc+build+lint |

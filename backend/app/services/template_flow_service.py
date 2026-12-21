@@ -1,0 +1,874 @@
+"""Template-upload flow: extract a reusable template from a reference video,
+match a project's own media (video or photos) into its slots, and generate a
+renderer-ready timeline.
+
+Grounding / honesty rules
+-------------------------
+* Slots come from real analysis rows (``VideoShot``) and real perception
+  rows (``PerceptionEvent``).  Nothing is invented: a slot's
+  ``target_theme`` is the dominant detected object label in that shot (or
+  ``None`` when perception never ran), and ``text_placeholder`` is OCR text
+  actually seen in the shot (or ``None``).
+* ``beatmap`` is the list of shot-boundary timestamps.  That is *cut
+  timing*, not music beats: no audio onset / beat tracking exists in the
+  analysis pipeline, so this service does not claim beat detection.  The
+  limit is recorded in ``global_effects["source"]["beat_detection_limit"]``
+  and returned as a warning.
+* Matching is a deterministic greedy assignment over an explicit score
+  (label overlap, aspect fit, duration fit, media type).  Assets are never
+  reused; when there are fewer usable assets than slots the unfilled slots
+  are listed, not silently filled with duplicates.
+* Generation emits the canonical timeline shape the FFmpeg compiler
+  actually reads: base-track clips with ``properties.transition`` (xfade),
+  still images with ``properties.ken_burns`` (zoompan), text as
+  ``graphics_layers`` (drawtext), global colour as ``color_settings`` and
+  per-clip ``properties.effects`` / ``properties.color_grading``.
+"""
+
+from __future__ import annotations
+
+import math
+import uuid
+from collections import Counter
+from math import gcd
+from typing import Any, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.timeline import TIMELINE_SCHEMA, normalize_timeline, validate_timeline
+from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus, User
+from app.models.analysis import VideoShot
+from app.models.perception import PerceptionEvent
+from app.models.template import VideoTemplate
+
+BEAT_DETECTION_LIMIT = (
+    "beatmap is shot-boundary (cut) timing from shot detection, not music "
+    "beats: no audio onset/beat tracking exists in the analysis pipeline"
+)
+
+# Effect types the FFmpeg compiler's _EFFECT_MAP actually renders.
+KNOWN_EFFECT_TYPES = {
+    "BLUR", "SHARPEN", "VIGNETTE", "FILM_GRAIN", "GLOW", "SPEED_RAMP",
+    "CHROMA_KEY", "STABILIZE", "BRIGHTNESS", "CONTRAST",
+}
+_COLOR_KEYS = ("brightness", "contrast", "saturation", "temperature")
+_DEFAULT_TRANSITION = {"type": "fade", "duration": 0.5}
+
+
+class TemplateFlowError(Exception):
+    """Flow failure carrying an HTTP status and a JSON-able detail."""
+
+    def __init__(self, status_code: int, detail: Any):
+        super().__init__(str(detail))
+        self.status_code = status_code
+        self.detail = detail
+
+
+# --------------------------------------------------------------------------
+# Serialisation / ownership
+# --------------------------------------------------------------------------
+
+def serialize_template(template: VideoTemplate) -> dict[str, Any]:
+    return {
+        "id": str(template.id),
+        "name": template.name,
+        "description": template.description,
+        "beatmap": template.beatmap,
+        "media_slots": template.media_slots,
+        "global_effects": template.global_effects,
+        "is_public": bool(template.is_public),
+        "created_by": str(template.created_by) if template.created_by else None,
+        "project_id": str(template.project_id) if template.project_id else None,
+        "audio_asset_id": str(template.audio_asset_id) if template.audio_asset_id else None,
+        "created_at": template.created_at.isoformat() if template.created_at else None,
+        "updated_at": template.updated_at.isoformat() if template.updated_at else None,
+    }
+
+
+async def get_visible_template(
+    db: AsyncSession, template_id: uuid.UUID, user: User
+) -> VideoTemplate:
+    """Owner-or-public lookup.  Invisible templates 404 (no existence leak).
+
+    Visible when public, created by the caller, or extracted from a project
+    the caller owns.  Legacy templates with no owner are public-only.
+    """
+    template = (
+        await db.execute(select(VideoTemplate).where(VideoTemplate.id == template_id))
+    ).scalar_one_or_none()
+    if template is None:
+        raise TemplateFlowError(404, "Template not found")
+    if template.is_public or template.created_by == user.id:
+        return template
+    if template.project_id is not None:
+        owner = (
+            await db.execute(
+                select(Project.user_id).where(Project.id == template.project_id)
+            )
+        ).scalar_one_or_none()
+        if owner == user.id:
+            return template
+    raise TemplateFlowError(404, "Template not found")
+
+
+async def _get_owned_project(db: AsyncSession, project_id: uuid.UUID, user: User) -> Project:
+    project = (
+        await db.execute(
+            select(Project).where(Project.id == project_id, Project.user_id == user.id)
+        )
+    ).scalar_one_or_none()
+    if project is None:
+        raise TemplateFlowError(404, "Project not found")
+    return project
+
+
+async def _get_project_assets(
+    db: AsyncSession, project_id: uuid.UUID, asset_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, MediaAsset]:
+    if not asset_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(MediaAsset).where(
+                MediaAsset.project_id == project_id,
+                MediaAsset.id.in_(asset_ids),
+            )
+        )
+    ).scalars().all()
+    return {a.id: a for a in rows}
+
+
+def _slots_of(template: VideoTemplate) -> list[dict[str, Any]]:
+    slots = [dict(s) for s in (template.media_slots or []) if isinstance(s, dict)]
+    slots.sort(key=lambda s: s.get("slot_index", 0))
+    if not slots:
+        raise TemplateFlowError(422, "Template has no media slots")
+    for i, slot in enumerate(slots):
+        slot.setdefault("slot_index", i)
+        if not slot.get("duration") or float(slot["duration"]) <= 0:
+            raise TemplateFlowError(
+                422, f"Template slot {slot['slot_index']} has no real duration"
+            )
+    return slots
+
+
+def _aspect(width: Optional[int], height: Optional[int]) -> tuple[Optional[str], Optional[float]]:
+    if not width or not height:
+        return None, None
+    g = gcd(int(width), int(height)) or 1
+    return f"{int(width) // g}:{int(height) // g}", float(width) / float(height)
+
+
+def _parse_aspect(value: Any) -> Optional[float]:
+    if isinstance(value, (int, float)) and value > 0:
+        return float(value)
+    if isinstance(value, str) and ":" in value:
+        try:
+            w, h = value.split(":", 1)
+            return float(w) / float(h)
+        except (ValueError, ZeroDivisionError):
+            return None
+    return None
+
+
+# --------------------------------------------------------------------------
+# 1. Extract a template from a reference video
+# --------------------------------------------------------------------------
+
+def _assign_roles(salience: list[float]) -> list[str]:
+    """hook / development / climax / resolution by position + salience."""
+    n = len(salience)
+    if n == 1:
+        return ["hook"]
+    if n == 2:
+        return ["hook", "resolution"]
+    roles = ["development"] * n
+    roles[0] = "hook"
+    roles[-1] = "resolution"
+    middle = list(range(1, n - 1))
+    if any(salience[i] > 0 for i in middle):
+        climax = max(middle, key=lambda i: (salience[i], i))
+    else:
+        # No perception signal: climax at ~70% through the video.
+        climax = min(middle, key=lambda i: abs(i / (n - 1) - 0.7))
+    roles[climax] = "climax"
+    return roles
+
+
+async def extract_template_from_video(
+    db: AsyncSession,
+    user: User,
+    *,
+    project_id: uuid.UUID,
+    media_asset_id: uuid.UUID,
+    name: str,
+    description: Optional[str] = None,
+    is_public: bool = False,
+    run_analysis: bool = True,
+) -> dict[str, Any]:
+    project = await _get_owned_project(db, project_id, user)
+    asset = (
+        await db.execute(
+            select(MediaAsset).where(
+                MediaAsset.id == media_asset_id,
+                MediaAsset.project_id == project.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if asset is None:
+        raise TemplateFlowError(404, "Media asset not found in project")
+    if asset.media_type != MediaType.VIDEO:
+        raise TemplateFlowError(
+            422, "Template source must be a video asset (photos/audio have no shots)"
+        )
+    if not name or not name.strip():
+        raise TemplateFlowError(422, "Template name is required")
+
+    warnings: list[str] = [BEAT_DETECTION_LIMIT]
+
+    async def load_shots() -> list[VideoShot]:
+        return list(
+            (
+                await db.execute(
+                    select(VideoShot)
+                    .where(VideoShot.media_asset_id == asset.id)
+                    .order_by(VideoShot.shot_index, VideoShot.start_time)
+                )
+            ).scalars().all()
+        )
+
+    shots = await load_shots()
+    triggered_analysis = False
+    if not shots and run_analysis:
+        triggered_analysis = True
+        try:
+            # Reuse the existing analysis pipeline (shot detection only).
+            # It manages its own sessions; re-read rows afterwards.
+            from app.services.media_analysis import get_media_analysis_service
+
+            await get_media_analysis_service().analyze_media(
+                asset.id, ["shot_detection"]
+            )
+            await db.refresh(asset)
+        except Exception as exc:  # analysis is best-effort, never a 500 here
+            warnings.append(f"shot analysis failed: {exc}")
+        shots = await load_shots()
+
+    # Shot windows: real analysis rows, else one honest fallback slot.
+    windows: list[dict[str, Any]] = []
+    if shots:
+        for shot in shots:
+            start, end = float(shot.start_time), float(shot.end_time)
+            if end <= start:
+                continue
+            windows.append(
+                {"start": start, "end": end, "cinematic_type": (
+                    shot.cinematic_type.value if shot.cinematic_type else None
+                ), "confidence": shot.confidence}
+            )
+    if not windows:
+        duration = float(asset.duration or 0.0)
+        if duration <= 0:
+            raise TemplateFlowError(
+                422,
+                "No shot analysis and no known duration for this video; "
+                "run analysis on the asset first, then extract the template",
+            )
+        warnings.append(
+            "no shot analysis available; template is a single slot spanning "
+            "the whole video duration"
+        )
+        windows = [{"start": 0.0, "end": duration, "cinematic_type": None,
+                    "confidence": None}]
+
+    events = list(
+        (
+            await db.execute(
+                select(PerceptionEvent)
+                .where(PerceptionEvent.media_asset_id == asset.id)
+                .order_by(PerceptionEvent.start_time)
+            )
+        ).scalars().all()
+    )
+    if not events:
+        warnings.append(
+            "no perception events for this video; slot themes/text are empty "
+            "(run perception on the asset to ground them)"
+        )
+
+    aspect_ratio, _ = _aspect(asset.width, asset.height)
+    salience: list[float] = []
+    slot_extras: list[dict[str, Any]] = []
+    for win in windows:
+        overlapping = [
+            e for e in events
+            if e.start_time < win["end"] and e.end_time > win["start"]
+        ]
+        label_weights: dict[str, float] = {}
+        for e in overlapping:
+            if e.kind == "object_detection" and e.label:
+                label_weights[e.label.lower()] = label_weights[e.label.lower()] + float(e.confidence or 0.5)
+        ranked = [label for label, _ in sorted(label_weights.items(), key=lambda kv: -kv[1])[:3]]
+        ocr = [
+            e for e in overlapping
+            if e.kind == "ocr_text" and e.text and e.text.strip()
+        ]
+        # Longest OCR snippet wins (titles beat watermarks); confidence breaks ties.
+        ocr.sort(key=lambda e: (len((e.text or "").strip()), float(e.confidence or 0.0)),
+                 reverse=True)
+        text_placeholder = (ocr[0].text or "").strip() if ocr else None
+        salience.append(sum(label_weights.values()) + (0.5 if ocr else 0.0))
+        slot_extras.append({
+            "target_theme": ranked[0] if ranked else None,
+            "target_labels": ranked,
+            "text_placeholder": text_placeholder,
+        })
+
+    roles = _assign_roles(salience)
+    slots: list[dict[str, Any]] = []
+    for i, (win, extra, role) in enumerate(zip(windows, slot_extras, roles)):
+        slots.append({
+            "slot_index": i,
+            "role": role,
+            "start": round(win["start"], 3),
+            "end": round(win["end"], 3),
+            "duration": round(win["end"] - win["start"], 3),
+            "aspect_ratio": aspect_ratio,
+            "width": asset.width,
+            "height": asset.height,
+            "target_theme": extra["target_theme"],
+            "target_labels": extra["target_labels"],
+            "text_placeholder": extra["text_placeholder"],
+            "cinematic_type": win["cinematic_type"],
+            "salience": round(salience[i], 3),
+            "transition": dict(_DEFAULT_TRANSITION),
+            "effect": None,
+            "color": {},
+        })
+
+    beatmap = [s["start"] for s in slots] + [slots[-1]["end"]]
+    global_effects: dict[str, Any] = {
+        "color": {},
+        "effects": [],
+        "transitions": dict(_DEFAULT_TRANSITION),
+        "source": {
+            "kind": "template_upload_flow",
+            "project_id": str(project.id),
+            "media_asset_id": str(asset.id),
+            "width": asset.width,
+            "height": asset.height,
+            "aspect_ratio": aspect_ratio,
+            "shot_count": len(shots),
+            "perception_event_count": len(events),
+            "beatmap_source": "shot_boundaries",
+            "beat_detection_limit": BEAT_DETECTION_LIMIT,
+        },
+    }
+    template = VideoTemplate(
+        name=name.strip(),
+        description=description,
+        beatmap=beatmap,
+        media_slots=slots,
+        global_effects=global_effects,
+        is_public=bool(is_public),
+        created_by=user.id,
+        project_id=project.id,
+    )
+    db.add(template)
+    await db.commit()
+    await db.refresh(template)
+    return {
+        "template": serialize_template(template),
+        "warnings": warnings,
+        "analysis": {
+            "shots_used": len(windows),
+            "shot_rows": len(shots),
+            "perception_events": len(events),
+            "ocr_text_slots": sum(1 for s in slots if s["text_placeholder"]),
+            "triggered_analysis": triggered_analysis,
+            "beatmap_source": "shot_boundaries",
+        },
+    }
+
+
+# --------------------------------------------------------------------------
+# 2. Match project media into template slots
+# --------------------------------------------------------------------------
+
+def score_asset_for_slot(
+    slot: dict[str, Any], asset: MediaAsset, asset_labels: set[str]
+) -> tuple[float, dict[str, float]]:
+    """Deterministic 0..1 fit score with a per-factor breakdown."""
+    breakdown: dict[str, float] = {}
+
+    targets = {str(t).lower() for t in (slot.get("target_labels") or [])}
+    if slot.get("target_theme"):
+        targets.add(str(slot["target_theme"]).lower())
+    if targets:
+        breakdown["label_overlap"] = 0.45 * len(targets & asset_labels) / len(targets)
+    else:
+        breakdown["label_overlap"] = 0.225  # neutral: slot asks for nothing
+
+    slot_ar = _parse_aspect(slot.get("aspect_ratio"))
+    _, asset_ar = _aspect(asset.width, asset.height)
+    if slot_ar and asset_ar:
+        closeness = 1.0 - min(1.0, abs(math.log(asset_ar / slot_ar)) / math.log(4.0))
+        breakdown["aspect"] = 0.20 * closeness
+    else:
+        breakdown["aspect"] = 0.10  # unknown dims: neutral
+
+    slot_dur = float(slot.get("duration") or 0.0)
+    if asset.media_type == MediaType.IMAGE:
+        breakdown["duration"] = 0.25  # a photo fills any slot (Ken Burns)
+    elif asset.duration and slot_dur > 0:
+        asset_dur = float(asset.duration)
+        if asset_dur >= slot_dur:
+            breakdown["duration"] = 0.25 * (0.7 + 0.3 * slot_dur / asset_dur)
+        else:
+            breakdown["duration"] = 0.25 * 0.7 * asset_dur / slot_dur
+    else:
+        breakdown["duration"] = 0.125  # unknown duration: neutral
+
+    breakdown["media_type"] = 0.10 if asset.media_type == MediaType.VIDEO else 0.07
+    return round(sum(breakdown.values()), 4), {k: round(v, 4) for k, v in breakdown.items()}
+
+
+async def _asset_labels(
+    db: AsyncSession, asset_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, set[str]]:
+    labels: dict[uuid.UUID, set[str]] = {aid: set() for aid in asset_ids}
+    if not asset_ids:
+        return labels
+    rows = (
+        await db.execute(
+            select(PerceptionEvent.media_asset_id, PerceptionEvent.label).where(
+                PerceptionEvent.media_asset_id.in_(asset_ids),
+                PerceptionEvent.kind == "object_detection",
+            )
+        )
+    ).all()
+    for asset_id, label in rows:
+        if label:
+            labels.setdefault(asset_id, set()).add(label.lower())
+    return labels
+
+
+def _normalise_texts(
+    texts: Optional[dict[Any, Any]], slots: list[dict[str, Any]]
+) -> dict[int, str]:
+    valid = {int(s["slot_index"]) for s in slots}
+    out: dict[int, str] = {}
+    for key, value in (texts or {}).items():
+        try:
+            idx = int(key)
+        except (TypeError, ValueError):
+            raise TemplateFlowError(422, f"Invalid text slot_index: {key!r}")
+        if idx not in valid:
+            raise TemplateFlowError(422, f"Text for unknown slot_index {idx}")
+        if value is not None and str(value).strip():
+            out[idx] = str(value).strip()
+    return out
+
+
+async def match_template_media(
+    db: AsyncSession,
+    user: User,
+    *,
+    template_id: uuid.UUID,
+    project_id: uuid.UUID,
+    media_asset_ids: list[uuid.UUID],
+    texts: Optional[dict[Any, Any]] = None,
+) -> dict[str, Any]:
+    template = await get_visible_template(db, template_id, user)
+    project = await _get_owned_project(db, project_id, user)
+    slots = _slots_of(template)
+    text_map = _normalise_texts(texts, slots)
+
+    unique_ids = list(dict.fromkeys(media_asset_ids))
+    assets = await _get_project_assets(db, project.id, unique_ids)
+    missing = [str(a) for a in unique_ids if a not in assets]
+    if missing:
+        raise TemplateFlowError(
+            404, {"message": "Media assets not found in project", "media_asset_ids": missing}
+        )
+    warnings: list[str] = []
+    usable: list[MediaAsset] = []
+    for aid in unique_ids:
+        asset = assets[aid]
+        if asset.media_type == MediaType.AUDIO:
+            warnings.append(
+                f"asset {aid} is audio and cannot fill a visual slot; excluded"
+            )
+        else:
+            usable.append(asset)
+
+    labels = await _asset_labels(db, [a.id for a in usable])
+    # Global greedy: best (slot, asset) pair first, no asset reuse.
+    pairs: list[tuple[float, int, str, uuid.UUID, dict[str, float]]] = []
+    for slot in slots:
+        for asset in usable:
+            score, breakdown = score_asset_for_slot(slot, asset, labels[asset.id])
+            pairs.append((score, int(slot["slot_index"]), str(asset.id), asset.id, breakdown))
+    pairs.sort(key=lambda p: (-p[0], p[1], p[2]))
+
+    chosen: dict[int, dict[str, Any]] = {}
+    used: set[uuid.UUID] = set()
+    for score, slot_index, _sid, asset_id, breakdown in pairs:
+        if slot_index in chosen or asset_id in used:
+            continue
+        asset = assets[asset_id]
+        chosen[slot_index] = {
+            "slot_index": slot_index,
+            "media_asset_id": str(asset_id),
+            "media_type": asset.media_type.value,
+            "score": score,
+            "score_breakdown": breakdown,
+            "matched_labels": sorted(
+                {str(t).lower() for t in (
+                    next(s for s in slots if int(s["slot_index"]) == slot_index)
+                    .get("target_labels") or []
+                )} & labels[asset_id]
+            ),
+        }
+        used.add(asset_id)
+
+    assignments = [chosen[int(s["slot_index"])] for s in slots
+                   if int(s["slot_index"]) in chosen]
+    unfilled = [int(s["slot_index"]) for s in slots
+                if int(s["slot_index"]) not in chosen]
+    if unfilled:
+        warnings.append(
+            f"insufficient usable media: {len(usable)} asset(s) for "
+            f"{len(slots)} slot(s); unfilled slots {unfilled} "
+            "(assets are not reused)"
+        )
+    return {
+        "template_id": str(template.id),
+        "project_id": str(project.id),
+        "assignments": assignments,
+        "unfilled_slots": unfilled,
+        "warnings": warnings,
+        "texts": {str(k): v for k, v in text_map.items()},
+        "slots": slots,
+    }
+
+
+# --------------------------------------------------------------------------
+# 3. Generate a timeline from a template + assignments
+# --------------------------------------------------------------------------
+
+def _clean_effects(raw: Any, warnings: list[str]) -> list[dict[str, Any]]:
+    effects: list[dict[str, Any]] = []
+    for eff in raw or []:
+        if not isinstance(eff, dict):
+            continue
+        etype = str(eff.get("type") or eff.get("effect_type") or "").upper().replace("-", "_")
+        if etype in KNOWN_EFFECT_TYPES:
+            effects.append({**eff, "type": etype})
+        elif etype:
+            warnings.append(f"effect {etype} is not rendered by the compiler; dropped")
+    return effects
+
+
+async def generate_timeline_from_template(
+    db: AsyncSession,
+    user: User,
+    *,
+    template_id: uuid.UUID,
+    project_id: uuid.UUID,
+    assignments: Optional[list[dict[str, Any]]] = None,
+    media_asset_ids: Optional[list[uuid.UUID]] = None,
+    texts: Optional[dict[Any, Any]] = None,
+    use_placeholder_text: bool = False,
+) -> dict[str, Any]:
+    template = await get_visible_template(db, template_id, user)
+    project = await _get_owned_project(db, project_id, user)
+    slots = _slots_of(template)
+    slot_by_index = {int(s["slot_index"]): s for s in slots}
+    text_map = _normalise_texts(texts, slots)
+    warnings: list[str] = []
+
+    if assignments:
+        if media_asset_ids:
+            warnings.append("both assignments and media_asset_ids given; assignments win")
+        assignment_map: dict[int, uuid.UUID] = {}
+        for entry in assignments:
+            try:
+                idx = int(entry["slot_index"])
+                aid = uuid.UUID(str(entry["media_asset_id"]))
+            except (KeyError, TypeError, ValueError):
+                raise TemplateFlowError(422, f"Invalid assignment: {entry!r}")
+            if idx not in slot_by_index:
+                raise TemplateFlowError(422, f"Assignment for unknown slot_index {idx}")
+            if idx in assignment_map:
+                raise TemplateFlowError(422, f"Duplicate assignment for slot {idx}")
+            assignment_map[idx] = aid
+    elif media_asset_ids:
+        matched = await match_template_media(
+            db, user, template_id=template_id, project_id=project_id,
+            media_asset_ids=media_asset_ids, texts=texts,
+        )
+        warnings.extend(matched["warnings"])
+        assignment_map = {
+            a["slot_index"]: uuid.UUID(a["media_asset_id"])
+            for a in matched["assignments"]
+        }
+    else:
+        raise TemplateFlowError(
+            422, "Provide assignments or media_asset_ids to generate a timeline"
+        )
+
+    unfilled = [i for i in slot_by_index if i not in assignment_map]
+    if unfilled:
+        raise TemplateFlowError(422, {
+            "message": "Cannot generate: slots have no assigned media "
+                       "(assets are not reused to fill gaps)",
+            "unfilled_slots": sorted(unfilled),
+        })
+
+    assets = await _get_project_assets(db, project.id, list(assignment_map.values()))
+    missing = [str(a) for a in assignment_map.values() if a not in assets]
+    if missing:
+        raise TemplateFlowError(
+            404, {"message": "Media assets not found in project", "media_asset_ids": missing}
+        )
+    reused = [str(a) for a, c in Counter(assignment_map.values()).items() if c > 1]
+    if reused:
+        warnings.append(f"explicit assignments reuse asset(s) {reused} across slots")
+
+    global_effects = template.global_effects or {}
+    global_transition = global_effects.get("transitions") or _DEFAULT_TRANSITION
+    global_color = {
+        k: v for k, v in (global_effects.get("color") or {}).items()
+        if k in _COLOR_KEYS
+    }
+    global_effect_list = _clean_effects(global_effects.get("effects"), warnings)
+
+    # Per-slot clip durations (video trimmed to slot; photo fills the slot).
+    plan: list[dict[str, Any]] = []
+    for slot in slots:
+        idx = int(slot["slot_index"])
+        asset = assets[assignment_map[idx]]
+        if asset.media_type == MediaType.AUDIO:
+            raise TemplateFlowError(
+                422, f"Slot {idx}: audio asset cannot fill a visual slot"
+            )
+        slot_dur = float(slot["duration"])
+        if asset.media_type == MediaType.VIDEO and asset.duration:
+            clip_dur = min(slot_dur, float(asset.duration))
+            if clip_dur < slot_dur - 1e-6:
+                warnings.append(
+                    f"slot {idx}: video is {float(asset.duration):.2f}s, shorter "
+                    f"than the {slot_dur:.2f}s slot; clip shortened to "
+                    f"{clip_dur:.2f}s (no slow-motion stretch)"
+                )
+        else:
+            clip_dur = slot_dur
+        plan.append({"slot": slot, "asset": asset, "duration": max(clip_dur, 0.05)})
+
+    # Transitions between adjacent slots.  The compiler's xfade chain needs
+    # a real transition on every adjacent pair or none at all (a "none" in
+    # the middle desyncs its label chain), so mixed none/fade is coerced.
+    transitions: list[Optional[dict[str, Any]]] = []
+    for i in range(len(plan) - 1):
+        raw = plan[i]["slot"].get("transition") or global_transition
+        if isinstance(raw, str):
+            raw = {"type": raw, "duration": 0.5}
+        ttype = str(raw.get("type") or raw.get("transition_type") or "fade").lower()
+        if ttype == "none":
+            transitions.append(None)
+        else:
+            tdur = float(raw.get("duration") or raw.get("duration_seconds") or 0.5)  # type: ignore[arg-type]
+            tdur = min(tdur, 0.45 * min(plan[i]["duration"], plan[i + 1]["duration"]))
+            transitions.append({"type": ttype, "duration": round(max(tdur, 0.05), 3)})
+    if transitions and any(t is None for t in transitions) and any(
+        t is not None for t in transitions
+    ):
+        warnings.append(
+            "mixed none/fade transitions coerced to fade: the compiler's "
+            "xfade chain requires a transition on every adjacent pair"
+        )
+        transitions = [t or {"type": "fade", "duration": 0.3} for t in transitions]
+    if transitions and all(t is None for t in transitions):
+        transitions = [None] * len(transitions)
+
+    clips: list[dict[str, Any]] = []
+    graphics_layers: list[dict[str, Any]] = []
+    cursor = 0.0
+    for i, item in enumerate(plan):
+        slot, asset, dur = item["slot"], item["asset"], item["duration"]
+        idx = int(slot["slot_index"])
+        props: dict[str, Any] = {
+            "slot_index": idx,
+            "role": slot.get("role"),
+            "media_type": asset.media_type.value,
+            "aspect_ratio": slot.get("aspect_ratio"),
+        }
+        slot_color = {k: v for k, v in (slot.get("color") or {}).items()
+                      if k in _COLOR_KEYS}
+        if slot_color:
+            props["color_grading"] = slot_color
+        effects = list(global_effect_list)
+        if slot.get("effect"):
+            effects.extend(_clean_effects(
+                slot["effect"] if isinstance(slot["effect"], list) else [slot["effect"]],
+                warnings,
+            ))
+        if effects:
+            props["effects"] = effects
+        if asset.media_type == MediaType.IMAGE:
+            # Compiler zoompans still images; ken_burns props drive it.
+            props["ken_burns"] = {"zoom_start": 1.0, "zoom_end": 1.15}
+        if i < len(transitions) and transitions[i] is not None:
+            props["transition"] = transitions[i]
+
+        text = text_map.get(idx)
+        if text is None and use_placeholder_text:
+            text = slot.get("text_placeholder")
+        if text:
+            props["text_overlay"] = {"text": text, "slot_index": idx}
+            graphics_layers.append({
+                "id": str(uuid.uuid4()),
+                "layer_type": "text",
+                "content": text,
+                "start_time": round(cursor, 3),
+                "duration": round(dur, 3),
+                "font_size": 48,
+                "font_color": "#FFFFFF",
+                "font_family": "Arial",
+                "position_x": 0.5,
+                "position_y": 0.85,
+                "background_color": None,
+                "opacity": 1.0,
+            })
+        elif slot.get("text_placeholder"):
+            warnings.append(
+                f"slot {idx} has a text placeholder "
+                f"({slot['text_placeholder']!r}) but no text was provided; "
+                "no text layer generated"
+            )
+
+        clips.append({
+            "id": str(uuid.uuid4()),
+            "type": "video",
+            "source": {
+                "media_asset_id": str(asset.id),
+                "storage_key": asset.storage_key,
+            },
+            "source_start": 0.0,
+            "source_end": round(dur, 3),
+            "source_duration": round(dur, 3),
+            "timeline_start": round(cursor, 3),
+            "timeline_duration": round(dur, 3),
+            "timeline_end": round(cursor + dur, 3),
+            "sequence_order": idx,
+            "properties": props,
+        })
+        _tr = transitions[i] if i < len(transitions) else None
+        overlap = _tr["duration"] if _tr else 0.0
+        cursor += dur - overlap
+    total_duration = clips[-1]["timeline_end"] if clips else 0.0
+
+    source = global_effects.get("source") or {}
+    width = source.get("width") or (slots[0].get("width") if slots else None)
+    height = source.get("height") or (slots[0].get("height") if slots else None)
+    if not width or not height:
+        ar = _parse_aspect(slots[0].get("aspect_ratio")) if slots else None
+        width, height = (1080, 1920) if (ar and ar < 1) else (1920, 1080)
+
+    timeline_json: dict[str, Any] = {
+        "version": 1,
+        "schema": TIMELINE_SCHEMA,
+        "template_id": str(template.id),
+        "template_name": template.name,
+        "resolution_width": int(width),
+        "resolution_height": int(height),
+        "aspect_ratio": slots[0].get("aspect_ratio") if slots else None,
+        "duration": round(total_duration, 3),
+        "total_duration": round(total_duration, 3),
+        "tracks": [{
+            "id": "video-1", "type": "video", "track_index": 0, "clips": clips,
+        }],
+        "graphics_layers": graphics_layers,
+        "beatmap": template.beatmap,
+        "global_effects": global_effects,
+        "metadata": {
+            "director": {
+                "mode": "template_flow",
+                "template_id": str(template.id),
+                "template_name": template.name,
+                "assignments": [
+                    {"slot_index": int(s["slot_index"]),
+                     "media_asset_id": str(assignment_map[int(s["slot_index"])])}
+                    for s in slots
+                ],
+            }
+        },
+    }
+    if global_color:
+        timeline_json["color_settings"] = global_color
+    # Template background audio, when the template carries one and it
+    # belongs to this project (compiler mixes explicit audio tracks only).
+    if template.audio_asset_id:
+        audio = assets.get(template.audio_asset_id) or (
+            await _get_project_assets(db, project.id, [template.audio_asset_id])
+        ).get(template.audio_asset_id)
+        if audio is not None:
+            timeline_json["tracks"].append({
+                "id": "audio-1", "type": "audio", "track_index": 1,
+                "clips": [{
+                    "id": str(uuid.uuid4()), "type": "audio",
+                    "source": {"media_asset_id": str(audio.id),
+                               "storage_key": audio.storage_key},
+                    "source_start": 0.0,
+                    "source_end": round(total_duration, 3),
+                    "source_duration": round(total_duration, 3),
+                    "timeline_start": 0.0,
+                    "timeline_duration": round(total_duration, 3),
+                    "timeline_end": round(total_duration, 3),
+                    "sequence_order": 0,
+                    "properties": {"role": "background_music"},
+                }],
+            })
+        else:
+            warnings.append(
+                "template audio asset is not in this project; skipped"
+            )
+
+    timeline_json = normalize_timeline(timeline_json)
+    errors = validate_timeline(timeline_json)
+    if errors:
+        raise TemplateFlowError(422, {"message": "Generated timeline is invalid",
+                                      "errors": errors})
+
+    version = int(
+        (await db.execute(
+            select(func.max(Timeline.version_number))
+            .where(Timeline.project_id == project.id)
+        )).scalar() or 0
+    ) + 1
+    timeline = Timeline(
+        project_id=project.id,
+        version_number=version,
+        timeline_json=timeline_json,
+        total_duration=float(timeline_json["total_duration"]),
+        status=TimelineStatus.DRAFT,
+    )
+    db.add(timeline)
+    await db.commit()
+    await db.refresh(timeline)
+    return {
+        "template_id": str(template.id),
+        "project_id": str(project.id),
+        "timeline_id": str(timeline.id),
+        "version_number": version,
+        "assignments": [
+            {"slot_index": int(s["slot_index"]),
+             "media_asset_id": str(assignment_map[int(s["slot_index"])]),
+             "media_type": assets[assignment_map[int(s["slot_index"])]].media_type.value}
+            for s in slots
+        ],
+        "warnings": warnings,
+        "timeline": timeline_json,
+    }

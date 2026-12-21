@@ -301,7 +301,7 @@ def test_perception_migration_exists_and_extends_head():
         if down:
             downs.add(down.group(1))
     heads = set(revisions) - downs
-    assert heads == {"a7c9e1f04b2d"}, f"expected single head, got {heads}"
+    assert heads == {"b3d5f7a91c2e"}  # template ownership migration is current head, f"expected single head, got {heads}"
 
 
 def test_perception_deps_are_optional_not_core():

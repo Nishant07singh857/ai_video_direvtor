@@ -55,6 +55,7 @@ import { ImageProperties } from '@/components/media/ImageProperties';
 import { ExportInterchangeModal } from '@/components/project/ExportInterchangeModal';
 import { ScreenplayPanel } from '@/components/film/ScreenplayPanel';
 import { PerceptionPanel } from '@/components/ai/PerceptionPanel';
+import { TemplateFlowPanel } from '@/components/templates/TemplateFlowPanel';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'bins' | 'reference' | 'search' | 'multicam';
@@ -62,7 +63,7 @@ type InspectorTab =
   | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
   | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'image' | 'screenplay' | 'review'
   | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
-  | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing' | 'perception';
+  | 'dub' | 'calendar' | 'plugins' | 'broll' | 'memory' | 'errors' | 'social' | 'billing' | 'perception' | 'template';
 
 function ErrorNotice({ children, onRetry }: { children: string; onRetry?: () => void }) {
   return <div className="director-notice error" role="alert"><AlertCircle size={15} /><span className="flex-1">{children}</span>{onRetry && <button className="director-btn" onClick={onRetry}>Retry</button>}</div>;
@@ -456,6 +457,7 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'review'} onClick={() => setInspectorTab('review')}>Review</button>
             <button aria-pressed={inspectorTab === 'billing'} onClick={() => setInspectorTab('billing')}>Billing</button>
             <button aria-pressed={inspectorTab === 'perception'} onClick={() => setInspectorTab('perception')}>Perception</button>
+            <button aria-pressed={inspectorTab === 'template'} onClick={() => setInspectorTab('template')}>Template</button>
           </div>
           {inspectorTab === 'timeline' && <TimelineInspector projectId={projectId} timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
@@ -593,6 +595,14 @@ export default function ProjectDetailPage() {
               storyCandidates={storyCandidates}
               selectedStoryId={selectedStoryId}
               onSeek={handleSeek}
+            />
+          )}
+          {inspectorTab === 'template' && (
+            <TemplateFlowPanel
+              projectId={projectId}
+              media={media}
+              mediaLoading={mediaLoading}
+              onTimelineGenerated={() => fetchTimelines()}
             />
           )}
           <div className="mt-6 border-t border-[#29313b] pt-4"><button className="director-btn w-full text-rose-300" onClick={() => void deleteProject()} disabled={deleting}>{deleting ? <Loader2 size={14} className="animate-spin" /> : <X size={14} />} Delete project</button></div>
