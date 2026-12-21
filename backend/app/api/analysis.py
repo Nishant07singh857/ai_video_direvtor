@@ -269,15 +269,18 @@ async def get_keyframes(
     # Verify media ownership
     await get_media_asset(media_id, db, current_user)
     
+    # Keyframe has no shot_index column; derive it from the related shot
+    # (outer join so keyframes without a shot still list, with None).
     result = await db.execute(
-        select(Keyframe)
+        select(Keyframe, VideoShot.shot_index)
+        .outerjoin(VideoShot, Keyframe.shot_id == VideoShot.id)
         .where(Keyframe.media_asset_id == media_id)
         .order_by(Keyframe.timestamp)
         .offset(skip)
         .limit(limit)
     )
-    keyframes = result.scalars().all()
-    
+    rows = result.all()
+
     return {
         "media_asset_id": str(media_id),
         "keyframes": [
@@ -288,9 +291,10 @@ async def get_keyframes(
                 "storage_key": k.storage_key,
                 "width": k.width,
                 "height": k.height,
-                "shot_index": k.shot_index,
+                "shot_id": str(k.shot_id) if k.shot_id else None,
+                "shot_index": shot_index,
             }
-            for k in keyframes
+            for k, shot_index in rows
         ],
     }
 
@@ -345,10 +349,15 @@ async def get_audio_analysis(
     # Verify media ownership
     await get_media_asset(media_id, db, current_user)
     
+    # Latest row wins: tolerate duplicate rows left by pre-fix re-runs
+    # instead of raising MultipleResultsFound.
     result = await db.execute(
-        select(AudioAnalysis).where(AudioAnalysis.media_asset_id == media_id)
+        select(AudioAnalysis)
+        .where(AudioAnalysis.media_asset_id == media_id)
+        .order_by(AudioAnalysis.created_at.desc())
+        .limit(1)
     )
-    audio = result.scalar_one_or_none()
+    audio = result.scalars().first()
     
     if not audio:
         raise HTTPException(

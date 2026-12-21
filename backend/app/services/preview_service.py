@@ -23,7 +23,7 @@ from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPrese
 from app.models.rendering import RenderCache
 from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer, RenderResult
 from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, ResolvedClip
-from video_engine.rendering.preview import get_preview_settings
+from video_engine.rendering.preview import get_preview_settings, timeline_preview_dimensions
 from app.services.storage import get_storage_service
 from app.core.timeline import normalize_timeline, validate_timeline
 from app.core.config import settings
@@ -44,6 +44,83 @@ def compute_render_cache_key(
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+async def fill_missing_clip_storage_keys(
+    canonical_timeline: Dict[str, Any], project_id: uuid.UUID, db
+) -> Dict[str, Any]:
+    """Resolve ``media_asset_id`` -> ``storage_key`` server-side, in place.
+
+    A client building clips by raw PATCH may only know the media asset id
+    (historically the media API did not expose ``storage_key`` at all);
+    such clips failed render validation with "has no source storage key"
+    even though the asset belongs to the project. Fill only *missing*
+    keys from project-owned assets -- an explicitly wrong key is left
+    untouched so the resolver still rejects it.
+    """
+    missing_ids = set()
+    for track in canonical_timeline.get("tracks", []):
+        if not isinstance(track, dict):
+            continue
+        for clip in track.get("clips", []):
+            if not isinstance(clip, dict):
+                continue
+            source = clip.get("source")
+            if isinstance(source, dict) and not source.get("storage_key") and source.get("media_asset_id"):
+                missing_ids.add(str(source["media_asset_id"]))
+    if not missing_ids:
+        return canonical_timeline
+
+    assets_result = await db.execute(
+        select(MediaAsset).where(MediaAsset.project_id == project_id)
+    )
+    assets = {
+        str(asset.id): asset
+        for asset in assets_result.scalars().all()
+        if str(asset.id) in missing_ids
+    }
+    for track in canonical_timeline.get("tracks", []):
+        if not isinstance(track, dict):
+            continue
+        for clip in track.get("clips", []):
+            if not isinstance(clip, dict):
+                continue
+            source = clip.get("source")
+            if isinstance(source, dict) and not source.get("storage_key"):
+                asset = assets.get(str(source.get("media_asset_id")))
+                if asset is not None:
+                    source["storage_key"] = asset.storage_key
+    return canonical_timeline
+
+
+async def preview_settings_for_timeline(
+    canonical_timeline: Dict[str, Any], project_id: uuid.UUID, db
+) -> Dict[str, Any]:
+    """Preview settings preserving timeline aspect (vertical stays vertical).
+
+    Falls back to the first video clip's asset dimensions when the
+    timeline itself declares no resolution/aspect, then to 640x360.
+    """
+    if timeline_preview_dimensions(canonical_timeline) is not None:
+        return get_preview_settings(canonical_timeline).to_dict()
+
+    assets_result = await db.execute(
+        select(MediaAsset).where(MediaAsset.project_id == project_id)
+    )
+    assets = {str(asset.id): asset for asset in assets_result.scalars().all()}
+    for track in canonical_timeline.get("tracks", []):
+        if not isinstance(track, dict) or track.get("type", "video") != "video":
+            continue
+        for clip in track.get("clips", []):
+            if not isinstance(clip, dict):
+                continue
+            source = clip.get("source") if isinstance(clip.get("source"), dict) else {}
+            asset = assets.get(str(source.get("media_asset_id")))
+            if asset is not None and asset.width and asset.height:
+                return get_preview_settings(
+                    {"resolution_width": asset.width, "resolution_height": asset.height}
+                ).to_dict()
+    return get_preview_settings().to_dict()
 
 
 async def execute_cached_or_hw_fallback_render(
@@ -380,6 +457,9 @@ class PreviewService:
                     raise ValueError("Timeline not found")
 
                 canonical_timeline = normalize_timeline(timeline.timeline_json)
+                await fill_missing_clip_storage_keys(
+                    canonical_timeline, render_job.project_id, db
+                )
                 timeline_errors = validate_timeline(canonical_timeline)
                 if timeline_errors:
                     raise ValueError("Timeline validation failed: " + "; ".join(timeline_errors))
@@ -394,8 +474,12 @@ class PreviewService:
                 output_storage_key = f"projects/{render_job.project_id}/renders/{render_job.id}/preview.mp4"
                 output_path = self._storage.get_path(output_storage_key)
 
-                # Get preview settings (auto-use usable runtime GPU hwaccel if available)
-                preview_settings = get_preview_settings().to_dict()
+                # Get preview settings (auto-use usable runtime GPU hwaccel if available).
+                # Aspect follows the timeline: vertical timelines preview
+                # vertical (e.g. 360x640), not letterboxed 640x360.
+                preview_settings = await preview_settings_for_timeline(
+                    canonical_timeline, render_job.project_id, db
+                )
                 try:
                     from app.api.rendering import _probe_ffmpeg_encoders
                     caps = _probe_ffmpeg_encoders()

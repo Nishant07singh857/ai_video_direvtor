@@ -15,7 +15,10 @@ from sqlalchemy import select, update
 
 from app.core import database
 from app.services.storage import get_storage_service
-from app.services.preview_service import execute_cached_or_hw_fallback_render
+from app.services.preview_service import (
+    execute_cached_or_hw_fallback_render,
+    fill_missing_clip_storage_keys,
+)
 from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPreset, RenderJobType, RenderJobStatus, MediaAsset
 from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer
 from video_engine.rendering.timeline_to_ffmpeg import TimelineCompiler, ResolvedClip
@@ -181,6 +184,9 @@ class ExportService:
                     raise ValueError("Export preset not found")
 
                 canonical_timeline = normalize_timeline(timeline.timeline_json)
+                await fill_missing_clip_storage_keys(
+                    canonical_timeline, render_job.project_id, db
+                )
                 timeline_errors = validate_timeline(canonical_timeline)
                 if timeline_errors:
                     raise ValueError("Timeline validation failed: " + "; ".join(timeline_errors))

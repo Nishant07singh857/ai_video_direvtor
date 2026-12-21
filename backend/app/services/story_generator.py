@@ -108,10 +108,14 @@ class StoryGeneratorService:
                 all_transcripts.extend(transcripts)
                 
                 # Audio
+                # Latest row wins; tolerate duplicates from pre-fix re-runs
                 audio_result = await db.execute(
-                    select(AudioAnalysis).where(AudioAnalysis.media_asset_id == media.id)
+                    select(AudioAnalysis)
+                    .where(AudioAnalysis.media_asset_id == media.id)
+                    .order_by(AudioAnalysis.created_at.desc())
+                    .limit(1)
                 )
-                audio = audio_result.scalar_one_or_none()
+                audio = audio_result.scalars().first()
                 if audio:
                     all_audio.append(audio)
                 
@@ -168,11 +172,18 @@ class StoryGeneratorService:
             # Persist all candidates
             persisted = []
             for i, draft in enumerate(candidates[:max_candidates]):
+                # Persist source linkage in the narrative_arc JSON column
+                # (no dedicated columns exist; avoids a migration).
+                narrative_arc = dict(draft.narrative_arc or {})
+                narrative_arc["source_shot_ids"] = [str(s) for s in draft.source_shot_ids]
+                narrative_arc["source_media_asset_ids"] = [
+                    str(m) for m in draft.source_media_asset_ids
+                ]
                 candidate = StoryCandidate(
                     project_id=project_id,
                     title=draft.title,
                     description=draft.description,
-                    narrative_arc=draft.narrative_arc,
+                    narrative_arc=narrative_arc,
                     estimated_duration=draft.estimated_duration,
                     confidence=draft.confidence,
                     status=StoryStatus.GENERATED,

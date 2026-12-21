@@ -16,7 +16,7 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 - **Multi-Track Canonical Timeline:** Normalized `tracks[].clips[]` schema with optimistic locking (`expected_version` -> `409 Conflict`), snapshot-based undo, split/ripple-delete, Ripple/Roll/Slip/Slide trims (`trim-advanced`), J/K/L shuttle controls, and frame stepping.
 - **FFmpeg Compilation & GPU/CPU Rendering:** List-form `FFmpeg`/`FFprobe` subprocess execution with escaped `drawtext`/`subtitles` filter inputs, runtime hardware encoder probing (`nvenc`, `qsv`, `amf`, `videotoolbox`) with `libx264` fallback, SHA-256 `RenderCache` hit/miss reuse, and queued `POST /api/v1/rendering/jobs` Celery or sync-fallback dispatch.
 - **Audio, Color, Graphics & Multicam:** Multi-track `AudioMixer` (dB gain normalization, fades, ducking), `ColorWheels` & Lumetri grading (`eq` + `colorbalance`), compositing transforms, `xfade` transitions, FFmpeg 8kHz mono PCM + NumPy FFT cross-correlation multicam audio sync, Pillow image/thumbnail processing, and EDL/FCPXML/XMEML/OTIO interchange.
-- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), transcript/caption endpoints via faster-whisper==1.2.1 (CPU int8, `base` model ~145MB downloaded on first use; if the model cannot load, endpoints return explicit transcription-unavailable errors, never fake captions), deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
+- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), opt-in transcript/caption endpoints via pinned faster-whisper==1.2.1 (CPU int8, `base` model ~145MB; transcription is off by default — set `TRANSCRIPTION_ENABLED=true` to enable it, and only then may the model download on first use; while it is off or the model cannot load, endpoints return honest `501`/transcription-unavailable errors, never fake captions and never an implicit model download in the request path), deterministic/heuristic AI Director, Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
 
 ## Repository Layout
 
@@ -29,7 +29,7 @@ ai-video-director/
 │   │   ├── models/           # 54 SQLAlchemy ORM tables
 │   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
 │   │   └── workers/          # Celery task definitions & separated queues
-│   ├── alembic/              # 10 explicit-DDL (frozen) Alembic revisions covering all 54 ORM tables
+│   ├── alembic/              # 11 explicit-DDL (frozen) Alembic revisions covering all 54 ORM tables
 │   └── tests/                # Pytest backend & FFmpeg E2E test suites
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
@@ -50,7 +50,7 @@ ai-video-director/
 | Backend | FastAPI, Python 3.11+, SQLAlchemy 2 (async), Alembic |
 | Frontend | Next.js 14, TypeScript, Tailwind CSS, Zustand |
 | Video Engine | FFmpeg / FFprobe (list-form subprocesses), NumPy, Pillow |
-| AI / Speech | Rule-based/NumPy heuristics, optional OpenAI-compatible `LLM_API_URL`; no bundled speech-to-text engine in this build |
+| AI / Speech | Rule-based/NumPy heuristics, optional OpenAI-compatible `LLM_API_URL`; opt-in faster-whisper==1.2.1 speech-to-text (`TRANSCRIPTION_ENABLED=true`, off by default; no model weights bundled) |
 | Database | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`, production), SQLite + `aiosqlite` (tests / local dev) |
 | Queue / Cache | Redis + Celery (`render_gpu`, `ai_analysis`, `maintenance`) |
 | Auth | `HttpOnly` `access_token` cookie + `X-CSRF-Token` double-submit + Bearer JWT (`HS256`) |
@@ -73,7 +73,7 @@ See [`.env.example`](.env.example) for the complete reference:
 - `CELERY_ENABLED`: `true` in worker-backed deployments, `false` for local dev without Celery workers.
 - `RENDER_SYNC_FALLBACK`: `true` for local single-process preview/export fallback when Celery is disabled; set `false` in production so missing workers fail loudly with `503`.
 - `NEXT_PUBLIC_API_URL` *(frontend)*: Build/runtime API base URL. In browser on `localhost`/`127.0.0.1` it resolves to `http://<hostname>:8000/api/v1`; for remote TLS deployments set `https://api.example.com/api/v1` or put `/api/v1` behind a reverse proxy.
-- Optional: `STORAGE_PROVIDER` (`local` or `s3`), `S3_*`, `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `POSTGRES_*`.
+- Optional: `STORAGE_PROVIDER` (`local` or `s3`), `S3_*`, `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `POSTGRES_*`, `TRANSCRIPTION_ENABLED` (opt-in faster-whisper speech-to-text, default `false`; enabling it may download the ~145MB `base` model on first use).
 
 ### 2. Backend
 

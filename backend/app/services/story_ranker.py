@@ -215,6 +215,43 @@ class StoryRankerService:
   
         return 0.3
     
+    async def get_rankings(
+        self,
+        project_id: uuid.UUID,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve persisted story rankings for a project.
+
+        Mirrors ShotRankerService.get_rankings: a read-only view of what
+        rank_stories()/select_best_story() persisted (rank + status on the
+        StoryCandidate row), ordered by rank. Candidates that have not been
+        ranked yet (rank is NULL) are excluded, so an empty/unranked project
+        returns [] instead of raising.
+        """
+        async with database.async_session_maker() as db:
+            result = await db.execute(
+                select(StoryCandidate)
+                .where(
+                    StoryCandidate.project_id == project_id,
+                    StoryCandidate.rank.is_not(None),
+                )
+                .order_by(StoryCandidate.rank)
+            )
+            candidates = result.scalars().all()
+
+            return [
+                {
+                    "id": str(c.id),
+                    "project_id": str(c.project_id),
+                    "story_candidate_id": str(c.id),
+                    "title": c.title,
+                    "status": c.status.value if hasattr(c.status, "value") else str(c.status),
+                    "rank": c.rank,
+                    "confidence": c.confidence,
+                    "estimated_duration": c.estimated_duration,
+                }
+                for c in candidates
+            ]
+
     async def select_best_story(
         self,
         project_id: uuid.UUID,
