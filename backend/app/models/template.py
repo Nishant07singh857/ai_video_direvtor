@@ -36,6 +36,18 @@ class VideoTemplate(Base):
         JSON, nullable=True, comment="{color_lut, transitions}"
     )
     is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Ownership (template-upload flow): NULL for legacy/system templates,
+    # which are then visible only when is_public.  project_id records the
+    # project the template was extracted from (SET NULL if it is deleted,
+    # so a public template survives its source project).
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True, index=True)
+    project_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="SET NULL"),
+        nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

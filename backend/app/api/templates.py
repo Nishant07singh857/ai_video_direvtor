@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from fastapi import HTTPException, status
-from sqlalchemy import select, func
+from sqlalchemy import or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -16,6 +16,14 @@ from app.core.dependencies import get_current_user, get_owned_project
 from app.models import MediaAsset, MediaType, Timeline, TimelineStatus, User
 from app.models.template import VideoTemplate
 from app.services.template_engine import get_template_engine
+from app.services.template_flow_service import (
+    TemplateFlowError,
+    extract_template_from_video,
+    generate_timeline_from_template,
+    get_visible_template,
+    match_template_media,
+    serialize_template,
+)
 from app.services.video_cloner import get_video_style_cloner
 from app.services.storage import get_storage_service
 from app.core.timeline import normalize_timeline
@@ -301,9 +309,14 @@ async def list_public_templates(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List all public templates."""
+    """List public templates plus the caller's own templates."""
     result = await db.execute(
-        select(VideoTemplate).where(VideoTemplate.is_public.is_(True))
+        select(VideoTemplate).where(
+            or_(
+                VideoTemplate.is_public.is_(True),
+                VideoTemplate.created_by == current_user.id,
+            )
+        )
     )
     templates = result.scalars().all()
 
@@ -322,3 +335,128 @@ async def list_public_templates(
     ]
 
     return {"templates": items, "total": len(items)}
+
+
+# ── Template-upload flow ────────────────────────────────────────────────────
+# Extract a template from a reference video, match project media into its
+# slots, generate a timeline.  Logic lives in template_flow_service; these
+# handlers only validate shapes and map TemplateFlowError to HTTP.
+
+class FromVideoRequest(BaseModel):
+    project_id: uuid.UUID
+    media_asset_id: uuid.UUID
+    name: str = Field(min_length=1, max_length=255)
+    description: Optional[str] = None
+    is_public: bool = False
+    run_analysis: bool = True
+
+
+class MatchTemplateRequest(BaseModel):
+    project_id: uuid.UUID
+    media_asset_ids: List[uuid.UUID] = Field(min_length=1, max_length=100)
+    texts: Optional[Dict[str, str]] = None
+
+
+class SlotAssignment(BaseModel):
+    slot_index: int
+    media_asset_id: uuid.UUID
+
+
+class GenerateTemplateRequest(BaseModel):
+    project_id: uuid.UUID
+    assignments: Optional[List[SlotAssignment]] = None
+    media_asset_ids: Optional[List[uuid.UUID]] = Field(default=None, max_length=100)
+    texts: Optional[Dict[str, str]] = None
+    use_placeholder_text: bool = False
+
+
+def _flow_http(exc: TemplateFlowError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.post("/from-video", status_code=status.HTTP_201_CREATED)
+async def create_template_from_video(
+    body: FromVideoRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Extract a template (slots/beatmap/text placeholders) from a video.
+
+    Uses existing shot analysis + perception rows; triggers shot detection
+    when no shots exist yet (unless run_analysis=false).  The beatmap is
+    shot-boundary timing, not music beats — see warnings in the response.
+    """
+    try:
+        return await extract_template_from_video(
+            db, current_user,
+            project_id=body.project_id,
+            media_asset_id=body.media_asset_id,
+            name=body.name,
+            description=body.description,
+            is_public=body.is_public,
+            run_analysis=body.run_analysis,
+        )
+    except TemplateFlowError as exc:
+        raise _flow_http(exc)
+
+
+@router.get("/{template_id}", status_code=status.HTTP_200_OK)
+async def get_template(
+    template_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Get one template the caller owns or that is public (else 404)."""
+    try:
+        template = await get_visible_template(db, template_id, current_user)
+    except TemplateFlowError as exc:
+        raise _flow_http(exc)
+    return {"template": serialize_template(template)}
+
+
+@router.post("/{template_id}/match", status_code=status.HTTP_200_OK)
+async def match_template(
+    template_id: uuid.UUID,
+    body: MatchTemplateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Score project media (video/photos) against slots, greedy assignment.
+
+    No asset is reused; unfilled slots are listed when media is insufficient.
+    """
+    try:
+        return await match_template_media(
+            db, current_user,
+            template_id=template_id,
+            project_id=body.project_id,
+            media_asset_ids=body.media_asset_ids,
+            texts=body.texts,
+        )
+    except TemplateFlowError as exc:
+        raise _flow_http(exc)
+
+
+@router.post("/{template_id}/generate", status_code=status.HTTP_201_CREATED)
+async def generate_from_template(
+    template_id: uuid.UUID,
+    body: GenerateTemplateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Generate + persist a timeline from assignments (or auto-match)."""
+    try:
+        return await generate_timeline_from_template(
+            db, current_user,
+            template_id=template_id,
+            project_id=body.project_id,
+            assignments=(
+                [a.model_dump() for a in body.assignments]
+                if body.assignments else None
+            ),
+            media_asset_ids=body.media_asset_ids,
+            texts=body.texts,
+            use_placeholder_text=body.use_placeholder_text,
+        )
+    except TemplateFlowError as exc:
+        raise _flow_http(exc)
