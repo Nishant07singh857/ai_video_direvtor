@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.template import VideoTemplate
+from app.services import editing_rulebook as rb
 
 # (slug, display name, group, mood, music_mood, default texts)
 _CATEGORIES: list[tuple[str, str, str, str, str, list[str]]] = [
@@ -150,8 +151,12 @@ def build_catalog() -> list[dict[str, Any]]:
         for vi, (suffix, aspect, duration, slot_count, pace, transition,
                  grade_name, three_d) in enumerate(variants):
             slug = f"{cat_slug}-{suffix}"
-            per = duration / slot_count
+            genre = rb.genre_for(mood, group, cat_slug)
+            # Rulebook pacing curve slot durations (rapid open, held
+            # climax, snap CTA) — barabar slots nahi.
+            slot_durs = rb.pacing_durations(slot_count, duration, genre)
             slots = []
+            cursor = 0.0
             for i in range(slot_count):
                 role = _ROLES[min(i * len(_ROLES) // slot_count, len(_ROLES) - 1)]
                 if i == 0:
@@ -165,19 +170,39 @@ def build_catalog() -> list[dict[str, Any]]:
                         slot_kind, text = "cta", texts[-1]
                     elif i == slot_count - 2:
                         slot_kind = "offer_price"
+                next_role = ("resolution" if i == slot_count - 2 else
+                             "climax" if i == slot_count - 3 else "scene")
+                trans = rb.transition_for(
+                    i, slot_count, role=role, next_role=next_role,
+                    genre=genre,
+                    explicit_style=transition if three_d else None,
+                    timeline_time=cursor)
+                tp = rb.text_plan(text, genre=genre, role=role)
                 slots.append({
                     "slot_index": i,
-                    "duration": round(per, 3),
+                    "duration": slot_durs[i],
                     "role": role,
                     "slot_kind": slot_kind,
                     "aspect_ratio": aspect,
                     "target_theme": cat_slug,
                     "text_placeholder": text,
-                    "transition": {"type": transition, "duration": 0.4},
+                    "transition": {"type": trans["type"],
+                                   "duration": trans["duration"],
+                                   "why": trans["why"]},
                     "color": _GRADES[grade_name],
                     "effect": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
                                if three_d else None),
+                    "genre": genre,
+                    "text_plan": tp,
+                    "punch_in": rb.punch_in_for(i, genre=genre, role=role),
+                    "speed_ramp": rb.speed_ramp_for(role, genre),
+                    "sfx_cue": ("impact" if role == "climax" else
+                                "pop" if role in ("hook", "resolution")
+                                else "whoosh"),
+                    "visual_change_deadline": round(
+                        cursor + rb.profile(genre)["visual_change_max"], 3),
                 })
+                cursor += slot_durs[i]
             catalog.append({
                 "slug": slug,
                 "name": f"{name} — {suffix.replace('-', ' ').title()}",
@@ -199,6 +224,14 @@ def build_catalog() -> list[dict[str, Any]]:
                 "preview_kind": "style_card",
                 "preview_note": "Ye style card hai, rendered preview nahi — "
                                 "apply karne par tumhari photo/video lagegi",
+                "genre": genre,
+                "rulebook": rb.rulebook_summary(genre),
+                "music_bpm_range": list(rb.profile(genre)["bpm"]),
+                "duck_db": rb.profile(genre)["duck_db"],
+                "cover_frame": {"slot_index": slot_count - 2
+                                if slot_count > 2 else 0,
+                                "hook_text": " ".join(texts[0].split()[:3]),
+                                "why": "Cover peak/climax slot se, 2-3 shabd"},
                 "preview_gradient": _GRADIENTS[(ci + vi) % len(_GRADIENTS)],
                 "tags": [cat_slug, group, mood, aspect, suffix],
             })
@@ -268,6 +301,9 @@ async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
             "color": _GRADES[tpl["color_grade"]],
             "effects": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
                         if tpl["three_d"] else []),
+            "rulebook": tpl["rulebook"], "genre": tpl["genre"],
+            "music_bpm_range": tpl["music_bpm_range"],
+            "duck_db": tpl["duck_db"], "cover_frame": tpl["cover_frame"],
             "source": {"catalog_slug": slug, "category": tpl["category"],
                        "group": tpl["group"], "width": width, "height": height,
                        "music_mood": tpl["music_mood"], "pace": tpl["pace"]},

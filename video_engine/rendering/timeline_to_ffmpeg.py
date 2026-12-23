@@ -74,6 +74,10 @@ TRANSITION_MAP: Dict[str, str] = {
     'zoom_in': 'zoomin',
     'zoomin': 'zoomin',
     'circle_open': 'circleopen',
+    # Hard cut: xfade chain needs a transition per pair, so a hard cut
+    # is a 1-frame fade (duration set by producer, ~0.033s at 30fps).
+    'hard_cut': 'fade',
+    'cut': 'fade',
     'radial': 'radial',
 }
 
@@ -439,6 +443,38 @@ def _effective_speed(props: Dict[str, Any], source_duration: float,
     if not math.isfinite(speed) or speed <= 0:
         speed = source_duration / timeline_duration if timeline_duration > 0 else 1.0
     return max(0.1, min(10.0, speed))
+
+
+def _speed_ramp_setpts(props: Dict[str, Any], source_duration: float) -> Optional[str]:
+    """Piecewise speed-ramp setpts expression, or None.
+
+    properties.speed_ramp = {start, mid, end, segments:[f1,f2,f3]} with
+    segment fractions of the *source* span.  Output PTS is the integral
+    of 1/speed over input time T, so each piece is linear in T.
+    """
+    ramp = props.get("speed_ramp") if isinstance(props, dict) else None
+    if not isinstance(ramp, dict) or source_duration <= 0:
+        return None
+    try:
+        speeds = [float(ramp[k]) for k in ("start", "mid", "end")]
+        fracs = [float(f) for f in ramp.get("segments", [0.3, 0.4, 0.3])]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Clip has invalid speed_ramp")
+    if len(fracs) != 3 or any(not math.isfinite(v) or v <= 0
+                              for v in speeds + fracs):
+        raise ValueError("Clip has invalid speed_ramp")
+    total_frac = sum(fracs)
+    bounds = [0.0]
+    for f in fracs:
+        bounds.append(bounds[-1] + source_duration * f / total_frac)
+    # cumulative output time at each bound
+    out_bounds = [0.0]
+    for i, sp in enumerate(speeds):
+        out_bounds.append(out_bounds[-1] + (bounds[i + 1] - bounds[i]) / sp)
+    expr = (f"if(lt(T,{bounds[1]:g}),T/{speeds[0]:g},"
+            f"if(lt(T,{bounds[2]:g}),{out_bounds[1]:g}+(T-{bounds[1]:g})/{speeds[1]:g},"
+            f"{out_bounds[2]:g}+(T-{bounds[2]:g})/{speeds[2]:g}))")
+    return f"setpts='({expr})/TB'"
 
 
 class TimelineCompiler:
@@ -969,9 +1005,13 @@ class TimelineCompiler:
                     # the source/timeline ratio.  Never both: auto-editor
                     # writes speed AND matching durations, so multiplying
                     # would double-apply.
-                    eff_speed = _effective_speed(props, clip.source_duration,
-                                                 clip.timeline_duration)
-                    prep_filters.append(f"setpts={1.0 / eff_speed:g}*PTS")
+                    ramp_filter = _speed_ramp_setpts(props, clip.source_duration)
+                    if ramp_filter:
+                        prep_filters.append(ramp_filter)
+                    else:
+                        eff_speed = _effective_speed(props, clip.source_duration,
+                                                     clip.timeline_duration)
+                        prep_filters.append(f"setpts={1.0 / eff_speed:g}*PTS")
 
                 # Phase 15: Ken Burns zoompan for still-image inputs
                 ext = os.path.splitext(clip.source_path)[1].lower()
@@ -1026,6 +1066,27 @@ class TimelineCompiler:
                             f"fps={fps}"
                         ])
                 
+                # Rulebook punch-in zoom (properties.punch_in {from,to,
+                # seconds}): scale expression per frame, centre crop.
+                punch = props.get("punch_in")
+                if isinstance(punch, dict):
+                    try:
+                        z_from = float(punch.get("from", 1.0))
+                        z_to = float(punch.get("to", 1.18))
+                        z_secs = float(punch.get("seconds", 0.35))
+                    except (TypeError, ValueError):
+                        raise ValueError(f"Clip {clip.clip_id} has invalid punch_in")
+                    if not all(math.isfinite(v) for v in (z_from, z_to, z_secs)) \
+                            or z_from <= 0 or z_to <= 0 or z_secs <= 0:
+                        raise ValueError(f"Clip {clip.clip_id} has invalid punch_in")
+                    zoom_expr = (f"{z_from:g}+({z_to - z_from:g})"
+                                 f"*min(1,t/{z_secs:g})")
+                    prep_filters.extend([
+                        f"scale=w='{w}*({zoom_expr})':h='{h}*({zoom_expr})'"
+                        ":eval=frame",
+                        f"crop={w}:{h}",
+                    ])
+
                 if color_filter:
                     prep_filters.append(color_filter.rstrip(","))
                     
@@ -1289,9 +1350,25 @@ class TimelineCompiler:
                     shadow_params = (":shadowcolor=black@0.85:shadowx=5:shadowy=5"
                                      ":borderw=2:bordercolor=black@0.6")
                     y_expr = f"({y_expr})-8*sin(t*2.5)"
+                # Rulebook text animation: pop (0.2-0.3s scale+alpha)
+                # or calm fade (0.5s alpha).  Times are timeline times.
+                anim = _get_val(layer, "animation")
+                fontsize_expr = f"{font_size}"
+                if isinstance(anim, dict) and anim.get("type") in ("pop", "fade"):
+                    try:
+                        anim_dur = float(anim.get("duration", 0.25))
+                    except (TypeError, ValueError):
+                        anim_dur = 0.25
+                    anim_dur = max(0.05, min(2.0, anim_dur))
+                    alpha_param = (":alpha='if(lt(t," f"{start_time + anim_dur:g}"
+                                   f"),(t-{start_time:g})/{anim_dur:g},1)'")
+                    if anim.get("type") == "pop":
+                        fontsize_expr = (
+                            f"'{font_size}*(0.6+0.4*min(1,"
+                            f"max(0,(t-{start_time:g})/{anim_dur:g})))'")
                 drawtext = (
                     f"drawtext={font_param}"
-                    f":fontsize={font_size}"
+                    f":fontsize={fontsize_expr}"
                     f":fontcolor={font_color}"
                     f":text='{escaped_text}'"
                     f":x={x_expr}:y={y_expr}"
@@ -1368,10 +1445,15 @@ class TimelineCompiler:
         audio_input_offset = len(video_clips)
         primary_clips = []
         secondary_clips = []
+        sfx_clips = []
         for i, clip in enumerate(audio_clips):
             role = clip.properties.get("role", "primary")
             if role in ("background_music", "music", "secondary"):
                 secondary_clips.append((i, clip))
+            elif role == "sfx":
+                # Synthesized SFX: mixed after ducking so it neither
+                # ducks the music nor gets ducked by the voice.
+                sfx_clips.append((i, clip))
             else:
                 primary_clips.append((i, clip))
 
@@ -1428,9 +1510,30 @@ class TimelineCompiler:
                     extra_filters.append(
                         f"afade=t=out:st={max(0.0, c.timeline_duration - fade_out):g}:d={fade_out:g}")
                 extra = ("," + ",".join(extra_filters)) if extra_filters else ""
+                # Rulebook volume envelope (music duck/swell/drop):
+                # piecewise gain over clip-local time, eval per frame.
+                envelope = c.properties.get("volume_envelope")
+                volume_filter = f"volume={volume:g}"
+                if isinstance(envelope, list) and envelope:
+                    pts = []
+                    for pt in envelope:
+                        if isinstance(pt, dict):
+                            try:
+                                pts.append((float(pt["time"]), float(pt["gain"])))
+                            except (KeyError, TypeError, ValueError):
+                                raise ValueError(
+                                    f"Clip {c.clip_id} has invalid volume_envelope")
+                    if pts and all(math.isfinite(a) and math.isfinite(b) and b >= 0
+                                   for a, b in pts):
+                        pts.sort()
+                        expr = f"{pts[-1][1] * volume:g}"
+                        for (t0, g0), (t1, _g1) in zip(
+                                reversed(pts[:-1]), reversed(pts[1:])):
+                            expr = (f"if(lt(t,{t1:g}),{g0 * volume:g},{expr})")
+                        volume_filter = f"volume='{expr}':eval=frame"
                 audio_filter = (
                     f"[{input_idx}:a]asetpts=PTS-STARTPTS,{','.join(tempo_filters)},"
-                    f"atrim=duration={c.timeline_duration},volume={volume:g}{extra},"
+                    f"atrim=duration={c.timeline_duration},{volume_filter}{extra},"
                     f"aresample={output_settings.get('audio_sample_rate', 48000)},"
                     f"aformat=channel_layouts=stereo:sample_fmts=fltp,"
                     f"adelay={delay_ms}|{delay_ms}[{lbl}]"
@@ -1462,6 +1565,11 @@ class TimelineCompiler:
 
         has_primary = build_audio_stream(primary_clips, "primary_audio")
         has_secondary = build_audio_stream(secondary_clips, "secondary_audio")
+        has_sfx = build_audio_stream(sfx_clips, "sfx_audio")
+        # A producer volume envelope already encodes duck/swell/drop;
+        # sidechain on top would double-duck the music.
+        if any(c.properties.get("volume_envelope") for _i, c in secondary_clips):
+            apply_ducking = False
 
         current_audio = None
         
@@ -1478,6 +1586,14 @@ class TimelineCompiler:
             current_audio = "primary_audio"
         elif has_secondary:
             current_audio = "secondary_audio"
+
+        if has_sfx and current_audio:
+            filter_parts.append(
+                f"[{current_audio}][sfx_audio]amix=inputs=2:duration=longest"
+                ":dropout_transition=0:normalize=0[mixed_sfx_audio]")
+            current_audio = "mixed_sfx_audio"
+        elif has_sfx:
+            current_audio = "sfx_audio"
 
         has_audio = False
         if current_audio:

@@ -246,8 +246,12 @@ async def test_long_form_uses_all_footage_chronological_with_warning(
     assert [c["source"]["media_asset_id"] for c in clips] == \
         [str(a.id) for a in assets]  # chronological, no repeats
     assert all(abs(c["timeline_duration"] - 20.0) < 0.01 for c in clips)
-    # 200s minus 9 x 0.5s transition overlap.
-    assert abs(data["duration_seconds"] - 195.5) < 0.6
+    # 200s minus rulebook transition overlaps (hook hard cuts, climax
+    # zoom, end fade) — pehle flat 9 x 0.5s tha.
+    overlap = sum(c["properties"]["transition"]["duration"]
+                  for c in clips[:-1])
+    assert abs(data["duration_seconds"] - (200.0 - overlap)) < 0.6
+    assert clips[0]["properties"]["transition"]["type"] == "hard_cut"
     assert clips[0]["properties"]["role"] == "hook"
     assert clips[-1]["properties"]["role"] == "resolution"
     assert any(c["properties"]["role"] == "climax" for c in clips)
