@@ -330,16 +330,30 @@ async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
     return None
 
 
+def resolve_blender() -> Optional[str]:
+    """BLENDER_PATH if set (must exist + be executable), else PATH lookup."""
+    import os
+    configured = (settings.BLENDER_PATH or "").strip()
+    if configured:
+        return configured if os.access(configured, os.X_OK) else None
+    return shutil.which("blender")
+
+
 def blender_status() -> dict[str, Any]:
-    path = shutil.which("blender")
+    path = resolve_blender()
+    configured = bool((settings.BLENDER_PATH or "").strip())
     return {
         "available": bool(path),
         "path": path,
+        "configured_via": "BLENDER_PATH" if configured else "PATH",
         "note": ("Blender headless available: real 3D scene render route ready."
                  if path else
-                 "Blender is machine par nahi hai. Asal 3D scene render ke "
-                 "liye Blender install karke BLENDER_PATH set karo; tab tak "
-                 "3D effect animation (parallax/perspective/cube) chalega."),
+                 "Blender is machine par nahi hai"
+                 + (" (BLENDER_PATH set hai par executable nahi mila)."
+                    if configured else ".")
+                 + " Asal 3D scene render ke liye Blender install karke "
+                   "BLENDER_PATH set karo ya PATH par rakho; tab tak "
+                   "3D effect animation (parallax/perspective/cube) chalega."),
     }
 
 

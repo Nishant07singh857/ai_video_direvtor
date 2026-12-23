@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Loader2, Sparkles, Upload } from 'lucide-react';
 import {
-  applyCatalogTemplate, errorMessage, listTemplateCatalog, mediaApi,
-  renderingApi, runAutoEditor,
-  type AutoEditorResult, type CatalogTemplate,
+  applyCatalogTemplate, errorMessage, getIntegrationsStatus,
+  listTemplateCatalog, mediaApi, renderingApi, runAutoEditor,
+  type AutoEditorResult, type CatalogTemplate, type IntegrationsStatus,
 } from '@/lib/api';
 import type { MediaAsset } from '@/types';
 
@@ -44,6 +44,14 @@ export function AutoProPanel({
   const [group, setGroup] = useState('');
   const [search, setSearch] = useState('');
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
+  const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
+  const [integrationsFailed, setIntegrationsFailed] = useState(false);
+
+  useEffect(() => {
+    getIntegrationsStatus()
+      .then((resp) => setIntegrations(resp.data))
+      .catch(() => setIntegrationsFailed(true));
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -137,6 +145,7 @@ export function AutoProPanel({
           Edit karna nahi aata? Koi baat nahi. Photo/video daalo, batao
           kaisa video chahiye, product khud pro editor ki tarah banayega.
         </p>
+        <IntegrationChips status={integrations} failed={integrationsFailed} />
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-3">
         <section>
@@ -279,6 +288,50 @@ export function AutoProPanel({
           </section>
         )}
       </div>
+    </div>
+  );
+}
+
+
+const CHIP_LABELS: Array<[string, string]> = [
+  ['llm', 'LLM planner'],
+  ['perception', 'Perception (YOLO/OCR)'],
+  ['transcription', 'Captions (Whisper)'],
+  ['gpu_encoding', 'GPU encode'],
+  ['blender', 'Blender 3D'],
+  ['music', 'Music (upload)'],
+  ['three_d_character_generation', '3D character generation'],
+];
+
+function IntegrationChips({ status, failed }: {
+  status: IntegrationsStatus | null; failed: boolean;
+}) {
+  if (failed) {
+    return (
+      <p className="mt-2 text-[11px] text-amber-400">
+        Integration status nahi mila — availability confirm nahi hai.
+      </p>
+    );
+  }
+  if (!status) {
+    return <p className="mt-2 text-[11px] text-neutral-500">Status load ho raha hai…</p>;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap gap-1" aria-label="Integration status">
+      {CHIP_LABELS.map(([key, label]) => {
+        const entry = status.integrations[key];
+        if (!entry) return null;
+        const on = entry.status === 'available';
+        return (
+          <span key={key} title={entry.detail}
+            className={`rounded-full border px-2 py-0.5 text-[10px] ${
+              on
+                ? 'border-emerald-700 text-emerald-300'
+                : 'border-neutral-700 text-neutral-400'}`}>
+            {label}: {on ? 'on' : entry.status.replace('_', ' ')}
+          </span>
+        );
+      })}
     </div>
   );
 }

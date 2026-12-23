@@ -15,8 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # 325 on main 2ace765; +1 batch-export jobs (infra), +8 upload-resume
-# (5 chunked-upload, 2 processing-status, 1 retry-processing).
-EXPECTED_ROUTE_COUNT = 334
+# (5 chunked-upload, 2 processing-status, 1 retry-processing),
+# +1 perception status (perception), +1 integrations status
+# (docs-external) = 336. count_routes is recursive (leaf routes).
 
 
 def count_routes(routes) -> int:
