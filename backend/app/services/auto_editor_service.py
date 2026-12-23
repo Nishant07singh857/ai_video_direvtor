@@ -41,6 +41,7 @@ from app.core.timeline import TIMELINE_SCHEMA, normalize_timeline, validate_time
 from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus, User
 from app.models.analysis import TranscriptSegment, VideoShot
 from app.models.perception import PerceptionEvent
+from app.services import editing_rulebook as rb
 
 PARSER_SCOPE = (
     "LLM off: deterministic Hinglish/English parser samajhta hai duration, "
@@ -343,6 +344,10 @@ async def build_auto_edit(
         if template.get("three_d"):
             intent["transition_style"] = intent["transition_style"] or "cube_flip"
 
+    genre = rb.genre_for(intent["mood"],
+                         (template or {}).get("group"),
+                         (template or {}).get("category"))
+    genre_profile = rb.profile(genre)
     asset_ids = [a.id for a in visual]
     shots = list((await db.execute(select(VideoShot).where(
         VideoShot.media_asset_id.in_(asset_ids)).order_by(
@@ -406,9 +411,6 @@ async def build_auto_edit(
     total_source = sum(max(s["source_end"] - s["source_start"], 0.5) for s in segments)
     target = intent["duration_seconds"] or min(30.0, max(8.0, total_source))
     target = max(3.0, min(float(target), 3600.0))
-    clip_len = {"fast": 2.5, "normal": 4.0, "slow": 6.0}[intent["pace"]]
-    n_clips = max(1, min(40, round(target / clip_len)))
-    per_clip = target / n_clips
     speed = float(intent["speed"] or 1.0)
     # Timeline seconds the real footage can honestly fill at this speed.
     effective_total = total_source / speed
@@ -432,19 +434,33 @@ async def build_auto_edit(
                            key=lambda seg: (seg["asset_index"], seg["source_start"]))
         seg_lens = [max(seg["source_end"] - seg["source_start"], 0.1)
                     for seg in ordered]
+        climax_i = (round(0.75 * (len(ordered) - 1))
+                    if len(ordered) > 2 else -1)
         if target >= effective_total:
             durations = [length / speed for length in seg_lens]
         else:
             # Proportional scale, compensating transition overlap so the
             # final duration lands on target (capped at full footage).
             k = target / total_source
+            roles_lf = [("hook" if i == 0 else
+                         "resolution" if i == len(ordered) - 1 else
+                         "climax" if i == climax_i else "scene")
+                        for i in range(len(ordered))]
             for _ in range(5):
                 durs = [length * k for length in seg_lens]
-                overlap = sum(min(0.5, 0.4 * d) for d in durs[:-1])
+                overlap, cursor_lf = 0.0, 0.0
+                for i, d in enumerate(durs[:-1]):
+                    trans = rb.transition_for(
+                        i, len(durs), role=roles_lf[i],
+                        next_role=roles_lf[i + 1], genre=genre,
+                        explicit_style=intent["transition_style"],
+                        timeline_time=cursor_lf)
+                    tdur = min(float(trans["duration"]), 0.45 * d)
+                    overlap += tdur
+                    cursor_lf += d - tdur
                 k = min((target + overlap) / total_source, 1.0 / speed)
             durations = [length * k for length in seg_lens]
         n = len(ordered)
-        climax_i = round(0.75 * (n - 1)) if n > 2 else -1
         for i, (seg, dur) in enumerate(zip(ordered, durations)):
             role = ("hook" if i == 0 else
                     "resolution" if i == n - 1 else
@@ -455,7 +471,7 @@ async def build_auto_edit(
                 "role": role, "beat": None,
                 "reason": (f"Long-form chronological storyline: clip {i + 1}/{n} "
                            f"asli kram me — {seg['asset'].original_filename}"),
-                "text_overlay": None,
+                "text_overlay": None, "labels": seg["labels"],
             })
         decisions.append({"time": 0.0, "decision":
                           f"Long-form mode: {n} segment ek-ek baar, chronological "
@@ -475,40 +491,83 @@ async def build_auto_edit(
                 "asset": a, "source_start": c["source_start"],
                 "duration": c["duration_seconds"], "role": c["role"],
                 "reason": c["reason"] or "LLM planner ne chuna",
-                "text_overlay": c["text_overlay"],
+                "text_overlay": c["text_overlay"], "labels": "",
             })
         decisions.append({"time": 0.0, "decision":
                           "LLM planner ne storyline plan banaya (asset ids validate hue)"})
     else:
         beats = intent["beats"] or [instruction.lower()]
+        # Rulebook hook: 0-0.5 strongest visual, 0.5-1.5 context,
+        # 1.5-3 promise (hard cuts), phir pacing-curve scenes
+        # (rapid->settle->accelerate->held->snap).
+        hook_durs = rb.hook_durations(target)
+        remaining = max(0.0, target - sum(hook_durs))
+        clip_len_genre = genre_profile["clip_len"] * (
+            0.7 if intent["pace"] == "fast" else
+            1.4 if intent["pace"] == "slow" else 1.0)
+        n_scenes = (max(1, round(remaining / clip_len_genre))
+                    if remaining > 0.5 else 0)
+        n_scenes = min(n_scenes, 37)
+        scene_durs = rb.pacing_durations(n_scenes, remaining, genre) \
+            if n_scenes else []
+        durations = hook_durs + scene_durs
+        roles = ["hook", "context", "promise"][:len(hook_durs)]
+        for i in range(n_scenes):
+            roles.append(
+                "resolution" if i == n_scenes - 1 and n_scenes > 1 else
+                "climax" if i == n_scenes - 2 and n_scenes > 2 else "scene")
         used: set[int] = set()
-        for i in range(n_clips):
-            beat = beats[min(i * len(beats) // n_clips, len(beats) - 1)]
-            ranked = sorted(range(len(segments)),
-                            key=lambda j: seg_score(segments[j], beat), reverse=True)
-            pick = next((j for j in ranked if j not in used), ranked[0])
-            if pick in used:
+        use_counts: dict[int, int] = {}
+        reuse_offset: dict[int, float] = {}
+        for i, (dur, role) in enumerate(zip(durations, roles)):
+            beat = beats[min(i * len(beats) // max(len(durations), 1),
+                             len(beats) - 1)]
+            if i == 0:
+                # Strongest visual first, beat order baad me.
+                ranked = sorted(range(len(segments)),
+                                key=lambda j: seg_score(
+                                    segments[j], " ".join(beats)),
+                                reverse=True)
+            else:
+                ranked = sorted(range(len(segments)),
+                                key=lambda j: seg_score(segments[j], beat),
+                                reverse=True)
+            pick = next((j for j in ranked if j not in used),
+                        min(ranked, key=lambda j: use_counts.get(j, 0)))
+            if pick in used and "assets kam hain, kuch shot dobara use hue" \
+                    not in warnings:
                 warnings.append("assets kam hain, kuch shot dobara use hue")
             used.add(pick)
+            use_counts[pick] = use_counts.get(pick, 0) + 1
             seg = segments[pick]
-            role = ("hook" if i == 0 else
-                    "resolution" if i == n_clips - 1 and n_clips > 2 else
-                    "climax" if i == n_clips - 2 and n_clips > 3 else "scene")
+            # Reused segment aage se lo (variety + J-cut ke liye head
+            # material), segment end ke andar clamp karke.
+            offset = reuse_offset.get(pick, 0.0)
+            src_start = min(seg["source_start"] + offset,
+                            max(seg["source_start"],
+                                seg["source_end"] - dur * speed))
+            reuse_offset[pick] = offset + dur * speed
             plan_clips.append({
-                "asset": seg["asset"], "source_start": seg["source_start"],
-                "source_end": seg["source_end"], "duration": per_clip,
+                "asset": seg["asset"], "source_start": src_start,
+                "source_end": seg["source_end"], "duration": dur,
                 "role": role, "beat": beat,
-                "reason": (f"{'Sabse strong moment pehle (hook)' if i == 0 else 'Storyline beat ke hisaab se chuna'}: "
+                "labels": seg["labels"],
+                "reason": (f"{'Sabse strong visual pehle 0.5s (hook)' if i == 0 else 'Rulebook pacing/beat ke hisaab se chuna'}: "
                            f"{seg['asset'].original_filename}"),
                 "text_overlay": None,
             })
+        decisions.append({"time": 0.0, "decision":
+                          f"Rulebook hook 0-0.5s strongest, 0.5-1.5s context, "
+                          f"1.5-3s promise (hard cuts); pacing curve "
+                          f"rapid->settle->accelerate->held->snap; genre {genre}, "
+                          f"visual change har {genre_profile['visual_change_min']:g}-"
+                          f"{genre_profile['visual_change_max']:g}s"})
 
     aspect = intent["aspect_ratio"] or (
         "9:16" if any((a.height or 0) > (a.width or 0) for a in visual) else "16:9")
     width, height = ASPECTS[aspect]
-    grade = _COLOR_GRADES.get(intent["color_style"] or intent["mood"] or "", {})
-    transition_type = intent["transition_style"] or (
-        "fade" if intent["pace"] == "slow" else "dissolve")
+    grade = (_COLOR_GRADES.get(intent["color_style"] or intent["mood"] or "")
+             or rb.color_mood(genre, intent["mood"])["grade"])
     clips: list[dict[str, Any]] = []
     graphics: list[dict[str, Any]] = []
     cursor = 0.0
@@ -533,6 +592,27 @@ async def build_auto_edit(
             props["speed"] = speed
         if grade:
             props["color_grading"] = grade
+        punch = rb.punch_in_for(i, genre=genre, role=pc["role"])
+        if punch and a.media_type == MediaType.VIDEO:
+            props["punch_in"] = punch
+        ramp = rb.speed_ramp_for(pc["role"], genre) if speed == 1.0 else None
+        if ramp and (not a.audio_codec or genre in ("kids", "energetic")):
+            # Source span shrinks so ramp output == timeline duration:
+            # out = src * sum(segment_fraction / segment_speed).
+            factor = sum(f / v for f, v in zip(
+                ramp["segments"], (ramp["start"], ramp["mid"], ramp["end"])))
+            need = dur / factor
+            avail = src_dur
+            if pc.get("source_end") is not None:
+                avail = min(avail, max(0.1, float(pc["source_end"]) - src_start))
+            if avail >= need:
+                src_dur = need
+                props["speed_ramp"] = ramp
+        if pc["role"] == "scene" and i % 2 == 0:
+            props["broll"] = {"candidate": True,
+                              **rb.broll_cadence(genre)}
+        props["visual_change_deadline"] = round(
+            cursor + genre_profile["visual_change_max"], 3)
         if a.media_type == MediaType.IMAGE:
             if intent["three_d"]:
                 props["ken_burns"] = {
@@ -542,7 +622,8 @@ async def build_auto_edit(
                 }
                 props["effects"] = [{"type": "PARALLAX_3D", "intensity": 0.6}]
             else:
-                props["ken_burns"] = {"zoom_start": 1.0, "zoom_end": 1.15}
+                props["ken_burns"] = {"zoom_start": 1.0,
+                                     "zoom_end": 1.25 if punch else 1.15}
         elif intent["three_d"]:
             props["effects"] = [{"type": "PERSPECTIVE_TILT", "intensity": 0.5}]
         # Subject-aware crop centre from perception bbox when available.
@@ -553,8 +634,17 @@ async def build_auto_edit(
             props["smart_crop"] = {"enabled": True,
                                    "center_x": max(0.1, min(0.9, cx))}
         if i < len(plan_clips) - 1:
-            tdur = min(0.5, 0.4 * dur)
-            props["transition"] = {"type": transition_type, "duration": round(tdur, 3)}
+            nxt = plan_clips[i + 1]
+            match = rb.match_cut_score(
+                f"{a.original_filename} {pc.get('labels') or ''}",
+                f"{nxt['asset'].original_filename} {nxt.get('labels') or ''}"
+            ) >= 0.5 and pc["role"] not in ("hook", "context", "promise")
+            trans = rb.transition_for(
+                i, len(plan_clips), role=pc["role"], next_role=nxt["role"],
+                genre=genre, explicit_style=intent["transition_style"],
+                timeline_time=cursor, match_cut=match)
+            tdur = min(float(trans["duration"]), 0.45 * dur)
+            props["transition"] = {**trans, "duration": round(tdur, 3)}
         else:
             tdur = 0.0
         text = pc.get("text_overlay")
@@ -567,16 +657,19 @@ async def build_auto_edit(
             if slot_text and not text:
                 text = slot_text
         if text:
+            tp = rb.text_plan(text, genre=genre, role=pc["role"],
+                              calm=intent["pace"] == "slow")
             graphics.append({
                 "id": str(uuid.uuid4()),
                 "layer_type": "lower_third" if i else "text",
-                "content": text, "start_time": round(cursor, 3),
+                "content": tp["text"], "start_time": round(cursor, 3),
                 "duration": round(dur, 3),
-                "font_size": 64 if i == 0 else 48,
+                "font_size": tp["font_size"],
                 "font_color": "#FFFFFF", "font_family": "Arial",
-                "position_x": 0.5, "position_y": 0.16 if i == 0 else 0.85,
+                "position_x": 0.5, "position_y": tp["position_y"],
                 "background_color": "#000000AA" if i else None,
                 "opacity": 1.0,
+                "animation": tp["animation"],
                 "text_style": "3d" if intent["three_d"] else "flat",
             })
             decisions.append({"time": round(cursor, 2),
@@ -617,18 +710,26 @@ async def build_auto_edit(
                 if t.media_asset_id != pc["asset"].id:
                     continue
                 if clip["source_start"] <= t.start_time < clip["source_end"]:
-                    graphics.append({
-                        "id": str(uuid.uuid4()), "layer_type": "subtitle",
-                        "content": t.text,
-                        "start_time": round(clip["timeline_start"] +
-                                            (t.start_time - clip["source_start"]) / speed, 3),
-                        "duration": round(max(0.5, (t.end_time - t.start_time) / speed), 3),
-                        "font_size": 40, "font_color": "#FFFFFF",
-                        "font_family": "Arial", "position_x": 0.5,
-                        "position_y": 0.9, "background_color": "#000000AA",
-                        "opacity": 1.0, "text_style": "flat",
-                    })
-                    added += 1
+                    chunks = rb.caption_chunks(t.text, genre) or [t.text]
+                    span = max(0.5, (t.end_time - t.start_time) / speed)
+                    base = clip["timeline_start"] + \
+                        (t.start_time - clip["source_start"]) / speed
+                    for ci, chunk in enumerate(chunks):
+                        graphics.append({
+                            "id": str(uuid.uuid4()), "layer_type": "subtitle",
+                            "content": chunk,
+                            "start_time": round(base + span * ci / len(chunks), 3),
+                            "duration": round(span / len(chunks), 3),
+                            "font_size": 44 if genre == "kids" else 40,
+                            "font_color": "#FFFFFF",
+                            "font_family": "Arial", "position_x": 0.5,
+                            "position_y": 0.9, "background_color": "#000000AA",
+                            "opacity": 1.0, "text_style": "flat",
+                            "animation": {"type": "pop", "duration": 0.2}
+                            if genre == "kids" else
+                            {"type": "fade", "duration": 0.3},
+                        })
+                        added += 1
         if added:
             decisions.append({"time": 0.0, "decision": f"{added} caption lagaye (transcript se)"})
         else:
@@ -637,28 +738,67 @@ async def build_auto_edit(
 
     tracks: list[dict[str, Any]] = [{
         "id": "video-1", "type": "video", "track_index": 0, "clips": clips}]
-    # Original video audio as primary track (compiler mixes explicit
-    # audio tracks only), music asset ducked underneath.
+    # Rulebook audio: J-cut (agli awaaz ~0.5s pehle) / L-cut (pichli
+    # awaaz carry), music duck ~14dB + swell gaps + silence-before-climax,
+    # synthesized SFX (labelled) ek idea par ek.
+    climax_clip = next((c for c in clips
+                        if c["properties"].get("role") == "climax"), None)
+    climax_time = climax_clip["timeline_start"] if climax_clip else None
+    has_voice = any(pc["asset"].media_type == MediaType.VIDEO
+                    and pc["asset"].audio_codec for pc in plan_clips)
+    audio_plan = rb.audio_plan(genre, has_voice=has_voice,
+                               total_seconds=total_duration,
+                               climax_time=climax_time)
     audio_clips = []
-    for clip, pc in zip(clips, plan_clips):
+    for idx, (clip, pc) in enumerate(zip(clips, plan_clips)):
         a = pc["asset"]
         if a.media_type == MediaType.VIDEO and a.audio_codec:
+            src_start, src_end = clip["source_start"], clip["source_end"]
+            tl_start, tl_dur = clip["timeline_start"], clip["timeline_duration"]
+            jl_props: dict[str, Any] = {}
+            if idx > 0:
+                jl = rb.jl_cut_for(plan_clips[idx - 1]["role"], pc["role"],
+                                   genre)
+                if jl["kind"] == "j_cut":
+                    lead = min(jl["offset_seconds"], tl_start, src_start)
+                    if lead > 0.05:
+                        src_start -= lead
+                        tl_start -= lead
+                        tl_dur += lead
+                        jl_props["jl_cut_in"] = {**jl, "applied_seconds":
+                                               round(lead, 3)}
+            if idx < len(plan_clips) - 1:
+                jl = rb.jl_cut_for(pc["role"], plan_clips[idx + 1]["role"],
+                                   genre)
+                if jl["kind"] == "l_cut":
+                    room = (float(a.duration) - src_end) if a.duration else 0.0
+                    carry = min(jl["offset_seconds"], max(0.0, room))
+                    if carry > 0.05:
+                        src_end += carry
+                        tl_dur += carry
+                        jl_props["jl_cut_out"] = {**jl, "applied_seconds":
+                                               round(carry, 3)}
             audio_clips.append({
                 "id": str(uuid.uuid4()), "type": "audio",
                 "source": {"media_asset_id": str(a.id), "storage_key": a.storage_key},
-                "source_start": clip["source_start"],
-                "source_end": clip["source_end"],
-                "source_duration": clip["source_duration"],
-                "timeline_start": clip["timeline_start"],
-                "timeline_duration": clip["timeline_duration"],
-                "timeline_end": clip["timeline_end"],
+                "source_start": round(src_start, 3),
+                "source_end": round(src_end, 3),
+                "source_duration": round(src_end - src_start, 3),
+                "timeline_start": round(tl_start, 3),
+                "timeline_duration": round(tl_dur, 3),
+                "timeline_end": round(tl_start + tl_dur, 3),
                 "sequence_order": clip["sequence_order"],
                 "properties": {"role": "primary", "volume": 1.0,
                                "fade_in": 0.1, "fade_out": 0.2,
+                               **jl_props,
                                **({"speed": speed} if speed != 1.0 else {})},
             })
     if audio_assets:
         m = audio_assets[0]
+        voice_spans = [(c["timeline_start"], c["timeline_end"])
+                       for c in audio_clips]
+        envelope = rb.music_volume_envelope(audio_plan, total_duration,
+                                            voice_spans)
         audio_clips.append({
             "id": str(uuid.uuid4()), "type": "audio",
             "source": {"media_asset_id": str(m.id), "storage_key": m.storage_key},
@@ -668,15 +808,53 @@ async def build_auto_edit(
             "timeline_duration": round(total_duration, 3),
             "timeline_end": round(total_duration, 3),
             "sequence_order": 99,
-            "properties": {"role": "background_music", "volume": 0.18,
-                           "fade_in": 0.5, "fade_out": 1.0},
+            "properties": {"role": "background_music", "volume": 1.0,
+                           "fade_in": 0.5, "fade_out": 1.0,
+                           "volume_envelope": envelope,
+                           "duck_db": audio_plan["duck_db"],
+                           "music_bpm_range": audio_plan["music_bpm_range"]},
         })
         decisions.append({"time": 0.0, "decision":
                           f"Background music {m.original_filename} awaaz ke neeche "
-                          "duck karke lagaya (volume 0.18)"})
+                          f"~{audio_plan['duck_db']:g}dB duck, gaps me swell, "
+                          f"tempo {audio_plan['music_bpm_range'][0]}-"
+                          f"{audio_plan['music_bpm_range'][1]} BPM genre ke hisaab se"})
     elif intent["music_requested"]:
         warnings.append("music manga gaya par koi audio file upload nahi hai; "
                         "music file daalo to lag jayega (fake music nahi lagaya)")
+    # Synthesized SFX cues -> real labelled audio assets/clips.
+    sfx_cues = rb.sfx_plan(
+        [c["timeline_start"] for c in clips[1:]],
+        text_times=[g["start_time"] for g in graphics
+                    if g["layer_type"] in ("text", "lower_third")],
+        reveal_time=climax_time, genre=genre,
+        total_seconds=total_duration)
+    if sfx_cues:
+        from app.services.sfx_assets import (
+            ensure_synth_sfx_assets, sfx_timeline_clips,
+        )
+        sfx_assets = await ensure_synth_sfx_assets(
+            db, project.id, [c["kind"] for c in sfx_cues])
+        sfx_clips = sfx_timeline_clips(sfx_cues, sfx_assets)
+        audio_clips.extend(sfx_clips)
+        if len(sfx_clips) < len(sfx_cues):
+            warnings.append("kuch synthesized SFX storage me nahi likhe "
+                            "gaye; wo cues timeline me nahi lage")
+        decisions.append({"time": 0.0, "decision":
+                          f"{len(sfx_clips)} synthesized SFX lagaye "
+                          "(numpy se bane, labelled; library SFX nahi) — "
+                          "whoosh cut se pehle, impact reveal par, pop text par"})
+    if audio_plan["silence_before_climax"]:
+        decisions.append({"time": audio_plan["silence_before_climax"]["start"],
+                          "decision": "Climax se pehle music drop/silence "
+                                      "— reveal bada lagega"})
+    cover_frame = rb.cover_frame_plan(clips, intent["title"])
+    if cover_frame:
+        decisions.append({"time": cover_frame["timestamp_seconds"],
+                          "decision": f"Cover frame peak moment "
+                                      f"{cover_frame['timestamp_seconds']}s par"
+                                      + (f", hook text {cover_frame['hook_text']!r}"
+                                         if cover_frame["hook_text"] else "")})
     if audio_clips:
         tracks.append({"id": "audio-1", "type": "audio", "track_index": 1,
                        "clips": audio_clips})
@@ -694,7 +872,7 @@ async def build_auto_edit(
             })
     decisions.extend([
         {"time": 0.0, "decision": f"Size {aspect} ({width}x{height}) rakha"},
-        {"time": 0.0, "decision": f"Pace {intent['pace']}, transition {transition_type}"},
+        {"time": 0.0, "decision": f"Pace {intent['pace']}, genre {genre}, transitions rulebook se (hook hard cut, climax zoom, end fade)"},
         {"time": 0.0, "decision": "Awaaz normalize (loudnorm) on"},
     ])
     if grade:
@@ -712,7 +890,11 @@ async def build_auto_edit(
         "duration": round(total_duration, 3),
         "total_duration": round(total_duration, 3),
         "tracks": tracks, "graphics_layers": graphics,
-        "audio_settings": {"master_volume": 1.0, "normalize": True, "ducking": True},
+        "audio_settings": {"master_volume": 1.0, "normalize": True,
+                           "ducking": True, "duck_db": audio_plan["duck_db"],
+                           "music_bpm_range": audio_plan["music_bpm_range"],
+                           "silence_before_climax":
+                           audio_plan["silence_before_climax"]},
         "metadata": {"director": {
             "mode": f"auto_pro_editor:{mode}",
             "instruction": instruction,
@@ -721,6 +903,9 @@ async def build_auto_edit(
             "long_form": long_form,
             "target_seconds": target,
             "total_source_seconds": round(total_source, 3),
+            "genre": genre, "rulebook": rb.rulebook_summary(genre),
+            "audio_plan": audio_plan, "sfx_cues": sfx_cues,
+            "cover_frame": cover_frame,
             "decisions": decisions, "missing_requests": missing,
         }},
     }
@@ -756,5 +941,7 @@ async def build_auto_edit(
         "missing_requests": missing,
         "warnings": warnings,
         "template_slug": template_slug,
+        "genre": genre, "audio_plan": audio_plan,
+        "sfx_cues": sfx_cues, "cover_frame": cover_frame,
         "timeline": timeline_json,
     }

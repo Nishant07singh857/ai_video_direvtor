@@ -41,6 +41,7 @@ from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus,
 from app.models.analysis import VideoShot
 from app.models.perception import PerceptionEvent
 from app.models.template import VideoTemplate
+from app.services import editing_rulebook as rb
 
 BEAT_DETECTION_LIMIT = (
     "beatmap is shot-boundary (cut) timing from shot detection, not music "
@@ -719,9 +720,17 @@ async def generate_timeline_from_template(
             ))
         if effects:
             props["effects"] = effects
+        if slot.get("punch_in") and asset.media_type == MediaType.VIDEO:
+            props["punch_in"] = slot["punch_in"]
+        if slot.get("speed_ramp") and not asset.audio_codec:
+            props["speed_ramp"] = slot["speed_ramp"]
+        if slot.get("genre"):
+            props["genre"] = slot["genre"]
         if asset.media_type == MediaType.IMAGE:
             # Compiler zoompans still images; ken_burns props drive it.
-            props["ken_burns"] = {"zoom_start": 1.0, "zoom_end": 1.15}
+            props["ken_burns"] = {"zoom_start": 1.0,
+                                  "zoom_end": 1.25 if slot.get("punch_in")
+                                  else 1.15}
         if i < len(transitions) and transitions[i] is not None:
             props["transition"] = transitions[i]
 
@@ -730,19 +739,23 @@ async def generate_timeline_from_template(
             text = slot.get("text_placeholder")
         if text:
             props["text_overlay"] = {"text": text, "slot_index": idx}
+            tp = slot.get("text_plan") or rb.text_plan(
+                text, genre=slot.get("genre") or "general",
+                role=slot.get("role") or "scene")
             graphics_layers.append({
                 "id": str(uuid.uuid4()),
                 "layer_type": "text",
                 "content": text,
                 "start_time": round(cursor, 3),
                 "duration": round(dur, 3),
-                "font_size": 48,
+                "font_size": tp["font_size"],
                 "font_color": "#FFFFFF",
                 "font_family": "Arial",
                 "position_x": 0.5,
-                "position_y": 0.85,
+                "position_y": tp["position_y"],
                 "background_color": None,
                 "opacity": 1.0,
+                "animation": tp["animation"],
             })
         elif slot.get("text_placeholder"):
             warnings.append(
@@ -837,6 +850,50 @@ async def generate_timeline_from_template(
             warnings.append(
                 "template audio asset is not in this project; skipped"
             )
+
+    # Rulebook: music duck gain + synthesized SFX (labelled) per slot cue.
+    genre = (global_effects.get("genre")
+             or (slots[0].get("genre") if slots else None) or "general")
+    duck_db = float(global_effects.get("duck_db")
+                    or rb.profile(genre)["duck_db"])
+    for track in timeline_json["tracks"]:
+        for clip in track["clips"]:
+            if clip["properties"].get("role") == "background_music":
+                clip["properties"]["volume"] = rb.duck_gain(duck_db)
+                clip["properties"]["duck_db"] = duck_db
+                clip["properties"]["music_bpm_range"] = \
+                    global_effects.get("music_bpm_range") or \
+                    list(rb.profile(genre)["bpm"])
+    climax_start = next((c["timeline_start"] for c in clips
+                         if c["properties"].get("role") == "climax"), None)
+    sfx_cues = rb.sfx_plan(
+        [c["timeline_start"] for c in clips[1:]],
+        text_times=[g["start_time"] for g in graphics_layers],
+        reveal_time=climax_start, genre=genre,
+        total_seconds=total_duration)
+    if sfx_cues:
+        from app.services.sfx_assets import (
+            ensure_synth_sfx_assets, sfx_timeline_clips,
+        )
+        sfx_assets = await ensure_synth_sfx_assets(
+            db, project.id, [c["kind"] for c in sfx_cues])
+        sfx_clips = sfx_timeline_clips(sfx_cues, sfx_assets)
+        if sfx_clips:
+            timeline_json["tracks"].append({
+                "id": "sfx-1", "type": "audio", "track_index": 2,
+                "clips": sfx_clips})
+        if len(sfx_clips) < len(sfx_cues):
+            warnings.append("kuch synthesized SFX storage me nahi likhe gaye")
+    timeline_json["audio_settings"] = {
+        "master_volume": 1.0, "normalize": True, "ducking": True,
+        "duck_db": duck_db,
+        "music_bpm_range": list(rb.profile(genre)["bpm"])}
+    timeline_json["metadata"]["director"].update({
+        "genre": genre, "rulebook": rb.rulebook_summary(genre),
+        "sfx_cues": sfx_cues,
+        "cover_frame": rb.cover_frame_plan(
+            clips, graphics_layers[0]["content"] if graphics_layers else None),
+    })
 
     timeline_json = normalize_timeline(timeline_json)
     errors = validate_timeline(timeline_json)

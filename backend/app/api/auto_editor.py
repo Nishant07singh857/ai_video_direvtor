@@ -28,6 +28,7 @@ from app.models import User
 from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
 )
+from app.services.editing_rulebook import rulebook_summary
 from app.services.template_catalog_service import catalog_count
 
 router = APIRouter()
@@ -53,6 +54,7 @@ async def auto_editor_capabilities(
         "perception_enabled": bool(settings.PERCEPTION_ENABLED),
         "transcription_enabled": bool(settings.TRANSCRIPTION_ENABLED),
         "template_catalog_count": catalog_count(),
+        "editing_rulebook": rulebook_summary(),
         "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
                             "cube_flip", "page_turn", "perspective_zoom",
                             "3d_text"],
