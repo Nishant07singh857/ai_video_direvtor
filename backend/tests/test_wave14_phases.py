@@ -163,7 +163,13 @@ async def test_phase30_orgs_teams_and_project_acl_roles(
 
 
 @pytest.mark.asyncio
-async def test_phase43_scalability_and_concurrent_load_benchmark(client, auth_headers):
+async def test_phase43_scalability_and_concurrent_load_benchmark(
+    client, auth_headers, db_session, test_user
+):
+    # Admin endpoints are superuser-gated; elevate the test user.
+    test_user.is_superuser = True
+    db_session.add(test_user)
+    await db_session.commit()
     bench = await client.get("/api/v1/admin/system/benchmark", headers=auth_headers)
     assert bench.status_code == 200, bench.text
     b_data = bench.json()
@@ -192,7 +198,9 @@ async def test_phase43_scalability_and_concurrent_load_benchmark(client, auth_he
 
 
 @pytest.mark.asyncio
-async def test_phase47_separated_celery_queues_and_compose_topology(client, auth_headers):
+async def test_phase47_separated_celery_queues_and_compose_topology(
+    client, auth_headers, db_session, test_user
+):
     from app.workers import WORKER_QUEUE_TOPOLOGY, celery_app
 
     assert {"render_gpu", "ai_analysis", "maintenance"}.issubset(set(WORKER_QUEUE_TOPOLOGY.keys()))
@@ -201,6 +209,10 @@ async def test_phase47_separated_celery_queues_and_compose_topology(client, auth
     assert routes["app.workers.ai_tasks.analyze_media_ai_job"]["queue"] == "ai_analysis"
     assert routes["app.workers.render_tasks.cleanup_old_renders"]["queue"] == "maintenance"
 
+    # Admin endpoints are superuser-gated; elevate the test user.
+    test_user.is_superuser = True
+    db_session.add(test_user)
+    await db_session.commit()
     q_resp = await client.get("/api/v1/admin/system/queues", headers=auth_headers)
     assert q_resp.status_code == 200
     assert "render_gpu" in q_resp.json()["queues"]
@@ -216,7 +228,9 @@ async def test_phase47_separated_celery_queues_and_compose_topology(client, auth
 
 
 @pytest.mark.asyncio
-async def test_phase48_deployment_readiness_probes_and_dockerfiles(client, auth_headers):
+async def test_phase48_deployment_readiness_probes_and_dockerfiles(
+    client, auth_headers, db_session, test_user
+):
     live = await client.get("/api/v1/health/live")
     assert live.status_code == 200
     assert live.json()["status"] == "alive"
@@ -228,6 +242,10 @@ async def test_phase48_deployment_readiness_probes_and_dockerfiles(client, auth_
     assert r_data["checks"]["database"] is True
     assert r_data["checks"]["storage"] is True
 
+    # Admin endpoints are superuser-gated; elevate the test user.
+    test_user.is_superuser = True
+    db_session.add(test_user)
+    await db_session.commit()
     dep = await client.get("/api/v1/admin/system/deployment-check", headers=auth_headers)
     assert dep.status_code == 200
     assert "checks" in dep.json()

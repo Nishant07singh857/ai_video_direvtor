@@ -47,13 +47,13 @@ export function ScriptToVideoPanel() {
       {error && <p className="text-red-400 text-xs">{error}</p>}
 
       <textarea value={script} onChange={e => setScript(e.target.value)}
-        placeholder="Paste your script here…&#10;&#10;1. Opening wide shot of the city skyline&#10;2. Close up on the protagonist's face&#10;3. INT. Coffee shop - medium shot"
+        aria-label="Script" placeholder="Paste your script here…&#10;&#10;1. Opening wide shot of the city skyline&#10;2. Close up on the protagonist's face&#10;3. INT. Coffee shop - medium shot"
         rows={6}
         className="w-full bg-gray-800 border border-gray-600 rounded px-3 py-2 text-xs resize-y font-mono" />
 
       <div className="flex items-center gap-2">
         <label className="text-xs text-gray-400 shrink-0">FPS:</label>
-        <select value={fps} onChange={e => setFps(Number(e.target.value))}
+        <select aria-label="FPS" value={fps} onChange={e => setFps(Number(e.target.value))}
           className="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs">
           {[24, 25, 30, 60].map(f => <option key={f}>{f}</option>)}
         </select>
@@ -85,7 +85,7 @@ export function ScriptToVideoPanel() {
             {segments.map((s, i) => (
               <div key={i} className="bg-gray-800 rounded p-2 text-xs space-y-0.5">
                 <div className="flex items-center gap-2">
-                  <span className="text-gray-500">#{i + 1}</span>
+                  <span className="text-gray-400">#{i + 1}</span>
                   <span className={`px-1.5 rounded text-white text-xs ${SHOT_COLORS[s.shot_type] ?? 'bg-gray-600'}`}>{s.shot_type}</span>
                   <span className="text-gray-400 ml-auto">{fmtDur(s.estimated_duration)}</span>
                 </div>

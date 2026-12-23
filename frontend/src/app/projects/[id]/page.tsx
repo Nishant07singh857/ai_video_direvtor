@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import {
   AlertCircle, ArrowLeft, Check, ChevronDown, Clapperboard, Film, FolderOpen,
   Layers3, Loader2, MonitorPlay, Plus, RefreshCw, Scissors, Share2, Sparkles, Subtitles, Upload,
@@ -10,7 +11,6 @@ import {
 } from 'lucide-react';
 import { StoryCandidateSummary, aiDirectorApi, generateSubtitles, getSubtitles, mediaApi, multicamApi, projectsApi, renderingApi, templateApi } from '@/lib/api';
 import { Timeline } from '@/components/timeline';
-import { RenderJobList } from '@/components/rendering/RenderJobList';
 import { useProjectStore } from '@/lib/store';
 import { MediaAsset, Project, RenderPreset } from '@/types';
 import {
@@ -18,44 +18,59 @@ import {
   errorMessage, isConflict, reconcileTracks, timecode, toTracks,
 } from '@/lib/editor';
 
-import { SemanticSearchPanel } from '@/components/search/SemanticSearchPanel';
 import { NLCommandBar } from '@/components/editor/NLCommandBar';
-import { AngleViewer } from '@/components/multicam/AngleViewer';
-import { HistoryPanel } from '@/components/project/HistoryPanel';
-import { ExportModal } from '@/components/rendering/ExportModal';
-import { AICriticPanel } from '@/components/ai/AICriticPanel';
-import { SmartCutPanel } from '@/components/editing/SmartCutPanel';
-import { LumetriPanel } from '@/components/color/LumetriPanel';
 import { useTimelineStore } from '@/store/timelineStore';
-import { SpeedRampPanel } from '@/components/editing/SpeedRampPanel';
-import { BatchExportPanel } from '@/components/rendering/BatchExportPanel';
-import { ChaptersPanel } from '@/components/editing/ChaptersPanel';
-import { ThumbnailPanel } from '@/components/rendering/ThumbnailPanel';
-import { TitleCardsPanel } from '@/components/graphics/TitleCardsPanel';
-import { MotionTrackingPanel } from '@/components/effects/MotionTrackingPanel';
-import { ScriptToVideoPanel } from '@/components/editing/ScriptToVideoPanel';
-import { VoiceDubbingPanel } from '@/components/audio/VoiceDubbingPanel';
-import { ContentCalendarPanel } from '@/components/project/ContentCalendarPanel';
-import { PluginManagerPanel } from '@/components/project/PluginManagerPanel';
-import { BRollSuggesterPanel } from '@/components/ai/BRollSuggesterPanel';
-import { AIMemoryPanel } from '@/components/ai/AIMemoryPanel';
-import { ErrorLearningPanel } from '@/components/ai/ErrorLearningPanel';
-import { SocialAIPanel } from '@/components/ai/SocialAIPanel';
-import { BillingPanel } from '@/components/project/BillingPanel';
-import { TranscriptPanel } from '@/components/transcript/TranscriptPanel';
-import { TransformPanel } from '@/components/compositing/TransformPanel';
-import { EffectsPanel } from '@/components/effects/EffectsPanel';
-import { EssentialGraphicsPanel } from '@/components/graphics/EssentialGraphicsPanel';
-import { AudioMixer } from '@/components/audio/AudioMixer';
-import { CommentPanel } from '@/components/review/CommentPanel';
-import { ShareModal } from '@/components/review/ShareModal';
+
+// Inspector/bin panels and modals are only rendered behind a tab, bin mode,
+// or button, so they are code-split out of the editor's first load instead
+// of shipping all ~35 panels to every project open.
+
+function PanelLoading() {
+  return (
+    <div role="status" className="director-empty">
+      <Loader2 size={22} className="animate-spin" />
+      <strong>Loading panel…</strong>
+    </div>
+  );
+}
+
+const SemanticSearchPanel = dynamic(() => import('@/components/search/SemanticSearchPanel').then((m) => m.SemanticSearchPanel), { loading: PanelLoading });
+const AngleViewer = dynamic(() => import('@/components/multicam/AngleViewer').then((m) => m.AngleViewer), { loading: PanelLoading });
+const HistoryPanel = dynamic(() => import('@/components/project/HistoryPanel').then((m) => m.HistoryPanel), { loading: PanelLoading });
+const ExportModal = dynamic(() => import('@/components/rendering/ExportModal').then((m) => m.ExportModal), { loading: () => null });
+const AICriticPanel = dynamic(() => import('@/components/ai/AICriticPanel').then((m) => m.AICriticPanel), { loading: PanelLoading });
+const SmartCutPanel = dynamic(() => import('@/components/editing/SmartCutPanel').then((m) => m.SmartCutPanel), { loading: PanelLoading });
+const LumetriPanel = dynamic(() => import('@/components/color/LumetriPanel').then((m) => m.LumetriPanel), { loading: PanelLoading });
+const SpeedRampPanel = dynamic(() => import('@/components/editing/SpeedRampPanel').then((m) => m.SpeedRampPanel), { loading: PanelLoading });
+const BatchExportPanel = dynamic(() => import('@/components/rendering/BatchExportPanel').then((m) => m.BatchExportPanel), { loading: PanelLoading });
+const ChaptersPanel = dynamic(() => import('@/components/editing/ChaptersPanel').then((m) => m.ChaptersPanel), { loading: PanelLoading });
+const ThumbnailPanel = dynamic(() => import('@/components/rendering/ThumbnailPanel').then((m) => m.ThumbnailPanel), { loading: PanelLoading });
+const TitleCardsPanel = dynamic(() => import('@/components/graphics/TitleCardsPanel').then((m) => m.TitleCardsPanel), { loading: PanelLoading });
+const MotionTrackingPanel = dynamic(() => import('@/components/effects/MotionTrackingPanel').then((m) => m.MotionTrackingPanel), { loading: PanelLoading });
+const ScriptToVideoPanel = dynamic(() => import('@/components/editing/ScriptToVideoPanel').then((m) => m.ScriptToVideoPanel), { loading: PanelLoading });
+const VoiceDubbingPanel = dynamic(() => import('@/components/audio/VoiceDubbingPanel').then((m) => m.VoiceDubbingPanel), { loading: PanelLoading });
+const ContentCalendarPanel = dynamic(() => import('@/components/project/ContentCalendarPanel').then((m) => m.ContentCalendarPanel), { loading: PanelLoading });
+const PluginManagerPanel = dynamic(() => import('@/components/project/PluginManagerPanel').then((m) => m.PluginManagerPanel), { loading: PanelLoading });
+const BRollSuggesterPanel = dynamic(() => import('@/components/ai/BRollSuggesterPanel').then((m) => m.BRollSuggesterPanel), { loading: PanelLoading });
+const AIMemoryPanel = dynamic(() => import('@/components/ai/AIMemoryPanel').then((m) => m.AIMemoryPanel), { loading: PanelLoading });
+const ErrorLearningPanel = dynamic(() => import('@/components/ai/ErrorLearningPanel').then((m) => m.ErrorLearningPanel), { loading: PanelLoading });
+const SocialAIPanel = dynamic(() => import('@/components/ai/SocialAIPanel').then((m) => m.SocialAIPanel), { loading: PanelLoading });
+const BillingPanel = dynamic(() => import('@/components/project/BillingPanel').then((m) => m.BillingPanel), { loading: PanelLoading });
+const TranscriptPanel = dynamic(() => import('@/components/transcript/TranscriptPanel').then((m) => m.TranscriptPanel), { loading: PanelLoading });
+const TransformPanel = dynamic(() => import('@/components/compositing/TransformPanel').then((m) => m.TransformPanel), { loading: PanelLoading });
+const EffectsPanel = dynamic(() => import('@/components/effects/EffectsPanel').then((m) => m.EffectsPanel), { loading: PanelLoading });
+const EssentialGraphicsPanel = dynamic(() => import('@/components/graphics/EssentialGraphicsPanel').then((m) => m.EssentialGraphicsPanel), { loading: PanelLoading });
+const AudioMixer = dynamic(() => import('@/components/audio/AudioMixer').then((m) => m.AudioMixer), { loading: PanelLoading });
+const CommentPanel = dynamic(() => import('@/components/review/CommentPanel').then((m) => m.CommentPanel), { loading: PanelLoading });
+const ShareModal = dynamic(() => import('@/components/review/ShareModal').then((m) => m.ShareModal), { loading: () => null });
+const ProjectBin = dynamic(() => import('@/components/media/ProjectBin').then((m) => m.ProjectBin), { loading: PanelLoading });
+const ImageProperties = dynamic(() => import('@/components/media/ImageProperties').then((m) => m.ImageProperties), { loading: PanelLoading });
+const ExportInterchangeModal = dynamic(() => import('@/components/project/ExportInterchangeModal').then((m) => m.ExportInterchangeModal), { loading: () => null });
+const ScreenplayPanel = dynamic(() => import('@/components/film/ScreenplayPanel').then((m) => m.ScreenplayPanel), { loading: PanelLoading });
+const PerceptionPanel = dynamic(() => import('@/components/ai/PerceptionPanel').then((m) => m.PerceptionPanel), { loading: PanelLoading });
+const TemplateFlowPanel = dynamic(() => import('@/components/templates/TemplateFlowPanel').then((m) => m.TemplateFlowPanel), { loading: PanelLoading });
+const RenderJobList = dynamic(() => import('@/components/rendering/RenderJobList').then((m) => m.RenderJobList), { loading: PanelLoading });
 import { CollaborationBar } from '@/components/review/CollaborationBar';
-import { ProjectBin } from '@/components/media/ProjectBin';
-import { ImageProperties } from '@/components/media/ImageProperties';
-import { ExportInterchangeModal } from '@/components/project/ExportInterchangeModal';
-import { ScreenplayPanel } from '@/components/film/ScreenplayPanel';
-import { PerceptionPanel } from '@/components/ai/PerceptionPanel';
-import { TemplateFlowPanel } from '@/components/templates/TemplateFlowPanel';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'bins' | 'reference' | 'search' | 'multicam';
@@ -78,7 +93,9 @@ export default function ProjectDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const projectId = params.id;
-  const { projects, setCurrentProject, removeProject } = useProjectStore();
+  const projects = useProjectStore((state) => state.projects);
+  const setCurrentProject = useProjectStore((state) => state.setCurrentProject);
+  const removeProject = useProjectStore((state) => state.removeProject);
   const [project, setProject] = useState<Project | null>(null);
   const [media, setMedia] = useState<MediaAsset[]>([]);
   const [timelines, setTimelines] = useState<EditorTimeline[]>([]);
@@ -340,7 +357,7 @@ export default function ProjectDetailPage() {
     catch (error) { setPageError(errorMessage(error, 'Could not delete project.')); } finally { setDeleting(false); }
   };
 
-  if (isLoading) return <div className="director director-loading"><div className="flex items-center gap-3"><Loader2 className="animate-spin" size={18} /> Loading project workspace…</div></div>;
+  if (isLoading) return <div className="director director-loading" role="status"><div className="flex items-center gap-3"><Loader2 className="animate-spin" size={18} /> Loading project workspace…</div></div>;
   if (!project) return <div className="director director-loading"><div className="max-w-md"><ErrorNotice onRetry={() => void loadProject()}>{pageError || 'Project not found.'}</ErrorNotice><Link className="director-btn mt-4" href="/projects"><ArrowLeft size={14} /> Back to projects</Link></div></div>;
 
   const json = selectedTimeline?.timeline_json;
@@ -362,18 +379,18 @@ export default function ProjectDetailPage() {
       <button className="director-btn primary" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}><MonitorPlay size={14} /> Export</button>
     </header>
     {pageError && <ErrorNotice onRetry={() => void loadProject()}>{pageError}</ErrorNotice>}
-    {aiMessage && <div className={`director-notice ${aiMessage.includes('failed') || aiMessage.includes('could not') ? 'error' : ''}`}><Sparkles size={15} />{aiMessage}</div>}
+    {aiMessage && <div role={aiMessage.includes('failed') || aiMessage.includes('could not') ? 'alert' : 'status'} className={`director-notice ${aiMessage.includes('failed') || aiMessage.includes('could not') ? 'error' : ''}`}><Sparkles size={15} />{aiMessage}</div>}
     {timelineError && <ErrorNotice onRetry={() => void fetchTimelines()}>{timelineError}</ErrorNotice>}
 
-    <main className="director-workspace">
+    <main id="main-content" className="director-workspace">
       <aside className="director-panel">
-        <div className="director-panel-title"><h2>Media bin</h2><button className="director-btn icon" onClick={() => fileInput.current?.click()} disabled={uploading} title="Upload media"><Plus size={15} /></button></div>
+        <div className="director-panel-title"><h2>Media bin</h2><button className="director-btn icon" onClick={() => fileInput.current?.click()} disabled={uploading} title="Upload media" aria-label="Upload media"><Plus size={15} /></button></div>
         <div className="director-panel-body pb-3">
           <button className="director-btn w-full border-dashed" onClick={() => fileInput.current?.click()} disabled={uploading}><Upload size={14} /> {uploading ? `Uploading ${uploadProgress}%` : 'Import media'}</button>
-          <input ref={fileInput} type="file" className="hidden" accept="video/*,audio/*,image/*" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }} />
-          {uploading && <div className="mt-3 director-progress"><div style={{ width: `${uploadProgress}%` }} /></div>}
+          <input ref={fileInput} type="file" className="hidden" aria-label="Upload media file" accept="video/*,audio/*,image/*" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }} />
+          {uploading && <div className="mt-3 director-progress" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><div style={{ width: `${uploadProgress}%` }} /></div>}
         </div>
-        <div className="director-tabs mx-3">
+        <div className="director-tabs mx-3" role="group" aria-label="Media bin view">
           <button aria-pressed={binMode === 'media'} onClick={() => setBinMode('media')}>All media</button>
           <button aria-pressed={binMode === 'bins'} onClick={() => setBinMode('bins')}>Bins</button>
           <button aria-pressed={binMode === 'reference'} onClick={() => setBinMode('reference')}>Reference edit</button>
@@ -415,9 +432,9 @@ export default function ProjectDetailPage() {
       </aside>
 
       <section className="director-panel director-monitor">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{subtitleVttUrl ? <button className="director-btn" onClick={() => setSubtitlesEnabled(v => !v)} title="Toggle captions"><Subtitles size={13} /> {subtitlesEnabled ? 'CC On' : 'CC Off'}</button> : selectedMediaId ? <button className="director-btn" onClick={() => void handleGenerateSubtitles()} disabled={genSubsBusy} title="Generate SRT captions">{genSubsBusy ? <Loader2 size={13} className="animate-spin" /> : <Subtitles size={13} />} Gen CC</button> : null}{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto" role="group" aria-label="Monitor"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{subtitleVttUrl ? <button className="director-btn" onClick={() => setSubtitlesEnabled(v => !v)} title="Toggle captions"><Subtitles size={13} /> {subtitlesEnabled ? 'CC On' : 'CC Off'}</button> : selectedMediaId ? <button className="director-btn" onClick={() => void handleGenerateSubtitles()} disabled={genSubsBusy} title="Generate SRT captions">{genSubsBusy ? <Loader2 size={13} className="animate-spin" /> : <Subtitles size={13} />} Gen CC</button> : null}{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
         <div className="director-screen">
-          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
+          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay playsInline aria-label="Program monitor video" className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls playsInline preload="metadata" aria-label="Source monitor video" className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
         </div>
         {monitor === 'source' && selectedMedia && selectedMedia.file_size > 500 * 1024 * 1024 && <div className="mt-3 text-[10px] director-muted">Source preview uses an authenticated blob stream for now; large files may take longer to buffer.</div>}
         <div className="mt-4 flex items-center justify-between gap-3"><div className="min-w-0"><div className="director-kicker">{monitor === 'program' ? 'Rendered output' : 'Source monitor'}</div><div className="mt-1 truncate text-xs">{monitor === 'program' ? (programUrl ? 'Latest preview render' : 'No preview loaded') : (selectedMedia?.original_filename || 'No source selected')}</div></div><button className="director-btn" onClick={() => void queuePreview()} disabled={!selectedTimeline || renderingPreview}>{renderingPreview ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Queue preview</button></div>
@@ -426,7 +443,7 @@ export default function ProjectDetailPage() {
       <aside className="director-panel director-inspector">
         <div className="director-panel-title"><h2>Inspector</h2><span className="director-muted text-[10px]">canonical fields only</span></div>
         <div className="director-panel-body">
-          <div className="director-tabs mb-4 flex flex-wrap gap-1">
+          <div className="director-tabs mb-4 flex flex-wrap gap-1" role="group" aria-label="Inspector panel">
             <button aria-pressed={inspectorTab === 'timeline'} onClick={() => setInspectorTab('timeline')}>Timeline</button>
             <button aria-pressed={inspectorTab === 'critic'} onClick={() => setInspectorTab('critic')}>AI Critic</button>
             <button aria-pressed={inspectorTab === 'smartcut'} onClick={() => setInspectorTab('smartcut')}>Smart Cut</button>
@@ -619,7 +636,7 @@ export default function ProjectDetailPage() {
       timelineId={selectedTimelineId || ''}
       onTimelineRefresh={fetchTimelines}
     />
-    <ExportModal
+    {isExportModalOpen && <ExportModal
       isOpen={isExportModalOpen}
       onClose={() => {
         setIsExportModalOpen(false);
@@ -627,17 +644,17 @@ export default function ProjectDetailPage() {
       }}
       projectId={projectId}
       timelineId={selectedTimeline?.id}
-    />
-    <ShareModal
+    />}
+    {isShareModalOpen && <ShareModal
       isOpen={isShareModalOpen}
       onClose={() => setIsShareModalOpen(false)}
       projectId={projectId}
-    />
-    <ExportInterchangeModal
+    />}
+    {isInterchangeModalOpen && <ExportInterchangeModal
       isOpen={isInterchangeModalOpen}
       onClose={() => setIsInterchangeModalOpen(false)}
       timelineId={selectedTimeline?.id}
-    />
+    />}
   </div>;
 }
 
@@ -660,20 +677,24 @@ function ReferencePanel({ media, referenceId, setReferenceId, rawIds, setRawIds,
 function TimelineInspector({ projectId, timelines, selectedId, onSelect, onRefresh, stages, decisions, clipCount }: { projectId: string; timelines: EditorTimeline[]; selectedId: string; onSelect: (id: string) => void; onRefresh: () => void; stages: { stage: string; status: string; message?: string }[]; decisions: DirectorDecision[]; clipCount: number }) {
   const [cinematicReport, setCinematicReport] = useState<any>(null);
   const [cinematicBusy, setCinematicBusy] = useState(false);
+  const [cinematicError, setCinematicError] = useState('');
 
   const runCinematic = async (autoApply: boolean) => {
     if (!selectedId) return;
     setCinematicBusy(true);
+    setCinematicError('');
     try {
       const res = await aiDirectorApi.cinematicReview(projectId, selectedId, autoApply);
       setCinematicReport(res.data);
       if (autoApply) onRefresh();
+    } catch (error) {
+      setCinematicError(errorMessage(error, 'Cinematic review failed.'));
     } finally {
       setCinematicBusy(false);
     }
   };
 
-  return <div className="space-y-5"><div><div className="flex items-center justify-between"><label className="director-label mb-0" htmlFor="timeline-version">Canonical version</label><button className="director-btn icon" onClick={onRefresh} title="Refetch timelines"><RefreshCw size={13} /></button></div><select id="timeline-version" className="director-input mt-2" value={selectedId} onChange={event => onSelect(event.target.value)}><option value="">No version</option>{timelines.map(item => <option key={item.id} value={item.id}>Version {item.version_number} · {timecode(item.total_duration)}</option>)}</select></div><div className="grid grid-cols-2 gap-2"><Metric label="Cuts" value={clipCount} /><Metric label="Decisions" value={decisions.length} /></div><div className="space-y-2 border-t border-[#29313b] pt-3"><div className="director-kicker">Cinematic Grammar</div><div className="flex gap-2"><button className="director-btn flex-1" onClick={() => void runCinematic(false)} disabled={!selectedId || cinematicBusy}>{cinematicBusy ? <Loader2 size={12} className="animate-spin" /> : 'Review Arc'}</button><button className="director-btn primary flex-1" onClick={() => void runCinematic(true)} disabled={!selectedId || cinematicBusy}>Auto-Fix Cuts</button></div>{cinematicReport && <div className="rounded bg-[#10151c] p-2.5 text-[11px] space-y-1"><div className="font-semibold text-[#dbe8e2]">Cinematic Score: {cinematicReport.score}/100 · Jump Cuts: {cinematicReport.jump_cut_warnings?.length || 0}</div>{(cinematicReport.suggestions || []).slice(0, 3).map((s: string, i: number) => <div key={i} className="director-muted">• {s}</div>)}</div>}</div><div><div className="director-kicker mb-3">Decision trace</div>{stages.length === 0 && decisions.length === 0 && <p className="text-[11px] director-muted">No director metadata is present on this canonical timeline.</p>}{stages.map(stage => <div className="director-trace" key={`${stage.stage}-${stage.status}`}><div className="text-xs">{stage.stage}</div><div className="mt-1 text-[10px] director-muted">{stage.status}{stage.message ? ` · ${stage.message}` : ''}</div></div>)}{decisions.slice(0, 8).map(decision => <div className="border-t border-[#29313b] py-2" key={`${decision.clip_id}-${decision.start}`}><div className="text-[11px] text-[#dbe8e2]">{timecode(decision.start)} → {timecode(decision.end)}</div><div className="mt-1 text-[10px] director-muted">{decision.reason}</div></div>)}{decisions.length > 8 && <p className="text-[10px] director-muted">Showing 8 of {decisions.length} decisions.</p>}</div></div>;
+  return <div className="space-y-5"><div><div className="flex items-center justify-between"><label className="director-label mb-0" htmlFor="timeline-version">Canonical version</label><button className="director-btn icon" onClick={onRefresh} title="Refetch timelines" aria-label="Refetch timelines"><RefreshCw size={13} /></button></div><select id="timeline-version" className="director-input mt-2" value={selectedId} onChange={event => onSelect(event.target.value)}><option value="">No version</option>{timelines.map(item => <option key={item.id} value={item.id}>Version {item.version_number} · {timecode(item.total_duration)}</option>)}</select></div><div className="grid grid-cols-2 gap-2"><Metric label="Cuts" value={clipCount} /><Metric label="Decisions" value={decisions.length} /></div><div className="space-y-2 border-t border-[#29313b] pt-3"><div className="director-kicker">Cinematic Grammar</div><div className="flex gap-2"><button className="director-btn flex-1" onClick={() => void runCinematic(false)} disabled={!selectedId || cinematicBusy}>{cinematicBusy ? <Loader2 size={12} className="animate-spin" /> : 'Review Arc'}</button><button className="director-btn primary flex-1" onClick={() => void runCinematic(true)} disabled={!selectedId || cinematicBusy}>Auto-Fix Cuts</button></div>{cinematicError && <p role="alert" className="text-[11px] text-rose-300">{cinematicError}</p>}{cinematicReport && <div className="rounded bg-[#10151c] p-2.5 text-[11px] space-y-1"><div className="font-semibold text-[#dbe8e2]">Cinematic Score: {cinematicReport.score}/100 · Jump Cuts: {cinematicReport.jump_cut_warnings?.length || 0}</div>{(cinematicReport.suggestions || []).slice(0, 3).map((s: string, i: number) => <div key={i} className="director-muted">• {s}</div>)}</div>}</div><div><div className="director-kicker mb-3">Decision trace</div>{stages.length === 0 && decisions.length === 0 && <p className="text-[11px] director-muted">No director metadata is present on this canonical timeline.</p>}{stages.map(stage => <div className="director-trace" key={`${stage.stage}-${stage.status}`}><div className="text-xs">{stage.stage}</div><div className="mt-1 text-[10px] director-muted">{stage.status}{stage.message ? ` · ${stage.message}` : ''}</div></div>)}{decisions.slice(0, 8).map(decision => <div className="border-t border-[#29313b] py-2" key={`${decision.clip_id}-${decision.start}`}><div className="text-[11px] text-[#dbe8e2]">{timecode(decision.start)} → {timecode(decision.end)}</div><div className="mt-1 text-[10px] director-muted">{decision.reason}</div></div>)}{decisions.length > 8 && <p className="text-[10px] director-muted">Showing 8 of {decisions.length} decisions.</p>}</div></div>;
 }
 function Metric({ label, value }: { label: string; value: string | number }) { return <div className="rounded-md bg-[#10151c] p-2"><div className="text-[10px] director-muted">{label}</div><strong className="mt-1 block text-sm">{value}</strong></div>; }
 function SettingsInspector({ title, hint, fields, onChange, saving }: { title: string; hint: string; fields: { key: string; value: number; min: number; max: number }[]; onChange: (key: string, value: number) => void; saving: boolean }) { return <div><div className="director-kicker">{title}</div><p className="mt-2 text-[11px] director-muted">{hint}</p>{fields.map(field => <label key={field.key} className="mt-5 block"><div className="flex justify-between text-xs"><span className="capitalize">{field.key}</span><span className="director-muted">{field.value}</span></div><input className="mt-2 w-full" type="range" min={field.min} max={field.max} value={field.value} disabled={saving} onChange={event => onChange(field.key, Number(event.target.value))} /></label>)}{saving && <p className="mt-3 text-[10px] director-muted">Saving canonical settings…</p>}</div>; }

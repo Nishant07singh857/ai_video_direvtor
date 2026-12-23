@@ -23,6 +23,23 @@
   ::-webkit-scrollbar-thumb:hover {
     @apply bg-nle-textMuted;
   }
+
+  /* Visible keyboard focus everywhere, not only inside .director.
+     Components that set their own focus ring (focus:outline-none + ring)
+     still win because utilities layer after base. */
+  :focus-visible {
+    outline: 2px solid #6ee7c4;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
 
 /* Director workspace: restrained surfaces, legible density, one accent. */

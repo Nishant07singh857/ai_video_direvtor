@@ -1,11 +1,35 @@
 import logging
 import secrets
 from functools import lru_cache
-from typing import Optional
+from typing import Literal, Optional
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _config_logger = logging.getLogger(__name__)
+
+# Single source of truth for the release version. FastAPI ``version=``,
+# health payloads, pyproject and the frontend package should all read /
+# match this value (1.0.0) instead of carrying their own copies.
+APP_VERSION = "1.0.0"
+
+_PLACEHOLDER_MARKERS = (
+    "replace_with",
+    "replace-with",
+    "changeme",
+    "change_me",
+    "placeholder",
+    "your_secret",
+    "your-secret",
+)
+
+
+def _is_placeholder(value: str | None) -> bool:
+    """True for .env.example-style placeholder values (any length)."""
+    if not value:
+        return False
+    lowered = value.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
 
 
 class Settings(BaseSettings):
@@ -18,6 +42,7 @@ class Settings(BaseSettings):
 
     # App
     APP_NAME: str = "AI Video Director"
+    APP_VERSION: str = APP_VERSION
     ENVIRONMENT: str = "development"
     DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
@@ -32,7 +57,7 @@ class Settings(BaseSettings):
 
     # Security - no hardcoded default key
     SECRET_KEY: str = ""
-    ALGORITHM: str = "HS256"
+    ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     CSRF_ENABLED: bool = True
 
@@ -51,7 +76,7 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE: int = 5 * 1024 * 1024 * 1024  # 5 GB
 
     # Storage (for Phase 2+)
-    STORAGE_PROVIDER: str = "local"
+    STORAGE_PROVIDER: Literal["local", "s3"] = "local"
     S3_ENDPOINT: Optional[str] = None
     S3_ACCESS_KEY: Optional[str] = None
     S3_SECRET_KEY: Optional[str] = None
@@ -78,7 +103,7 @@ class Settings(BaseSettings):
     PERCEPTION_YOLO_MODEL: str = "yolo11n.pt"
     # paddleocr (primary, heavy) | easyocr | tesseract (light, needs the
     # tesseract binary + pytesseract)
-    PERCEPTION_OCR_ENGINE: str = "paddleocr"
+    PERCEPTION_OCR_ENGINE: Literal["paddleocr", "easyocr", "tesseract"] = "paddleocr"
     PERCEPTION_SAMPLE_INTERVAL_SECONDS: float = 2.0
     PERCEPTION_CONFIDENCE_THRESHOLD: float = 0.25
     PERCEPTION_MAX_FRAMES: int = 300
@@ -88,6 +113,31 @@ class Settings(BaseSettings):
     CELERY_ENABLED: bool = False
     CELERY_TASK_ALWAYS_EAGER: bool = False
 
+    # Load-hardening caps (formerly ad-hoc os.getenv reads scattered across
+    # api/media, api/rendering, core/database, batch export). Defaults are
+    # the exact values those reads used; invalid values now fail config
+    # validation at startup instead of silently falling back.
+    MEDIA_PROXY_CONCURRENCY: int = Field(default=2, ge=1)
+    MEDIA_ANALYSIS_CONCURRENCY: int = Field(default=2, ge=1)
+    MEDIA_BACKGROUND_MAX_PENDING: int = Field(default=50, ge=1)
+    RENDER_MAX_QUEUED_PER_USER: int = Field(default=5, ge=1)
+    RENDER_MAX_QUEUE_DEPTH: int = Field(default=100, ge=1)
+    RENDER_SYNC_FALLBACK_CONCURRENCY: int = Field(default=2, ge=1)
+    RENDER_SYNC_FALLBACK_MAX_PENDING: int = Field(default=20, ge=1)
+    SQLITE_BUSY_TIMEOUT_MS: int = Field(default=30000, ge=0)
+    # 0 = auto: min(4, cpu_count), the previous BATCH_EXPORT_* semantics.
+    BATCH_EXPORT_FFMPEG_CONCURRENCY: int = Field(default=0, ge=0)
+
+    @field_validator("STORAGE_PROVIDER", "PERCEPTION_OCR_ENGINE", mode="before")
+    @classmethod
+    def _lower_literal(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("ALGORITHM", mode="before")
+    @classmethod
+    def _upper_algorithm(cls, value: object) -> object:
+        return value.strip().upper() if isinstance(value, str) else value
+
     @property
     def cors_origins(self) -> list[str]:
         if isinstance(self.BACKEND_CORS_ORIGINS, list):
@@ -96,6 +146,12 @@ class Settings(BaseSettings):
 
     def model_post_init(self, __context: object) -> None:
         environment = self.ENVIRONMENT.strip().lower()
+        if environment not in {"development", "test", "staging", "production", "prod"}:
+            raise ValueError(
+                "ENVIRONMENT must be one of development|test|staging|production, "
+                f"got {self.ENVIRONMENT!r}"
+            )
+        self.ENVIRONMENT = environment
         if not self.SECRET_KEY:
             if environment == "development":
                 self.SECRET_KEY = secrets.token_urlsafe(48)
@@ -130,8 +186,21 @@ class Settings(BaseSettings):
                 "secret",
                 "supersecretkey",
                 "dev-only-secret-replace-before-production",
-            }:
+            } or _is_placeholder(self.SECRET_KEY):
                 raise ValueError("SECRET_KEY must not use a known default placeholder in production")
+            for _name, _value in (
+                ("DATABASE_URL", self.DATABASE_URL),
+                ("DATABASE_URL_SYNC", self.DATABASE_URL_SYNC),
+                ("REDIS_URL", self.REDIS_URL),
+                ("S3_ACCESS_KEY", self.S3_ACCESS_KEY),
+                ("S3_SECRET_KEY", self.S3_SECRET_KEY),
+                ("LLM_API_KEY", self.LLM_API_KEY),
+            ):
+                if _is_placeholder(_value):
+                    raise ValueError(
+                        f"{_name} still contains a placeholder value; "
+                        "set a real value in production"
+                    )
             if self.DEBUG:
                 raise ValueError("DEBUG must be false in production")
             if "*" in self.cors_origins:
@@ -145,10 +214,13 @@ class Settings(BaseSettings):
         """Audit runtime settings against production deployment safety rules."""
         import shutil
         checks = {
-            "secret_key_strong": bool(self.SECRET_KEY and len(self.SECRET_KEY) >= 32),
+            "secret_key_strong": bool(
+                self.SECRET_KEY and len(self.SECRET_KEY) >= 32 and not _is_placeholder(self.SECRET_KEY)
+            ),
             "debug_disabled": not bool(self.DEBUG),
             "postgres_configured": "postgresql" in str(self.DATABASE_URL).lower(),
             "redis_configured": str(self.REDIS_URL).lower().startswith(("redis://", "rediss://")),
+            "redis_authenticated": "@" in str(self.REDIS_URL).split("://", 1)[-1],
             "cors_restricted": "*" not in self.cors_origins and len(self.cors_origins) > 0,
             "ffmpeg_present": bool(self.FFMPEG_PATH or shutil.which("ffmpeg")),
         }

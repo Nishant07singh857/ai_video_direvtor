@@ -123,9 +123,19 @@ async def test_autosave_service_runs_without_settings_attribute_error(
     assert versions[0]["timeline_snapshot_json"]["total_duration"] == 12.0
 
 
-async def test_admin_stats_real_counts_and_auth_required(client, auth_headers, test_project):
+async def test_admin_stats_real_counts_and_auth_required(
+    client, auth_headers, test_project, db_session, test_user
+):
     unauth = await client.get("/api/v1/admin/system/stats")
     assert unauth.status_code == 401
+
+    regular = await client.get("/api/v1/admin/system/stats", headers=auth_headers)
+    assert regular.status_code == 403
+
+    # Admin endpoints are superuser-gated; elevate the test user.
+    test_user.is_superuser = True
+    db_session.add(test_user)
+    await db_session.commit()
 
     resp = await client.get("/api/v1/admin/system/stats", headers=auth_headers)
     assert resp.status_code == 200, resp.text

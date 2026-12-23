@@ -206,7 +206,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
               <span>Threshold Parameters</span>
               <button
                 onClick={() => setShowSettings(false)}
-                className="text-gray-500 hover:text-gray-300"
+                className="text-gray-400 hover:text-gray-300"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -221,7 +221,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
                 min="-60"
                 max="-20"
                 step="1"
-                value={noiseDb}
+                aria-label="Silence noise floor (dB)" value={noiseDb}
                 onChange={(e) => setNoiseDb(Number(e.target.value))}
                 className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
               />
@@ -236,7 +236,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
                 min="0.2"
                 max="2.0"
                 step="0.1"
-                value={silenceMinDuration}
+                aria-label="Silence minimum duration (seconds)" value={silenceMinDuration}
                 onChange={(e) => setSilenceMinDuration(Number(e.target.value))}
                 className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
               />
@@ -251,7 +251,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
                 min="0.1"
                 max="0.8"
                 step="0.05"
-                value={sceneThreshold}
+                aria-label="Scene difference threshold" value={sceneThreshold}
                 onChange={(e) => setSceneThreshold(Number(e.target.value))}
                 className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
               />
@@ -265,7 +265,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
           <button
             onClick={handleAnalyze}
             disabled={isAnalyzing || isApplying}
-            className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-950"
+            className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-400 text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-950"
           >
             {isAnalyzing ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -280,7 +280,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
             <button
               onClick={handleApplyAllCuts}
               disabled={isApplying || isAnalyzing}
-              className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-blue-950"
+              className="py-1.5 px-3 bg-blue-600 hover:bg-blue-500 disabled:bg-nle-border disabled:text-gray-400 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-blue-950"
               title="Split timeline into clips at suggested cut times"
             >
               {isApplying ? (
@@ -315,16 +315,16 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
             <p className="text-xs font-medium text-gray-300">
               Analyzing audio silence & scene transitions...
             </p>
-            <p className="text-[11px] text-gray-500">Evaluating noise floor and optical flow</p>
+            <p className="text-[11px] text-gray-400">Evaluating noise floor and optical flow</p>
           </div>
         )}
 
         {/* Initial Prompt State */}
         {!hasAnalyzed && !isAnalyzing && (
           <div className="py-6 text-center text-nle-textMuted flex flex-col items-center gap-2">
-            <Scissors className="w-8 h-8 text-gray-500" />
+            <Scissors className="w-8 h-8 text-gray-400" />
             <p className="text-xs font-medium text-gray-300">No Cuts Analyzed</p>
-            <p className="text-[11px] text-gray-500 max-w-xs">
+            <p className="text-[11px] text-gray-400 max-w-xs">
               Select a video file in the media bin and click "Analyze" to detect silence regions and
               scene changes.
             </p>
@@ -340,7 +340,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
             <div className="py-6 text-center text-nle-textMuted flex flex-col items-center gap-2">
               <CheckCircle2 className="w-8 h-8 text-emerald-500/70" />
               <p className="text-xs font-medium text-gray-300">No Cuts Found</p>
-              <p className="text-[11px] text-gray-500 max-w-xs">
+              <p className="text-[11px] text-gray-400 max-w-xs">
                 Audio levels are consistent and no sudden scene cuts were detected. Try adjusting
                 thresholds.
               </p>
@@ -357,7 +357,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
                   <VolumeX className="w-3.5 h-3.5 text-amber-400" />
                   Silence Regions ({silenceRegions.length})
                 </span>
-                <span className="text-[10px] text-gray-500">Deletable chips</span>
+                <span className="text-[10px] text-gray-400">Deletable chips</span>
               </div>
 
               {silenceRegions.length === 0 ? (
@@ -403,7 +403,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
                   <Clapperboard className="w-3.5 h-3.5 text-blue-400" />
                   Scene Changes ({sceneChanges.length})
                 </span>
-                <span className="text-[10px] text-gray-500">Click to seek</span>
+                <span className="text-[10px] text-gray-400">Click to seek</span>
               </div>
 
               {sceneChanges.length === 0 ? (

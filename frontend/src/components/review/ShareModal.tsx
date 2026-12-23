@@ -110,7 +110,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-gray-400 mb-1">Password (Optional)</label>
-              <input
+              <input aria-label="Password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -120,7 +120,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-400 mb-1">Expires (Hours)</label>
-              <input
+              <input aria-label="Expires"
                 type="number"
                 min={1}
                 max={8760}

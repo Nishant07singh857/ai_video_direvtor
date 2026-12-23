@@ -307,7 +307,7 @@ async def test_phase31_review_links_and_public_approval(client, auth_headers, te
 
 @pytest.mark.asyncio
 async def test_security_observability_privacy_dataset_registry_backup(
-    client, auth_headers, test_project, db_session, tmp_path, monkeypatch
+    client, auth_headers, test_project, db_session, test_user, tmp_path, monkeypatch
 ):
     # Auth required on previously open endpoints + security/trace headers present
     err_unauth = await client.get("/api/v1/errors")
@@ -370,6 +370,10 @@ async def test_security_observability_privacy_dataset_registry_backup(
     assert promo.json()["model"]["status"] == "PRODUCTION"
 
     # Monitoring + Stale job recovery + Project Backup/Restore
+    # Admin endpoints are superuser-gated; elevate the test user.
+    test_user.is_superuser = True
+    db_session.add(test_user)
+    await db_session.commit()
     prom_res = await client.get("/api/v1/admin/system/metrics/prometheus", headers=auth_headers)
     assert prom_res.status_code == 200
     assert "api_requests_total" in prom_res.text

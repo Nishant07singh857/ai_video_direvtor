@@ -78,7 +78,7 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
                 >
                   <p className="text-gray-300 truncate">{path ?? `Frame ${i + 1}`}</p>
                   {f.score !== undefined && <p className="text-green-400">Score: {f.score?.toFixed(2)}</p>}
-                  {f.timestamp !== undefined && <p className="text-gray-500">t={f.timestamp?.toFixed(1)}s</p>}
+                  {f.timestamp !== undefined && <p className="text-gray-400">t={f.timestamp?.toFixed(1)}s</p>}
                 </div>
               );
             })}
@@ -92,7 +92,7 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
           <input
             value={overlayText}
             onChange={e => setOverlayText(e.target.value)}
-            placeholder="Thumbnail title text…"
+            aria-label="Thumbnail title text" placeholder="Thumbnail title text…"
             className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs"
           />
           <button

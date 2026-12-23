@@ -140,7 +140,8 @@ jobs:
           POSTGRES_DB: ai_video_director
           DATABASE_URL: postgresql+asyncpg://director:ci-only-password@db:5432/ai_video_director
           DATABASE_URL_SYNC: postgresql://director:ci-only-password@db:5432/ai_video_director
-          REDIS_URL: redis://redis:6379/0
+          REDIS_PASSWORD: ci-ephemeral-redis-password
+          REDIS_URL: redis://:ci-ephemeral-redis-password@redis:6379/0
           BACKEND_CORS_ORIGINS: http://localhost:3000
           NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
         run: |

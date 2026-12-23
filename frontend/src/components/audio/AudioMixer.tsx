@@ -169,7 +169,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelin
       )}
 
       {!activeTimelineId ? (
-        <p className="text-xs text-gray-500">Select a timeline to view audio tracks.</p>
+        <p className="text-xs text-gray-400">Select a timeline to view audio tracks.</p>
       ) : loading ? (
         <div className="flex items-center gap-2 text-xs text-gray-400 py-2">
           <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading timeline tracks...
@@ -177,7 +177,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelin
       ) : (
         <div className="space-y-3">
           {tracks.length === 0 ? (
-            <p className="text-xs text-gray-500">No audio tracks on this timeline yet.</p>
+            <p className="text-xs text-gray-400">No audio tracks on this timeline yet.</p>
           ) : (
             tracks.map((track) => (
               <div key={track.id} className="bg-gray-800/70 border border-gray-700/70 rounded p-2.5 space-y-2">

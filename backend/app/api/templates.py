@@ -1,6 +1,7 @@
 """Templates API endpoints for Phase 51 & 52."""
 
 
+import logging
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -29,6 +30,7 @@ from app.services.storage import get_storage_service
 from app.core.timeline import normalize_timeline
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 # â”€â”€ Request / Response schemas â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -106,7 +108,8 @@ async def apply_template(
     try:
         timeline = await engine.apply_template(template_id, media_dicts)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        logger.warning("Template apply failed: %s", exc)
+        raise HTTPException(status_code=404, detail="Template not found") from exc
 
     return {"status": "ok", "timeline": timeline}
 
@@ -151,9 +154,11 @@ async def clone_project_style(
     try:
         result = await get_video_style_cloner().clone_style(reference_path, user_media)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        logger.warning("Project style clone media missing: %s", exc)
+        raise HTTPException(status_code=404, detail="Reference media not found") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        logger.warning("Project style clone rejected: %s", exc)
+        raise HTTPException(status_code=422, detail="Could not clone project style") from exc
 
     timeline_json = normalize_timeline(result["timeline"])
     latest_result = await db.execute(
@@ -225,7 +230,8 @@ async def clone_legacy_style(
     try:
         result = await get_video_style_cloner().clone_style(requested_reference, media_dicts)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        logger.warning("Style clone media missing: %s", exc)
+        raise HTTPException(status_code=404, detail="Reference media not found") from exc
     return {"status": "ok", **result}
 
 
@@ -274,7 +280,8 @@ async def apply_project_template(
             await get_template_engine().apply_template(body.template_id, user_media)
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        logger.warning("Project template apply rejected: %s", exc)
+        raise HTTPException(status_code=422, detail="Could not apply template") from exc
 
     metadata = dict(timeline_json.get("metadata") or {})
     metadata["director"] = {

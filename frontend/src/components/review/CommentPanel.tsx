@@ -93,9 +93,9 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
 
       {/* Thread */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {loading && <p className="text-gray-500 text-xs text-center py-4">Loading…</p>}
+        {loading && <p className="text-gray-400 text-xs text-center py-4">Loading…</p>}
         {!loading && comments.length === 0 && (
-          <p className="text-gray-600 text-xs text-center py-4">
+          <p className="text-gray-400 text-xs text-center py-4">
             No comments yet. Add the first one!
           </p>
         )}
@@ -124,7 +124,7 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
           value={text}
           onChange={e => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={`Comment at ${formatTimecode(currentTime)}… (Ctrl+Enter to post)`}
+          aria-label="Comment" placeholder={`Comment at ${formatTimecode(currentTime)}… (Ctrl+Enter to post)`}
           className="w-full bg-gray-800 border border-gray-700 rounded-md p-2 text-xs text-gray-200 focus:outline-none focus:border-blue-500 resize-none h-16"
         />
         <button

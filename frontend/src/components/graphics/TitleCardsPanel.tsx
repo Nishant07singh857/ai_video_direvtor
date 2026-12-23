@@ -54,13 +54,13 @@ export function TitleCardsPanel() {
 
       <div className="space-y-2">
         <label className="text-xs text-gray-400">Text</label>
-        <input value={text} onChange={e => setText(e.target.value)} placeholder="Enter title text…"
+        <input aria-label="Text" value={text} onChange={e => setText(e.target.value)} placeholder="Enter title text…"
           className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1.5 text-sm" />
       </div>
 
       <div className="space-y-2">
         <label className="text-xs text-gray-400">Style</label>
-        <select value={style} onChange={e => setStyle(e.target.value)}
+        <select aria-label="Style" value={style} onChange={e => setStyle(e.target.value)}
           className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1.5 text-xs">
           {(styles.length ? styles : Object.keys(STYLE_DESCRIPTIONS)).map(s => (
             <option key={s} value={s}>{s} — {STYLE_DESCRIPTIONS[s] ?? ''}</option>
@@ -70,7 +70,7 @@ export function TitleCardsPanel() {
 
       <div className="space-y-1">
         <label className="text-xs text-gray-400">Duration: {duration}s</label>
-        <input type="range" min={1} max={30} value={duration} onChange={e => setDuration(Number(e.target.value))}
+        <input aria-label="Duration" type="range" min={1} max={30} value={duration} onChange={e => setDuration(Number(e.target.value))}
           className="w-full accent-blue-500" />
       </div>
 

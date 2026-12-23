@@ -347,7 +347,7 @@ export function TemplateFlowPanel({
             1 · Template video
           </h3>
           {mediaLoading ? (
-            <div className="flex items-center gap-2 text-xs text-neutral-500">
+            <div className="flex items-center gap-2 text-xs text-neutral-400">
               <Loader2 size={13} className="animate-spin" /> Loading project media…
             </div>
           ) : videos.length === 0 ? (
@@ -396,7 +396,7 @@ export function TemplateFlowPanel({
                 {busy === 'extract' ? 'Extracting template…' : template ? 'Extract again' : 'Extract template'}
               </button>
               {busy === 'extract' && (
-                <p className="mt-1.5 text-[11px] text-neutral-500">
+                <p className="mt-1.5 text-[11px] text-neutral-400">
                   Analysing cuts, pacing, and on-screen text. This can take a while.
                 </p>
               )}
@@ -430,15 +430,15 @@ export function TemplateFlowPanel({
                   return (
                     <li key={slot.id ?? slot.slot_id ?? `slot-${index}`} className="rounded bg-neutral-800/60 p-2 text-[11px]">
                       <div className="flex items-center gap-2">
-                        <span className="shrink-0 text-neutral-500">#{index + 1}</span>
+                        <span className="shrink-0 text-neutral-400">#{index + 1}</span>
                         <span className="min-w-0 flex-1 truncate font-medium capitalize text-neutral-100">
                           {slotRole(slot)}
                         </span>
-                        {slot.media_type && <span className="shrink-0 text-neutral-500">{slot.media_type}</span>}
+                        {slot.media_type && <span className="shrink-0 text-neutral-400">{slot.media_type}</span>}
                         {duration && <span className="shrink-0 tabular-nums text-neutral-400">{duration}</span>}
                       </div>
                       {hint && (
-                        <div className="mt-0.5 truncate text-neutral-500" title={hint}>
+                        <div className="mt-0.5 truncate text-neutral-400" title={hint}>
                           Text in reference: “{hint}”
                         </div>
                       )}
@@ -472,12 +472,12 @@ export function TemplateFlowPanel({
                       onChange={(event) => toggleSelected(item.id, event.target.checked)}
                     />
                     {item.media_type === 'video' ? (
-                      <Film size={12} className="shrink-0 text-neutral-500" />
+                      <Film size={12} className="shrink-0 text-neutral-400" />
                     ) : (
-                      <ImageIcon size={12} className="shrink-0 text-neutral-500" />
+                      <ImageIcon size={12} className="shrink-0 text-neutral-400" />
                     )}
                     <span className="min-w-0 flex-1 truncate text-[11px]">{item.original_filename}</span>
-                    <span className="shrink-0 text-[10px] text-neutral-500">
+                    <span className="shrink-0 text-[10px] text-neutral-400">
                       {item.media_type}{isReady(item) ? '' : ` · ${item.status}`}
                     </span>
                   </label>
@@ -550,12 +550,12 @@ export function TemplateFlowPanel({
               </button>
             </div>
             {selectedReady.length === 0 && (
-              <p className="mt-1.5 text-[11px] text-neutral-500">
+              <p className="mt-1.5 text-[11px] text-neutral-400">
                 Select at least one ready photo or video to match and generate.
               </p>
             )}
             {insufficient && selectedReady.length > 0 && (
-              <p className="mt-1.5 text-[11px] text-neutral-500">
+              <p className="mt-1.5 text-[11px] text-neutral-400">
                 Generate unlocks once every slot has its own photo or video.
               </p>
             )}
@@ -569,7 +569,7 @@ export function TemplateFlowPanel({
                   {overallScore && <span className="text-neutral-400">Overall {overallScore}</span>}
                 </div>
                 {assignments.length === 0 ? (
-                  <p className="text-[11px] text-neutral-500">
+                  <p className="text-[11px] text-neutral-400">
                     No assignments returned for this selection.
                   </p>
                 ) : (
@@ -583,7 +583,7 @@ export function TemplateFlowPanel({
                       return (
                         <li key={`assignment-${slotIndex}-${index}`} className="rounded bg-neutral-800/60 p-2 text-[11px]">
                           <div className="flex items-center gap-2">
-                            <span className="shrink-0 text-neutral-500">#{slotIndex + 1}</span>
+                            <span className="shrink-0 text-neutral-400">#{slotIndex + 1}</span>
                             <span className="min-w-0 flex-1 truncate">
                               <span className="capitalize text-neutral-400">
                                 {assignment.role ?? (slot ? slotRole(slot) : 'slot')}
@@ -594,16 +594,16 @@ export function TemplateFlowPanel({
                             {score && <span className="shrink-0 text-neutral-400">{score}</span>}
                           </div>
                           {assignment.text && (
-                            <div className="mt-0.5 truncate text-neutral-500">“{assignment.text}”</div>
+                            <div className="mt-0.5 truncate text-neutral-400">“{assignment.text}”</div>
                           )}
                           {assignment.reason && (
-                            <div className="mt-0.5 text-neutral-500">{assignment.reason}</div>
+                            <div className="mt-0.5 text-neutral-400">{assignment.reason}</div>
                           )}
                           {assignment.warning && (
                             <div className="mt-0.5 text-amber-200">{assignment.warning}</div>
                           )}
                           {assignment.matched_labels && assignment.matched_labels.length > 0 && (
-                            <div className="mt-0.5 text-neutral-500">
+                            <div className="mt-0.5 text-neutral-400">
                               Matched: {assignment.matched_labels.join(', ')}
                             </div>
                           )}

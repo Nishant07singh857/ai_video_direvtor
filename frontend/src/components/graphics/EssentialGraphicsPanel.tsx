@@ -374,7 +374,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
 
             <div>
               <label className="block text-gray-400 mb-1">Text Content</label>
-              <textarea
+              <textarea aria-label="Text Content"
                 className="w-full bg-gray-800 border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-primary-500"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -386,7 +386,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-gray-400 mb-1">Font Family</label>
-                <select
+                <select aria-label="Font Family"
                   className="w-full bg-gray-800 border border-gray-700 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-primary-500"
                   value={font}
                   onChange={(e) => setFont(e.target.value)}
@@ -401,7 +401,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
 
               <div>
                 <label className="block text-gray-400 mb-1">Font Size ({fontSize}px)</label>
-                <input
+                <input aria-label="Font Size"
                   type="number"
                   min="12"
                   max="120"
@@ -415,7 +415,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             <div>
               <label className="block text-gray-400 mb-1">Text Color</label>
               <div className="flex items-center gap-2 bg-gray-800 p-1.5 rounded border border-gray-700">
-                <input
+                <input aria-label="Text Color"
                   type="color"
                   className="bg-transparent border-0 w-6 h-6 cursor-pointer rounded"
                   value={color}
@@ -431,7 +431,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 <label className="text-gray-400">Position X (Horizontal)</label>
                 <span className="text-[10px] font-mono text-gray-400">{positionX}%</span>
               </div>
-              <input
+              <input aria-label="Position X"
                 type="range"
                 min="0"
                 max="100"
@@ -439,7 +439,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 onChange={(e) => setPositionX(parseInt(e.target.value))}
                 className="w-full accent-primary-500"
               />
-              <div className="flex justify-between text-[9px] text-gray-500">
+              <div className="flex justify-between text-[10px] text-gray-400">
                 <span>Left (0%)</span>
                 <span>Center (50%)</span>
                 <span>Right (100%)</span>
@@ -452,7 +452,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 <label className="text-gray-400">Position Y (Vertical)</label>
                 <span className="text-[10px] font-mono text-gray-400">{positionY}%</span>
               </div>
-              <input
+              <input aria-label="Position Y"
                 type="range"
                 min="0"
                 max="100"
@@ -460,7 +460,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 onChange={(e) => setPositionY(parseInt(e.target.value))}
                 className="w-full accent-primary-500"
               />
-              <div className="flex justify-between text-[9px] text-gray-500">
+              <div className="flex justify-between text-[10px] text-gray-400">
                 <span>Top (0%)</span>
                 <span>Middle (50%)</span>
                 <span>Bottom (100%)</span>
@@ -470,7 +470,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-gray-400 mb-1">Start Time (s)</label>
-                <input
+                <input aria-label="Start Time"
                   type="number"
                   step="0.5"
                   min="0"
@@ -481,7 +481,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
               </div>
               <div>
                 <label className="block text-gray-400 mb-1">Duration (s)</label>
-                <input
+                <input aria-label="Duration"
                   type="number"
                   step="0.5"
                   min="0.5"
@@ -515,7 +515,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
           <div className="space-y-3">
             <div>
               <label className="block text-gray-400 mb-1">Speaker Name</label>
-              <input
+              <input aria-label="Speaker Name"
                 type="text"
                 className="w-full bg-gray-800 border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-primary-500"
                 value={speakerName}
@@ -526,7 +526,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
 
             <div>
               <label className="block text-gray-400 mb-1">Title / Subtitle</label>
-              <input
+              <input aria-label="Title / Subtitle"
                 type="text"
                 className="w-full bg-gray-800 border border-gray-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-primary-500"
                 value={speakerTitle}
@@ -538,7 +538,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-gray-400 mb-1">Start Time (s)</label>
-                <input
+                <input aria-label="Start Time"
                   type="number"
                   step="0.5"
                   min="0"
@@ -549,7 +549,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
               </div>
               <div>
                 <label className="block text-gray-400 mb-1">Duration (s)</label>
-                <input
+                <input aria-label="Duration"
                   type="number"
                   step="0.5"
                   min="0.5"
@@ -562,7 +562,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
 
             {/* Preview Banner */}
             <div className="p-2 bg-gray-950 rounded border border-gray-800 space-y-0.5">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 block mb-1">Preview</span>
+              <span className="text-[10px] uppercase tracking-wider text-gray-400 block mb-1">Preview</span>
               <div className="font-bold text-white text-xs">{speakerName || 'Speaker Name'}</div>
               <div className="text-[10px] text-yellow-400">{speakerTitle || 'Title or Occupation'}</div>
             </div>
@@ -590,9 +590,9 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
             </div>
 
             {isLoadingLayers ? (
-              <div className="text-center py-4 text-gray-500">Loading layers...</div>
+              <div className="text-center py-4 text-gray-400">Loading layers...</div>
             ) : layers.length === 0 ? (
-              <div className="text-center py-6 text-gray-500 space-y-1">
+              <div className="text-center py-6 text-gray-400 space-y-1">
                 <Layers className="w-6 h-6 mx-auto opacity-40" />
                 <p>No graphics layers added yet.</p>
                 <p className="text-[10px]">Use the Title or Lower 3rd tab to add one.</p>
@@ -608,7 +608,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                   <div className="flex items-start justify-between gap-1">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className="px-1 py-0.2 bg-primary-900/60 text-primary-300 rounded text-[9px] uppercase font-mono">
+                        <span className="px-1 py-0.2 bg-primary-900/60 text-primary-300 rounded text-[10px] uppercase font-mono">
                           {layer.layer_type}
                         </span>
                         <span className="text-[10px] text-gray-400">
@@ -656,7 +656,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                 </span>
                 <input
                   type="checkbox"
-                  checked={subtitlesEnabled}
+                  aria-label="Captions from transcript" checked={subtitlesEnabled}
                   onChange={(e) => setSubtitlesEnabled(e.target.checked)}
                   className="w-4 h-4 accent-primary-500 cursor-pointer rounded"
                 />
@@ -740,7 +740,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                     min="18"
                     max="52"
                     step="2"
-                    value={subtitleFontSize}
+                    aria-label="Subtitle size" value={subtitleFontSize}
                     onChange={(e) => setSubtitleFontSize(parseInt(e.target.value))}
                     className="w-full accent-primary-500"
                   />
@@ -750,7 +750,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                   <span className="text-gray-300">Dark Background Pill Box</span>
                   <input
                     type="checkbox"
-                    checked={subtitleBox}
+                    aria-label="Dark background pill box" checked={subtitleBox}
                     onChange={(e) => setSubtitleBox(e.target.checked)}
                     className="w-4 h-4 accent-primary-500 cursor-pointer rounded"
                   />

@@ -249,7 +249,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
             <button
               onClick={loadAnalysis}
               disabled={isLoading || isFixing}
-              className="flex-1 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-purple-950"
+              className="flex-1 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 disabled:bg-nle-border disabled:text-gray-400 text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-purple-950"
             >
               {isLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -263,7 +263,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
             <button
               onClick={handleAutoFix}
               disabled={isFixing || isLoading || issues.length === 0}
-              className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-500 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-emerald-950"
+              className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-nle-border disabled:text-gray-400 text-white font-medium rounded transition-colors flex items-center gap-1.5 shadow-sm shadow-emerald-950"
               title="Automatically repair detected issues"
             >
               {isFixing ? (
@@ -320,9 +320,9 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
           {/* Empty State */}
           {!isLoading && score === null && !error && (
             <div className="py-6 text-center text-nle-textMuted flex flex-col items-center gap-2">
-              <ShieldAlert className="w-8 h-8 text-gray-500" />
+              <ShieldAlert className="w-8 h-8 text-gray-400" />
               <p className="text-xs font-medium text-gray-300">No Critique Available</p>
-              <p className="text-[11px] text-gray-500 max-w-xs">
+              <p className="text-[11px] text-gray-400 max-w-xs">
                 Click "Analyze Edit" to evaluate pacing, story coherence, and continuity.
               </p>
             </div>

@@ -127,7 +127,7 @@ export const ScreenplayPanel: React.FC<ScreenplayPanelProps> = ({
             rows={3}
             value={scriptInput}
             onChange={(e) => setScriptInput(e.target.value)}
-            placeholder={'INT. STUDIO - DAY\nHOST\nWelcome back to the channel.'}
+            aria-label="Screenplay text" placeholder={'INT. STUDIO - DAY\nHOST\nWelcome back to the channel.'}
             className="w-full bg-neutral-800 text-xs rounded p-2 outline-none border border-neutral-700"
           />
           <button
@@ -177,7 +177,7 @@ export const ScreenplayPanel: React.FC<ScreenplayPanelProps> = ({
         )}
 
         {displayScenes.length === 0 && screenplays.length === 0 && (
-          <div className="text-xs text-neutral-500 text-center mt-6">
+          <div className="text-xs text-neutral-400 text-center mt-6">
             No screenplay loaded. Paste Fountain script above to parse scenes &amp; dialogue.
           </div>
         )}

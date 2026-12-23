@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { History, Save, RotateCcw, Edit2, Check, X, AlertCircle, Clock, Loader2 } from 'lucide-react';
 import { versionsApi } from '@/lib/api';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface Version {
   version_id: string;
@@ -34,6 +35,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [confirmVersion, setConfirmVersion] = useState<Version | null>(null);
+  const confirmRef = useFocusTrap(confirmVersion !== null);
 
   // 1. Load versions: GET /api/v1/projects/{projectId}/versions
   const fetchVersions = useCallback(async () => {
@@ -165,7 +167,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
             Project Versions
           </h2>
         </div>
-        <span className="text-[11px] font-mono text-neutral-500">
+        <span className="text-[11px] font-mono text-neutral-400">
           {versions.length} {versions.length === 1 ? 'snapshot' : 'snapshots'}
         </span>
       </div>
@@ -177,6 +179,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
             type="text"
             value={snapshotLabel}
             onChange={(e) => setSnapshotLabel(e.target.value)}
+            aria-label="Snapshot label (optional)"
             placeholder="Snapshot label (optional)..."
             disabled={saving}
             className="flex-1 bg-neutral-800 border border-neutral-700 rounded px-2.5 py-1.5 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-blue-500"
@@ -220,14 +223,14 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
       {/* Confirmation Dialog Modal */}
       {confirmVersion && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="bg-neutral-900 border border-neutral-700 rounded-lg max-w-sm w-full p-4 shadow-2xl flex flex-col gap-3">
+          <div ref={confirmRef} role="alertdialog" aria-modal="true" aria-labelledby="confirm-restore-title" aria-describedby="confirm-restore-desc" className="bg-neutral-900 border border-neutral-700 rounded-lg max-w-sm w-full p-4 shadow-2xl flex flex-col gap-3">
             <div className="flex items-start gap-3">
               <div className="p-2 bg-amber-500/10 text-amber-400 rounded-full">
                 <RotateCcw className="w-5 h-5" />
               </div>
               <div className="flex-1">
-                <h3 className="text-sm font-semibold text-neutral-100">Confirm Restore</h3>
-                <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
+                <h3 id="confirm-restore-title" className="text-sm font-semibold text-neutral-100">Confirm Restore</h3>
+                <p id="confirm-restore-desc" className="mt-1 text-xs text-neutral-400 leading-relaxed">
                   Restore to version {confirmVersion.version_number}? This will overwrite current timeline.
                 </p>
               </div>
@@ -282,10 +285,10 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
 
         {/* Empty State */}
         {!loading && versions.length === 0 && (
-          <div className="h-48 flex flex-col items-center justify-center text-center p-6 text-neutral-500">
+          <div className="h-48 flex flex-col items-center justify-center text-center p-6 text-neutral-400">
             <History className="w-10 h-10 mb-2 text-neutral-700" />
             <p className="font-medium text-neutral-400 text-xs">No versions saved yet</p>
-            <p className="mt-1 text-[11px] text-neutral-500 max-w-xs">
+            <p className="mt-1 text-[11px] text-neutral-400 max-w-xs">
               Click &quot;Save Snapshot&quot; above to capture milestone versions of your timeline.
             </p>
           </div>
@@ -311,7 +314,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center gap-1 text-[11px] text-neutral-400 font-mono">
-                    <Clock className="w-3 h-3 text-neutral-500" />
+                    <Clock className="w-3 h-3 text-neutral-400" />
                     <span>{formatDate(ver.created_at)}</span>
                   </div>
                 </div>
@@ -322,7 +325,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                     <div className="flex items-center gap-1.5 w-full">
                       <input
                         type="text"
-                        value={editingText}
+                        aria-label="Version label" value={editingText}
                         onChange={(e) => setEditingText(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') saveInlineLabel(ver.version_id);
@@ -340,7 +343,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                       </button>
                       <button
                         onClick={cancelInlineEditing}
-                        title="Cancel"
+                        title="Cancel" aria-label="Cancel"
                         className="p-1 text-neutral-400 hover:bg-neutral-700 rounded"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -368,7 +371,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
 
                 {/* Actions: Restore Button */}
                 <div className="pt-2 border-t border-neutral-800/80 flex items-center justify-between">
-                  <span className="text-[10px] text-neutral-500 font-mono">
+                  <span className="text-[10px] text-neutral-400 font-mono">
                     ID: {ver.version_id.slice(0, 8)}
                   </span>
                   <button

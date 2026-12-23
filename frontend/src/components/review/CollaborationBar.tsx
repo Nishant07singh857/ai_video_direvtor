@@ -212,13 +212,13 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
                 <input
                   type="email"
                   required
-                  placeholder="teammate@email.com"
+                  aria-label="Invite by email" placeholder="teammate@email.com"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   className="director-input flex-1 text-[11px]"
                 />
                 <select
-                  value={inviteRole}
+                  aria-label="Invite role" value={inviteRole}
                   onChange={(e) => setInviteRole(e.target.value as any)}
                   className="director-input text-[11px]"
                 >

@@ -15,9 +15,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from sqlalchemy.exc import IntegrityError
+
+from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user, oauth2_scheme
-from app.core.security import create_access_token, get_password_hash, revoke_token, verify_password
+from app.core.security import (
+    DUMMY_PASSWORD_HASH,
+    create_access_token,
+    get_password_hash_async,
+    revoke_token,
+    verify_password_async,
+)
 from app.models import User
 from app.schemas import Token, UserCreate, UserResponse
 
@@ -27,25 +35,37 @@ router = APIRouter()
 @router.post("/auth/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
     email_norm = user_data.email.strip().lower()
-    result = await db.execute(select(User).where(User.email == email_norm))
-    if result.scalar_one_or_none():
+    # Hash first, off the event loop and before any DB transaction opens, so
+    # ~1s of bcrypt CPU never holds a pooled connection / SQLite write lock.
+    hashed_password = await get_password_hash_async(user_data.password)
+    try:
+        result = await db.execute(select(User).where(User.email == email_norm))
+        if result.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email already registered",
+            )
+        user = User(
+            email=email_norm,
+            hashed_password=hashed_password,
+            full_name=user_data.full_name,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IntegrityError as exc:
+        # Concurrent registration of the same email won the race.
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered",
-        )
-
-    user = User(
-        email=email_norm,
-        hashed_password=get_password_hash(user_data.password),
-        full_name=user_data.full_name,
-    )
-    db.add(user)
-    try:
-        await db.commit()
-        await db.refresh(user)
+        ) from exc
     except Exception as exc:
         await db.rollback()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+        raise db_error_http_exception(exc, "register") from exc
 
     return user
 
@@ -58,9 +78,19 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     email_norm = username.strip().lower()
-    result = await db.execute(select(User).where(User.email == email_norm))
-    user = result.scalar_one_or_none()
-    if not user or not user.is_active or not verify_password(password, user.hashed_password):
+    try:
+        result = await db.execute(select(User).where(User.email == email_norm))
+        user = result.scalar_one_or_none()
+    except Exception as exc:
+        await db.rollback()
+        raise db_error_http_exception(exc, "login") from exc
+    # Always run one bcrypt verify (against a dummy hash for unknown emails),
+    # off the event loop, so timing reveals neither account existence nor
+    # blocks other requests.
+    password_ok = await verify_password_async(
+        password, user.hashed_password if user else DUMMY_PASSWORD_HASH
+    )
+    if not user or not user.is_active or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",

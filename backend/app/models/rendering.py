@@ -3,7 +3,7 @@ from datetime import datetime, UTC
 from typing import Optional
 from enum import Enum as PyEnum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, func, Integer, Index, Float
+from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, func, Integer, Index, Float, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -34,12 +34,23 @@ class RenderPresetPlatform(str, PyEnum):
 
 class RenderJob(Base):
     __tablename__ = "render_jobs"
+    # Composite from migration d4e5f6a7b8c9 (replaces ix_render_jobs_project_id
+    # and the duplicate ix_render_jobs_project/_timeline/_preset indexes;
+    # ix_render_jobs_timeline_id/_preset_id from index=True remain).
+    __table_args__ = (
+        Index(
+            "ix_render_jobs_project_status_created",
+            "project_id",
+            "status",
+            text("created_at DESC"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     timeline_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("timelines.id", ondelete="SET NULL"), nullable=True, index=True
@@ -171,12 +182,9 @@ class RenderCache(Base):
     )
 
 
-# Add indexes
-Index("ix_render_jobs_project", RenderJob.project_id)
-Index("ix_render_jobs_timeline", RenderJob.timeline_id)
+# Add indexes (project/timeline/preset duplicates dropped by d4e5f6a7b8c9)
 Index("ix_render_jobs_status", RenderJob.status)
 Index("ix_render_jobs_job_type", RenderJob.job_type)
-Index("ix_render_jobs_preset", RenderJob.preset_id)
 Index("ix_render_presets_platform", RenderPreset.platform)
 Index("ix_render_presets_default", RenderPreset.is_default)
 Index("ix_proxy_media_asset", ProxyMedia.media_asset_id)

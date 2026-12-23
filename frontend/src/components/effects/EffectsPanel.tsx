@@ -273,7 +273,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-5 border-b border-gray-800 text-[9px] bg-gray-950/50">
+      <div className="grid grid-cols-5 border-b border-gray-800 text-[10px] bg-gray-950/50">
         <button
           onClick={() => setActiveTab('effects')}
           className={`py-2 px-1 text-center font-medium border-b-2 transition-colors ${
@@ -352,7 +352,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               <span className="font-semibold text-white text-[11px] block">Apply Effect</span>
               <div>
                 <label className="text-gray-400 block mb-1">Effect Type</label>
-                <select
+                <select aria-label="Effect Type"
                   className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-white"
                   value={selectedEffectType}
                   onChange={(e) => handleEffectTypeChange(e.target.value)}
@@ -377,7 +377,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                   min={currentConfig.min}
                   max={currentConfig.max}
                   step={currentConfig.step}
-                  value={effectIntensity}
+                  aria-label="Effect intensity" value={effectIntensity}
                   onChange={(e) => setEffectIntensity(parseFloat(e.target.value))}
                   className="w-full accent-primary-500"
                 />
@@ -399,9 +399,9 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               </span>
 
               {isLoadingEffects ? (
-                <div className="text-center py-3 text-gray-500">Loading effects...</div>
+                <div className="text-center py-3 text-gray-400">Loading effects...</div>
               ) : activeEffects.length === 0 ? (
-                <div className="text-center py-5 text-gray-500 text-[11px]">
+                <div className="text-center py-5 text-gray-400 text-[11px]">
                   No effects applied to this clip yet.
                 </div>
               ) : (
@@ -445,7 +445,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                           min={cfg.min}
                           max={cfg.max}
                           step={cfg.step}
-                          value={intensityVal}
+                          aria-label="Effect intensity" value={intensityVal}
                           onChange={(e) => handleUpdateIntensity(eff, parseFloat(e.target.value))}
                           className="w-full accent-primary-500"
                         />
@@ -473,7 +473,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-white text-xs">{p.name}</span>
-                  <span className="text-[9px] font-mono px-1 py-0.2 bg-primary-900/60 text-primary-300 rounded uppercase">
+                  <span className="text-[10px] font-mono px-1 py-0.2 bg-primary-900/60 text-primary-300 rounded uppercase">
                     {p.effect_type}
                   </span>
                 </div>
@@ -488,7 +488,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           <div className="space-y-4">
             <div>
               <label className="text-gray-400 block mb-1">Duration: {transitionDuration.toFixed(1)}s</label>
-              <input
+              <input aria-label="Duration"
                 type="range"
                 min="0.2"
                 max="2.0"
@@ -531,7 +531,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               <span className="font-medium text-white">Enable Green Screen</span>
               <input
                 type="checkbox"
-                checked={chromaEnabled}
+                aria-label="Enable green screen" checked={chromaEnabled}
                 onChange={(e) => setChromaEnabled(e.target.checked)}
                 className="w-4 h-4 accent-primary-500 cursor-pointer rounded"
               />
@@ -542,7 +542,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 <div>
                   <label className="text-gray-400 block mb-1">Key Color</label>
                   <div className="flex items-center gap-2 bg-gray-800 p-1.5 rounded border border-gray-700">
-                    <input
+                    <input aria-label="Key Color"
                       type="color"
                       value={chromaColor}
                       onChange={(e) => setChromaColor(e.target.value)}
@@ -562,7 +562,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                     min="0.05"
                     max="0.8"
                     step="0.05"
-                    value={chromaSimilarity}
+                    aria-label="Similarity threshold" value={chromaSimilarity}
                     onChange={(e) => setChromaSimilarity(parseFloat(e.target.value))}
                     className="w-full accent-primary-500"
                   />
@@ -578,7 +578,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                     min="0.0"
                     max="0.5"
                     step="0.02"
-                    value={chromaBlend}
+                    aria-label="Edge smoothness" value={chromaBlend}
                     onChange={(e) => setChromaBlend(parseFloat(e.target.value))}
                     className="w-full accent-primary-500"
                   />
@@ -625,11 +625,11 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 min="0.2"
                 max="4.0"
                 step="0.1"
-                value={speedMultiplier}
+                aria-label="Speed multiplier" value={speedMultiplier}
                 onChange={(e) => setSpeedMultiplier(parseFloat(e.target.value))}
                 className="w-full accent-primary-500"
               />
-              <div className="flex justify-between text-[10px] text-gray-500 mt-1">
+              <div className="flex justify-between text-[10px] text-gray-400 mt-1">
                 <span>0.2x (Super Slow)</span>
                 <span>4.0x (Hyperlapse)</span>
               </div>

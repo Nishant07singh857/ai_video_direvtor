@@ -121,7 +121,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
           type="text"
           value={newBinName}
           onChange={(e) => setNewBinName(e.target.value)}
-          placeholder="New bin name…"
+          aria-label="New bin name" placeholder="New bin name…"
           className="flex-1 bg-neutral-800 text-xs rounded px-2 py-1 text-white outline-none border border-neutral-700"
         />
         <button
@@ -136,7 +136,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
       {error && <p className="px-2.5 pt-2 text-[11px] text-rose-400" role="alert">{error}</p>}
       <div className="flex-1 overflow-y-auto py-2 px-1 space-y-1">
         {bins.length === 0 && (
-          <div className="text-xs text-neutral-500 p-3 text-center">
+          <div className="text-xs text-neutral-400 p-3 text-center">
             No bins yet. Create a bin above to organize project footage.
           </div>
         )}
@@ -151,7 +151,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                 >
                   <span>{isOpen ? '▼' : '▶'}</span>
                   <span>📁 {bin.name}</span>
-                  <span className="text-neutral-500">({bin.media_ids.length})</span>
+                  <span className="text-neutral-400">({bin.media_ids.length})</span>
                 </button>
                 {selectedMediaId && (
                   <button
@@ -182,7 +182,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                             e.stopPropagation();
                             void run(async () => { await mediaManagementApi.removeAsset(projectId, bin.id, mid); await loadOverview(); }, 'Could not remove asset from bin.');
                           }}
-                          className="text-neutral-500 hover:text-rose-400 ml-1"
+                          className="text-neutral-400 hover:text-rose-400 ml-1"
                           title="Remove from bin"
                         >
                           ×
@@ -222,7 +222,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                 type="text"
                 value={newTag}
                 onChange={(e) => setNewTag(e.target.value)}
-                placeholder="Add tag…"
+                aria-label="Add tag" placeholder="Add tag…"
                 className="flex-1 bg-neutral-800 rounded px-2 py-1 text-xs outline-none border border-neutral-700"
               />
               <button
@@ -241,7 +241,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                 type="number"
                 min={0}
                 step="0.5"
-                value={newMarkerTime}
+                aria-label="Marker time (seconds)" value={newMarkerTime}
                 onChange={(e) => setNewMarkerTime(Number(e.target.value))}
                 className="w-16 bg-neutral-800 rounded px-1.5 py-1 text-xs outline-none border border-neutral-700"
               />
@@ -249,7 +249,7 @@ export const ProjectBin: React.FC<ProjectBinProps> = ({
                 type="text"
                 value={newMarkerName}
                 onChange={(e) => setNewMarkerName(e.target.value)}
-                placeholder="Marker note…"
+                aria-label="Marker note" placeholder="Marker note…"
                 className="flex-1 bg-neutral-800 rounded px-2 py-1 text-xs outline-none border border-neutral-700"
               />
               <button

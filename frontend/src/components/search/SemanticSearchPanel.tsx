@@ -201,7 +201,8 @@ export function SemanticSearchPanel({
             )}
           </div>
           <input
-            type="text"
+            type="search"
+            aria-label={mode === 'shots' ? 'Search shots' : 'Search dialogue'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
@@ -209,13 +210,13 @@ export function SemanticSearchPanel({
                 ? 'Search shots (e.g. "red car driving fast", "close up interview")…'
                 : 'Search dialogue (e.g. "he said goodbye", "welcome back")…'
             }
-            className="w-full pl-9 pr-8 py-2 bg-gray-800 border border-gray-700/70 rounded-lg text-xs text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition"
+            className="w-full pl-9 pr-8 py-2 bg-gray-800 border border-gray-700/70 rounded-lg text-xs text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition"
           />
           {query && (
             <button
               onClick={clearQuery}
               className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-200"
-              title="Clear search"
+              title="Clear search" aria-label="Clear search"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -226,7 +227,7 @@ export function SemanticSearchPanel({
       {/* Results / Skeletons / Empty states */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
         {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-950/40 border border-red-800/60 rounded-lg text-xs text-red-300">
+          <div role="alert" className="flex items-center gap-2 p-3 bg-red-950/40 border border-red-800/60 rounded-lg text-xs text-red-300">
             <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
             <span>{error}</span>
           </div>
@@ -258,15 +259,17 @@ export function SemanticSearchPanel({
               shotResults.map((shot) => {
                 const matchPct = Math.round((shot.score || 0) * 100);
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={shot.shot_id}
                     onClick={() => handleCardClick(shot.start_time)}
-                    className="group relative flex gap-3 p-2.5 rounded-lg border border-gray-800 bg-gray-800/50 hover:bg-gray-800 hover:border-primary-500/40 transition-all cursor-pointer"
+                    aria-label={`Seek to ${formatTimecode(shot.start_time)}: ${shot.description}`}
+                    className="group relative flex w-full gap-3 p-2.5 rounded-lg border border-gray-800 bg-gray-800/50 hover:bg-gray-800 hover:border-primary-500/40 transition-all cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                   >
                     {/* Thumbnail */}
                     <div className="relative w-20 h-14 rounded overflow-hidden bg-gray-950 border border-gray-700/50 flex-shrink-0 flex items-center justify-center">
                       {shot.thumbnail_url ? (
-                        <img
+                        <img loading="lazy" decoding="async"
                           src={shot.thumbnail_url}
                           alt={shot.description}
                           className="w-full h-full object-cover"
@@ -276,7 +279,7 @@ export function SemanticSearchPanel({
                           }}
                         />
                       ) : null}
-                      <Film className="w-6 h-6 text-gray-600 absolute" />
+                      <Film className="w-6 h-6 text-gray-400 absolute" />
                       <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                         <Play className="w-4 h-4 text-white fill-current" />
                       </div>
@@ -308,14 +311,14 @@ export function SemanticSearchPanel({
                         </p>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })
             ) : hasSearched ? (
               <div className="text-center py-8 text-gray-400 space-y-1">
-                <Film className="w-7 h-7 mx-auto text-gray-600 mb-2" />
+                <Film className="w-7 h-7 mx-auto text-gray-400 mb-2" />
                 <p className="text-xs font-medium">No matching video shots found</p>
-                <p className="text-[11px] text-gray-500">
+                <p className="text-[11px] text-gray-400">
                   Try searching for camera movements, actions, or dialogue.
                 </p>
               </div>
@@ -328,30 +331,32 @@ export function SemanticSearchPanel({
           <>
             {transcriptResults.length > 0 ? (
               transcriptResults.map((seg) => (
-                <div
+                <button
+                  type="button"
                   key={seg.segment_id}
                   onClick={() => handleCardClick(seg.start_time)}
-                  className="group p-3 rounded-lg border border-gray-800 bg-gray-800/50 hover:bg-gray-800 hover:border-primary-500/40 transition-all cursor-pointer space-y-1.5"
+                  aria-label={`Seek to dialogue at ${formatTimecode(seg.start_time)}: ${seg.text}`}
+                  className="group block w-full p-3 rounded-lg border border-gray-800 bg-gray-800/50 hover:bg-gray-800 hover:border-primary-500/40 transition-all cursor-pointer space-y-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                 >
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="flex items-center gap-1 text-primary-400 font-mono">
                       <Clock className="w-3 h-3" />
                       {formatTimecode(seg.start_time)} – {formatTimecode(seg.end_time)}
                     </span>
-                    <span className="text-[10px] text-gray-500 group-hover:text-primary-300 transition-colors flex items-center gap-1">
+                    <span className="text-[10px] text-gray-400 group-hover:text-primary-300 transition-colors flex items-center gap-1">
                       Seek to dialogue <Play className="w-2.5 h-2.5 fill-current" />
                     </span>
                   </div>
                   <p className="text-xs text-gray-200 italic leading-snug pl-2 border-l-2 border-primary-500/50">
                     &ldquo;{seg.text}&rdquo;
                   </p>
-                </div>
+                </button>
               ))
             ) : hasSearched ? (
               <div className="text-center py-8 text-gray-400 space-y-1">
-                <MessageSquare className="w-7 h-7 mx-auto text-gray-600 mb-2" />
+                <MessageSquare className="w-7 h-7 mx-auto text-gray-400 mb-2" />
                 <p className="text-xs font-medium">No dialogue matches found</p>
-                <p className="text-[11px] text-gray-500">
+                <p className="text-[11px] text-gray-400">
                   Try searching for spoken keywords or shorter phrases.
                 </p>
               </div>
@@ -361,12 +366,12 @@ export function SemanticSearchPanel({
 
         {/* Initial Empty State */}
         {!hasSearched && !loading && (
-          <div className="text-center py-12 text-gray-500 space-y-2">
-            <Search className="w-8 h-8 mx-auto text-gray-600 mb-1" />
+          <div className="text-center py-12 text-gray-400 space-y-2">
+            <Search className="w-8 h-8 mx-auto text-gray-400 mb-1" />
             <p className="text-xs font-medium text-gray-300">
               Instant Semantic Search
             </p>
-            <p className="text-[11px] text-gray-500 max-w-xs mx-auto">
+            <p className="text-[11px] text-gray-400 max-w-xs mx-auto">
               Type keywords above to discover relevant video shots by visual narrative or find spoken words in the transcript.
             </p>
           </div>

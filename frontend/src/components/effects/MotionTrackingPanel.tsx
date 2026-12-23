@@ -124,7 +124,7 @@ export function MotionTrackingPanel({ mediaId, filePath }: { mediaId?: string; f
         <div className="flex gap-3">
           <div className="flex-1">
             <label className="text-xs text-gray-400">Shakiness: {shakiness}</label>
-            <input
+            <input aria-label="Shakiness"
               type="range"
               min={1}
               max={10}
@@ -135,7 +135,7 @@ export function MotionTrackingPanel({ mediaId, filePath }: { mediaId?: string; f
           </div>
           <div className="flex-1">
             <label className="text-xs text-gray-400">Smoothing: {smoothing}</label>
-            <input
+            <input aria-label="Smoothing"
               type="range"
               min={1}
               max={30}

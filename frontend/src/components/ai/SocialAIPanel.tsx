@@ -23,7 +23,7 @@ function CopyButton({ text }: { text: string }) {
     });
   }
   return (
-    <button className="director-btn icon text-[11px]" onClick={doCopy} title="Copy to clipboard">
+    <button className="director-btn icon text-[11px]" onClick={doCopy} title="Copy to clipboard" aria-label="Copy to clipboard">
       <Copy size={12} />
       {copied && <span className="ml-1 text-emerald-400">Copied!</span>}
     </button>
@@ -124,7 +124,7 @@ export function SocialAIPanel({ projectId, timelineId }: { projectId?: string; t
 
       <div>
         <label className="director-label">Video Description</label>
-        <textarea
+        <textarea aria-label="Video Description"
           className="director-input mt-1 h-20 resize-none"
           placeholder={`Describe your ${selectedPlatform.label} video content…`}
           value={description}

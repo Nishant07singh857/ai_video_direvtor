@@ -1,17 +1,40 @@
+"""Health, liveness and readiness probes.
+
+Semantics (kept stable for existing consumers):
+- ``GET /health/live``  -- process is up; never touches dependencies.
+- ``GET /health/ready`` -- traffic gate: 200 only when DB + writable storage
+  (and Celery workers, when Celery is enabled) are usable; otherwise 503.
+  FFmpeg/Redis are reported but do not gate when Celery is disabled (sync
+  fallback); a missing FFmpeg degrades renders, not API availability.
+- ``GET /health``       -- deep informational report (DB, disk, FFmpeg, Redis,
+  Celery, job-queue depth); always 200, ``status`` carries healthy/degraded.
+- ``GET /health/db|redis|celery`` -- single-dependency probes; 503 when the
+  dependency is unhealthy so external monitors can alert on status code.
+
+No payload ever contains connection strings, exception text or absolute
+filesystem paths.  Probes fail fast (short timeouts, no retries) -- a health
+check that retries masks outages and piles load onto a struggling dependency.
+"""
+
 import os
 import shutil
 import time
-from pathlib import Path
-
 from typing import Any, Dict, Union
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.observability import (
+    check_celery,
+    check_database,
+    check_ffmpeg,
+    check_redis,
+    check_storage_writable,
+    job_queue_depth,
+)
 
 router = APIRouter()
 
@@ -24,35 +47,32 @@ async def liveness_probe() -> Dict[str, Any]:
 
 @router.get("/health/ready")
 async def readiness_probe(db: AsyncSession = Depends(get_db)) -> JSONResponse:
-    """Deployment readiness probe: verifies DB, writable media storage, and FFmpeg binary."""
-    db_ok = False
-    try:
-        await db.execute(text("SELECT 1"))
-        db_ok = True
-    except Exception:
-        db_ok = False
+    """Deployment readiness probe: DB, writable storage, FFmpeg, Redis, Celery."""
+    db_check = await check_database(db)
+    storage_ok = check_storage_writable()
+    ffmpeg_check = check_ffmpeg()
+    redis_check = await check_redis()
+    celery_check = await check_celery()
 
-    storage_ok = False
-    try:
-        root = Path(settings.MEDIA_STORAGE_ROOT).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        probe_file = root / ".readiness_probe"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink(missing_ok=True)
-        storage_ok = True
-    except Exception:
-        storage_ok = False
-
-    ffmpeg_path = settings.FFMPEG_PATH or shutil.which("ffmpeg")
-    ffmpeg_ok = bool(ffmpeg_path and os.path.isfile(ffmpeg_path))
-
-    ready = db_ok and storage_ok
+    ready = bool(db_check["ok"] and storage_ok)
+    if settings.CELERY_ENABLED:
+        # With workers expected, no live worker (or its Redis broker) means
+        # queued jobs would silently pile up -- not ready.
+        ready = ready and bool(celery_check["ok"]) and bool(redis_check["ok"])
     payload = {
         "status": "ready" if ready else "not_ready",
         "checks": {
-            "database": db_ok,
+            "database": db_check["ok"],
             "storage": storage_ok,
-            "ffmpeg": ffmpeg_ok,
+            "ffmpeg": ffmpeg_check["ok"],
+            "redis": redis_check["ok"],
+            "celery": celery_check["ok"],
+        },
+        "checks_detail": {
+            "database": db_check,
+            "ffmpeg": ffmpeg_check,
+            "redis": redis_check,
+            "celery": celery_check,
         },
         "environment": settings.ENVIRONMENT,
     }
@@ -61,18 +81,10 @@ async def readiness_probe(db: AsyncSession = Depends(get_db)) -> JSONResponse:
 
 @router.get("/health")
 async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    """Rich health check: DB ping, disk space, FFmpeg availability."""
-    t0 = time.monotonic()
-
-    # Database ping
-    db_ok = False
-    db_latency_ms: Union[float, None] = None
-    try:
-        await db.execute(text("SELECT 1"))
-        db_ok = True
-        db_latency_ms = round((time.monotonic() - t0) * 1000, 1)
-    except Exception:
-        db_ok = False
+    """Rich health check: DB ping, disk space, FFmpeg, Redis, Celery, queue depth."""
+    db_check = await check_database(db)
+    db_ok = bool(db_check["ok"])
+    db_latency_ms: Union[float, None] = db_check["latency_ms"]
 
     # Disk space (informational only, Gap 3): measured on the media volume,
     # NOT the process CWD, and a small/full disk no longer flips the whole
@@ -87,47 +99,63 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         disk_free_gb = disk_total_gb = None  # type: ignore[assignment]
         disk_ok = False
 
-    # FFmpeg available
-    ffmpeg_path = shutil.which("ffmpeg")
-    ffmpeg_ok = ffmpeg_path is not None and os.path.isfile(ffmpeg_path)
+    ffmpeg_check = check_ffmpeg()
+    ffmpeg_path = settings.FFMPEG_PATH or shutil.which("ffmpeg")
+    redis_check = await check_redis()
+    celery_check = await check_celery()
+    queue_depth = await job_queue_depth(db) if db_ok else None
 
     overall = "healthy" if db_ok else "degraded"  # disk_ok reported, not gating (see above)
 
     return {
         "status": overall,
         "app": settings.APP_NAME,
-        "version": "0.1.0",
+        "version": settings.APP_VERSION,
         "checks": {
             "database": {"ok": db_ok, "latency_ms": db_latency_ms},
             "disk": {"free_gb": disk_free_gb, "total_gb": disk_total_gb, "ok": disk_ok},
-            "ffmpeg": {"ok": ffmpeg_ok, "path": ffmpeg_path},
+            # Basename only: absolute paths are needless information disclosure.
+            "ffmpeg": {"ok": ffmpeg_check["ok"],
+                       "path": os.path.basename(ffmpeg_path) if ffmpeg_path else None},
+            "redis": redis_check,
+            "celery": celery_check,
+            "job_queue": {"ok": queue_depth is not None, "depth": queue_depth},
         },
         "timestamp": round(time.time(), 3),
     }
 
 
 @router.get("/health/db")
-async def db_health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    try:
-        result = await db.execute(text("SELECT 1"))
-        result.scalar_one()
-        return {"status": "healthy", "database": "connected"}
-    except Exception:
-        return {"status": "unhealthy", "database": "disconnected", "error": "database unavailable"}
+async def db_health_check(db: AsyncSession = Depends(get_db)) -> JSONResponse:
+    check = await check_database(db)
+    if check["ok"]:
+        return JSONResponse(status_code=200,
+                            content={"status": "healthy", "database": "connected",
+                                     "latency_ms": check["latency_ms"]})
+    return JSONResponse(status_code=503,
+                        content={"status": "unhealthy", "database": "disconnected",
+                                 "error": "database unavailable"})
 
 
 @router.get("/health/redis")
-async def redis_health_check() -> Dict[str, Any]:
-    """Check Redis connectivity — returns unhealthy gracefully if not configured."""
-    try:
-        import redis.asyncio as aioredis
-        from app.core.config import settings
-        redis_url = getattr(settings, "REDIS_URL", None)
-        if not redis_url:
-            return {"status": "unhealthy", "redis": "not configured"}
-        r = aioredis.from_url(redis_url, socket_connect_timeout=0.35, socket_timeout=0.5)
-        await r.ping()
-        await r.close()
-        return {"status": "healthy", "redis": "connected"}
-    except Exception:
-        return {"status": "unhealthy", "redis": "unavailable"}
+async def redis_health_check() -> JSONResponse:
+    """Check Redis connectivity — 503 (not a stack trace) when absent/unreachable."""
+    check = await check_redis()
+    healthy = bool(check["ok"])
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={"status": "healthy" if healthy else "unhealthy",
+                 "redis": check["status"]},
+    )
+
+
+@router.get("/health/celery")
+async def celery_health_check() -> JSONResponse:
+    """Celery worker probe; ``disabled`` (sync fallback) is healthy-by-design."""
+    check = await check_celery()
+    healthy = bool(check["ok"])
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={"status": "healthy" if healthy else "unhealthy",
+                 "celery": check["status"]},
+    )

@@ -3,6 +3,7 @@ Rendering API endpoints.
 Handles preview/export job creation, status, download, and management.
 """
 
+import logging
 import os
 import asyncio
 import functools
@@ -16,11 +17,11 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, status, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user
 from app.services.render_job_service import get_render_job_service
 from app.services.preview_service import get_preview_service
@@ -28,7 +29,74 @@ from app.services.export_service import get_export_service
 from app.services.storage import get_storage_service
 from app.models import User, RenderPreset, RenderJob, Project, RenderJobType, Timeline, RenderJobStatus
 from app.models.rendering import RenderCache
+from app.workers.dispatch import (
+    RenderDispatchError,
+    dispatch_export_render,
+    dispatch_preview_render,
+)
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
+
+
+# Queue backpressure (load report: 30/30 export jobs accepted, no signal).
+# Count-then-create is not atomic across concurrent requests, so the caps
+# are a close bound, not an exact one; they still stop unbounded bursts.
+# Values come from Settings (RENDER_MAX_*); module constants stay
+# monkeypatchable for the load-hardening tests. The bounded dev
+# sync-fallback execution caps (RENDER_SYNC_FALLBACK_*) live in
+# app.workers.dispatch, which owns fallback task tracking.
+_MAX_QUEUED_PER_USER = settings.RENDER_MAX_QUEUED_PER_USER
+_MAX_QUEUE_DEPTH = settings.RENDER_MAX_QUEUE_DEPTH
+_ACTIVE_STATUSES = (RenderJobStatus.QUEUED, RenderJobStatus.RUNNING)
+
+
+async def _enforce_render_queue_caps(db: AsyncSession, user_id: UUID) -> None:
+    try:
+        user_active = (
+            await db.execute(
+                select(func.count(RenderJob.id))
+                .join(Project, Project.id == RenderJob.project_id)
+                .where(
+                    Project.user_id == user_id,
+                    RenderJob.status.in_(_ACTIVE_STATUSES),
+                )
+            )
+        ).scalar_one()
+        if user_active >= _MAX_QUEUED_PER_USER:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many queued render jobs; wait for one to finish",
+                headers={"Retry-After": "30"},
+            )
+        total_active = (
+            await db.execute(
+                select(func.count(RenderJob.id)).where(
+                    RenderJob.status.in_(_ACTIVE_STATUSES)
+                )
+            )
+        ).scalar_one()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        raise db_error_http_exception(exc, "render queue check") from exc
+    if total_active >= _MAX_QUEUE_DEPTH:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Render queue is full, please retry later",
+            headers={"Retry-After": "30"},
+        )
+
+
+def _dispatch_unavailable(exc: RenderDispatchError) -> HTTPException:
+    """Broker/fallback dispatch failed; dispatch.py already marked the job
+    FAILED, so surface 503 with the real state instead of orphaning it."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Render queue unavailable",
+        headers={"Retry-After": "30"},
+    )
 
 
 async def get_project(
@@ -105,8 +173,10 @@ async def create_preview_render(
     project: Project = Depends(get_project),
     timeline: Timeline = Depends(get_timeline),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Start a preview render for a timeline."""
+    await _enforce_render_queue_caps(db, current_user.id)
     preview_service = get_preview_service()
 
     result = await preview_service.create_preview_job(
@@ -121,43 +191,41 @@ async def create_preview_render(
             detail=result.error,
         )
 
-    # Queue only when explicitly enabled.  Importing Celery is not proof that
-    # a broker is reachable; avoiding an implicit broker connection keeps local
-    # development and tests deterministic.
+    # Dispatch via app.workers.dispatch: broker failure with no dev sync
+    # fallback marks the committed job FAILED (never orphaned QUEUED) and
+    # raises RenderDispatchError -> 503 here.
     try:
-        if not settings.CELERY_ENABLED:
-            raise RuntimeError("Celery queue disabled")
-        from app.workers.render_tasks import render_preview_job
-        render_preview_job.delay(str(timeline_id), str(result.render_job.id))
-    except Exception as exc:
-        if not settings.RENDER_SYNC_FALLBACK:
-            raise HTTPException(status_code=503, detail="Render queue unavailable") from exc
-        # Development fallback only. Production must have a worker/queue.
-        import asyncio
-        asyncio.create_task(preview_service.execute_preview_render(result.render_job.id))
+        dispatch_status = await dispatch_preview_render(
+            timeline_id,
+            result.render_job.id,
+            fallback_factory=lambda: preview_service.execute_preview_render(
+                result.render_job.id
+            ),
+        )
+    except RenderDispatchError as exc:
+        raise _dispatch_unavailable(exc) from exc
 
     return {
         "render_job_id": str(result.render_job.id),
         "status": "queued",
+        "dispatch": dispatch_status,
     }
 
 
-def _dispatch_export_render(export_service, timeline_id: UUID, render_job_id: UUID, preset_id: UUID) -> None:
-    """Enqueue export job onto Celery render_gpu worker or run dev sync fallback."""
+async def _dispatch_export_render(
+    export_service, timeline_id: UUID, render_job_id: UUID, preset_id: Optional[UUID]
+) -> str:
+    """Dispatch export via app.workers.dispatch (broker, or bounded dev
+    sync fallback); dispatch failure marks the job FAILED and becomes 503."""
     try:
-        if not settings.CELERY_ENABLED:
-            raise RuntimeError("Celery queue disabled")
-        from app.workers.render_tasks import render_export_job
-        render_export_job.delay(
-            str(timeline_id),
-            str(render_job_id),
-            str(preset_id),
+        return await dispatch_export_render(
+            timeline_id,
+            render_job_id,
+            preset_id,
+            fallback_factory=lambda: export_service.execute_export_render(render_job_id),
         )
-    except Exception as exc:
-        if not settings.RENDER_SYNC_FALLBACK:
-            raise HTTPException(status_code=503, detail="Render queue unavailable") from exc
-        import asyncio
-        asyncio.create_task(export_service.execute_export_render(render_job_id))
+    except RenderDispatchError as exc:
+        raise _dispatch_unavailable(exc) from exc
 
 
 # Export Render Endpoint
@@ -173,8 +241,10 @@ async def create_export_render(
     project: Project = Depends(get_project),
     timeline: Timeline = Depends(get_timeline),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Start an export render for a timeline."""
+    await _enforce_render_queue_caps(db, current_user.id)
     if body and body.get("preset_id"):
         try:
             preset_id = UUID(str(body["preset_id"]))
@@ -195,11 +265,14 @@ async def create_export_render(
             detail=result.error,
         )
 
-    _dispatch_export_render(export_service, timeline_id, result.render_job.id, result.render_job.preset_id)
+    dispatch_status = await _dispatch_export_render(
+        export_service, timeline_id, result.render_job.id, result.render_job.preset_id
+    )
 
     return {
         "render_job_id": str(result.render_job.id),
         "status": "queued",
+        "dispatch": dispatch_status,
     }
 
 
@@ -373,6 +446,8 @@ async def retry_render_job(
     render_job_id: UUID,
     project: Project = Depends(get_project),
     render_job: RenderJob = Depends(get_render_job),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Retry a failed or cancelled render job."""
     render_job_service = get_render_job_service()
@@ -383,6 +458,7 @@ async def retry_render_job(
             detail=f"Can only retry failed or cancelled jobs. Current status: {render_job.status.value}",
         )
 
+    await _enforce_render_queue_caps(db, current_user.id)
     new_job = await render_job_service.retry_job(render_job_id, project_id)
 
     if not new_job:
@@ -391,30 +467,42 @@ async def retry_render_job(
             detail="Failed to create retry job",
         )
 
-    # Queue the new job
+    # Dispatch the new job; a preset-less export still dispatches (worker
+    # parses "" back to None) instead of the old silent no-op orphan.
+    if new_job.timeline_id is None:
+        await render_job_service.update_job_status(
+            new_job.id,
+            RenderJobStatus.FAILED,
+            error_message="Render job has no timeline; cannot retry",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Render queue unavailable",
+            headers={"Retry-After": "30"},
+        )
     try:
-        if not settings.CELERY_ENABLED:
-            raise RuntimeError("Celery queue disabled")
-        from app.workers.render_tasks import render_preview_job, render_export_job
-        if new_job.job_type == RenderJobType.PREVIEW:
-            render_preview_job.delay(str(new_job.timeline_id), str(new_job.id))
-        else:
-            if new_job.preset_id:
-                render_export_job.delay(str(new_job.timeline_id), str(new_job.id), str(new_job.preset_id))
-    except Exception:
-        # Run synchronously for local dev
         if new_job.job_type == RenderJobType.PREVIEW:
             preview_service = get_preview_service()
-            import asyncio
-            asyncio.create_task(preview_service.execute_preview_render(new_job.id))
+            dispatch_status = await dispatch_preview_render(
+                new_job.timeline_id,
+                new_job.id,
+                fallback_factory=lambda: preview_service.execute_preview_render(new_job.id),
+            )
         else:
             export_service = get_export_service()
-            import asyncio
-            asyncio.create_task(export_service.execute_export_render(new_job.id))
+            dispatch_status = await dispatch_export_render(
+                new_job.timeline_id,
+                new_job.id,
+                new_job.preset_id,
+                fallback_factory=lambda: export_service.execute_export_render(new_job.id),
+            )
+    except RenderDispatchError as exc:
+        raise _dispatch_unavailable(exc) from exc
 
     return {
         "render_job_id": str(new_job.id),
         "status": "queued",
+        "dispatch": dispatch_status,
     }
 
 
@@ -634,6 +722,7 @@ async def create_rendering_job(
     preset = preset_res.scalars().first()
     preset_id = preset.id if preset else None
 
+    await _enforce_render_queue_caps(db, current_user.id)
     export_service = get_export_service()
     result = await export_service.create_export_job(
         project_id=timeline.project_id,
@@ -644,7 +733,7 @@ async def create_rendering_job(
     if not result.success:
         raise HTTPException(status_code=400, detail=result.error)
 
-    _dispatch_export_render(
+    dispatch_status = await _dispatch_export_render(
         export_service,
         timeline.id,
         result.render_job.id,
@@ -656,6 +745,7 @@ async def create_rendering_job(
         "job_id": job_id,
         "render_job_id": job_id,
         "status": "queued",
+        "dispatch": dispatch_status,
         "preset_name": body.preset_name,
     }
 
@@ -751,7 +841,8 @@ def _probe_ffmpeg_encoders() -> Dict[str, Any]:
 @router.get("/capabilities")
 async def get_render_capabilities(current_user: User = Depends(get_current_user)):
     """Detect available FFmpeg software & GPU encoders (NVENC/QSV/AMF/VideoToolbox)."""
-    return _probe_ffmpeg_encoders()
+    # First call runs subprocess probes; keep them off the event loop.
+    return await asyncio.to_thread(_probe_ffmpeg_encoders)
 
 
 @router.get("/projects/{project_id}/cache")

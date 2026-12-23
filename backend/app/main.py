@@ -9,15 +9,20 @@ for _path in [str(_ROOT_DIR), str(_BACKEND_DIR)]:
 
 import hmac
 import time
-import uuid as _uuid
 from collections import defaultdict, deque
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
-from app.core.logger import StructuredLogger
+from app.core.logger import StructuredLogger, configure_logging, request_id_var, sanitize_request_id
 from app.core.monitoring import metrics
+
+configure_logging()
 import logging
 from app.api import auth, styles, rlhf
 
@@ -51,7 +56,7 @@ async def lifespan(_app: FastAPI):
 
 
 
-app = FastAPI(title="AI Video Director API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="AI Video Director API", version=settings.APP_VERSION, lifespan=lifespan)
 
 ALLOWED_ORIGINS = settings.cors_origins
 
@@ -62,6 +67,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token"],
 )
+from app.core.security_headers import install_security
+install_security(app, environment=settings.ENVIRONMENT)
 
 _request_logger = StructuredLogger("api.request")
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -70,24 +77,107 @@ _RATE_LIMIT_MAX = 240
 _CSRF_EXEMPT_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
 
 
+# Probe/scrape paths: excluded from request metrics + access logs so health
+# polling and Prometheus scrapes do not drown real traffic signals.
+_PROBE_PATHS = {"/health", "/metrics", "/api/v1/health", "/api/v1/health/live",
+                "/api/v1/health/ready", "/api/v1/health/db",
+                "/api/v1/health/redis", "/api/v1/health/celery"}
+
+
+def _error_response(status_code: int, detail, request_id: str,
+                    headers: dict | None = None) -> JSONResponse:
+    """Uniform error shape everywhere: {"detail": ..., "request_id": ...}.
+
+    Exception headers (Retry-After on 429/503 queue caps, WWW-Authenticate
+    on 401) must survive: rebuilding the response without them silently
+    dropped the backpressure signal clients rely on.
+    """
+    merged = {**(headers or {}), "X-Request-ID": request_id}
+    return JSONResponse(status_code=status_code,
+                        content={"detail": detail, "request_id": request_id},
+                        headers=merged)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    return _error_response(exc.status_code, exc.detail,
+                           request_id_var.get() or sanitize_request_id(None),
+                           headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(exc.errors()),
+                 "request_id": request_id_var.get() or sanitize_request_id(None)},
+    )
+
+
 @app.middleware("http")
 async def observability_and_security_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or _uuid.uuid4().hex[:12]
+    request_id = sanitize_request_id(request.headers.get("X-Request-ID"))
+    token = request_id_var.set(request_id)
+    request.state.request_id = request_id
     start = time.monotonic()
+    is_probe = request.url.path in _PROBE_PATHS
+    if not is_probe:
+        metrics.inc_in_flight()
+    try:
+        response = await _dispatch(request, call_next, request_id)
+    except SQLAlchemyError:
+        # DB down / pool exhausted: honest 503, alert signal, no stack trace
+        # or connection-string-bearing exception text to the client.
+        _request_logger.exception(
+            "dependency_down", "database error handling request",
+            method=request.method, path=request.url.path, dependency="database")
+        response = _error_response(503, "Database unavailable. Retry shortly.", request_id)
+    except Exception:
+        _request_logger.exception(
+            "unhandled_exception", "unhandled exception handling request",
+            method=request.method, path=request.url.path)
+        response = _error_response(500, "Internal server error.", request_id)
+    finally:
+        if not is_probe:
+            metrics.dec_in_flight()
+    duration_ms = round((time.monotonic() - start) * 1000.0, 2)
+    if not is_probe:
+        route = getattr(request.scope.get("route"), "path", None)
+        metrics.record_request(request.method, request.url.path,
+                               response.status_code, duration_ms, route=route)
+        if response.status_code >= 500:
+            _request_logger.alert(
+                "http_5xx", f"{request.method} {request.url.path}",
+                method=request.method, path=request.url.path, route=route,
+                status_code=response.status_code, duration_ms=duration_ms)
+        else:
+            _request_logger.info(
+                f"{request.method} {request.url.path}",
+                method=request.method, path=request.url.path, route=route,
+                status_code=response.status_code, duration_ms=duration_ms)
+    response.headers["X-Request-ID"] = request_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    request_id_var.reset(token)
+    return response
 
+
+async def _dispatch(request: Request, call_next, request_id: str):
+    """Rate-limit + CSRF guards, then the real handler. May raise; caller maps."""
     env = settings.ENVIRONMENT.strip().lower()
-    if env not in {"test", "testing"} and request.url.path != "/health":
+    if env not in {"test", "testing"} and request.url.path not in _PROBE_PATHS:
         client_ip = request.client.host if request.client else "unknown"
         now = time.monotonic()
         bucket = _rate_buckets[client_ip]
         while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
             bucket.popleft()
         if len(bucket) >= _RATE_LIMIT_MAX:
-            return JSONResponse(
-                status_code=429,
-                content={"detail": "Rate limit exceeded. Retry shortly."},
-                headers={"X-Request-ID": request_id},
-            )
+            metrics.record_rate_limited()
+            _request_logger.warning(
+                "rate limit exceeded", event="rate_limited",
+                method=request.method, path=request.url.path)
+            return _error_response(429, "Rate limit exceeded. Retry shortly.", request_id)
         bucket.append(now)
 
     # Double-submit CSRF guard for browser cookie-authenticated state mutations
@@ -102,29 +192,10 @@ async def observability_and_security_middleware(request: Request, call_next):
         csrf_cookie = request.cookies.get("csrf_token") or ""
         csrf_header = request.headers.get("x-csrf-token") or ""
         if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "CSRF token missing or invalid"},
-                headers={"X-Request-ID": request_id},
-            )
+            return _error_response(403, "CSRF token missing or invalid", request_id)
 
-    response = await call_next(request)
-    duration_ms = round((time.monotonic() - start) * 1000.0, 2)
+    return await call_next(request)
 
-    metrics.record_request(request.method, request.url.path, response.status_code, duration_ms)
-    response.headers["X-Request-ID"] = request_id
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-
-    if request.url.path != "/health":
-        _request_logger.info(
-            f"{request.method} {request.url.path}",
-            request_id=request_id,
-            status_code=response.status_code,
-            duration_ms=duration_ms,
-        )
-    return response
 
 from app.api import billing
 from app.api import collaboration
@@ -209,42 +280,48 @@ def root():
 
 @app.get("/health")
 async def health_check():
-    """Root health check with db, disk, and ffmpeg checks."""
-    import os, shutil, time
-    from sqlalchemy import text
-    from app.core.database import async_session_maker
+    """Root deep health: DB, disk, FFmpeg, Redis, Celery, queue depth.
 
-    t0 = time.monotonic()
-    db_ok = False
-    db_latency_ms = None
-    try:
-        async with async_session_maker() as session:
-            await session.execute(text("SELECT 1"))
-            db_ok = True
-            db_latency_ms = round((time.monotonic() - t0) * 1000, 1)
-    except Exception:
-        pass
+    Always 200 with ``status`` healthy/degraded (existing consumers);
+    ``/api/v1/health/ready`` is the 503-gating readiness probe.
+    """
+    from app.core.observability import (
+        check_celery, check_database_standalone, check_disk, check_ffmpeg,
+        check_redis, job_queue_depth,
+    )
 
-    try:
-        disk = shutil.disk_usage(".")
-        disk_free_gb = round(disk.free / (1024 ** 3), 2)
-        disk_total_gb = round(disk.total / (1024 ** 3), 2)
-        disk_ok = disk_free_gb > 0.5
-    except Exception:
-        disk_free_gb = disk_total_gb = None
-        disk_ok = False
-
-    ffmpeg_path = shutil.which("ffmpeg")
-    ffmpeg_ok = ffmpeg_path is not None and os.path.isfile(ffmpeg_path)
-
-    overall = "healthy" if (db_ok and disk_ok) else "degraded"
+    db_check = await check_database_standalone()
+    disk_check = check_disk()
+    ffmpeg_check = check_ffmpeg()
+    redis_check = await check_redis()
+    celery_check = await check_celery()
+    queue_depth = await job_queue_depth() if db_check["ok"] else None
+    overall = "healthy" if (db_check["ok"] and disk_check["ok"]) else "degraded"
     return {
         "status": overall,
         "app": settings.APP_NAME,
-        "version": "0.1.0",
+        "version": settings.APP_VERSION,
         "checks": {
-            "database": {"ok": db_ok, "latency_ms": db_latency_ms},
-            "disk": {"free_gb": disk_free_gb, "total_gb": disk_total_gb, "ok": disk_ok},
-            "ffmpeg": {"ok": ffmpeg_ok, "path": ffmpeg_path},
+            "database": db_check,
+            "disk": disk_check,
+            "ffmpeg": ffmpeg_check,
+            "redis": redis_check,
+            "celery": celery_check,
+            "job_queue": {"ok": queue_depth is not None, "depth": queue_depth},
         },
     }
+
+
+@app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
+async def prometheus_metrics():
+    """Prometheus scrape target (route templates only, no ids/secrets).
+
+    Queue depth is refreshed from the DB at scrape time; if the DB is down it
+    is exported as unavailable rather than a fabricated zero.  The
+    authenticated JSON view remains at /api/v1/admin/system/metrics.
+    """
+    from app.core.observability import job_queue_depth
+
+    metrics.set_queue_depth(await job_queue_depth())
+    return PlainTextResponse(metrics.prometheus_text(),
+                             media_type="text/plain; version=0.0.4; charset=utf-8")

@@ -129,7 +129,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
           <label className="text-gray-400">Start Zoom</label>
           <span>{state.startZoom}%</span>
         </div>
-        <input
+        <input aria-label="Start Zoom"
           type="range"
           min="50"
           max="200"
@@ -144,7 +144,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
           <label className="text-gray-400">End Zoom</label>
           <span>{state.endZoom}%</span>
         </div>
-        <input
+        <input aria-label="End Zoom"
           type="range"
           min="50"
           max="200"
@@ -157,7 +157,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
       <div className="grid grid-cols-2 gap-2">
         <div>
           <label className="text-[11px] text-gray-400">Pan</label>
-          <select
+          <select aria-label="Pan"
             className="w-full bg-gray-800 text-xs rounded p-1.5 mt-1"
             value={state.panDirection}
             onChange={(e) => update('panDirection', e.target.value as PanDirection)}
@@ -169,7 +169,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
         </div>
         <div>
           <label className="text-[11px] text-gray-400">Duration (s)</label>
-          <input
+          <input aria-label="Duration"
             type="number"
             min={0.5}
             step={0.5}
@@ -210,7 +210,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-2 text-xs">
-          <select value={preset} onChange={(e) => setPreset(e.target.value)} className="bg-gray-800 rounded p-1.5">
+          <select aria-label="Image preset" value={preset} onChange={(e) => setPreset(e.target.value)} className="bg-gray-800 rounded p-1.5">
             <option value="none">No Preset</option>
             <option value="grayscale">Grayscale</option>
             <option value="sepia">Sepia</option>
@@ -218,7 +218,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
             <option value="warm">Warm</option>
             <option value="cool">Cool</option>
           </select>
-          <select value={rotate} onChange={(e) => setRotate(Number(e.target.value))} className="bg-gray-800 rounded p-1.5">
+          <select aria-label="Rotate image" value={rotate} onChange={(e) => setRotate(Number(e.target.value))} className="bg-gray-800 rounded p-1.5">
             <option value={0}>Rotate 0°</option>
             <option value={90}>Rotate 90°</option>
             <option value={180}>Rotate 180°</option>

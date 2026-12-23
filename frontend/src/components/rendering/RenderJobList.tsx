@@ -5,7 +5,7 @@ import { renderingApi } from '@/lib/api';
 import { RenderJob, RenderJobStatus, RenderJobType } from '@/types';
 import { Download, X, RotateCcw, Trash2, AlertCircle, Loader2, CheckCircle, Clock, Zap, FileVideo, Settings, RefreshCw } from 'lucide-react';
 import { cn, formatDateTime, formatFileSize, formatDuration } from '@/lib/utils';
-import { errorMessage } from '@/lib/editor';
+import { errorMessage } from '@/lib/api';
 
 interface RenderJobListProps { projectId: string; timelineId?: string; refreshKey?: number; onPreviewReady?: (url: string) => void; }
 
@@ -15,13 +15,15 @@ export function RenderJobList({ projectId, timelineId, refreshKey = 0, onPreview
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const fetchJobs = useCallback(async () => {
-    setIsLoading(true); setError(null);
+  const fetchJobs = useCallback(async (quiet = false) => {
+    // Poll refreshes stay quiet: no spinner flash, and a transient poll
+    // failure does not wipe the list behind an error banner.
+    if (!quiet) { setIsLoading(true); setError(null); }
     try {
       const response = await renderingApi.listRenderJobs(projectId, { limit: 20, ...(timelineId ? { timeline_id: timelineId } : {}) } as any);
       setJobs(response.data.renders || []);
-    } catch (err) { setError(errorMessage(err, 'Could not load render jobs.')); }
-    finally { setIsLoading(false); }
+    } catch (err) { if (!quiet) setError(errorMessage(err, 'Could not load render jobs.')); }
+    finally { if (!quiet) setIsLoading(false); }
   }, [projectId, timelineId]);
 
   useEffect(() => { void fetchJobs(); }, [fetchJobs, refreshKey]);
@@ -30,7 +32,9 @@ export function RenderJobList({ projectId, timelineId, refreshKey = 0, onPreview
   // needlessly refreshed every few seconds.
   useEffect(() => {
     if (!jobs.some(job => job.status === 'running' || job.status === 'queued')) return;
-    const interval = window.setInterval(() => void fetchJobs(), 2200);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void fetchJobs(true);
+    }, 2200);
     return () => window.clearInterval(interval);
   }, [jobs, fetchJobs]);
 
@@ -71,10 +75,10 @@ export function RenderJobList({ projectId, timelineId, refreshKey = 0, onPreview
   return <section className="space-y-3">
     <div className="flex items-center justify-between">
       <div><div className="director-kicker">Render queue</div><h3 className="mt-1 text-sm font-medium">Exports & previews</h3></div>
-      <button className="director-btn icon" onClick={() => void fetchJobs()} disabled={isLoading} title="Refresh render queue"><RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} /></button>
+      <button className="director-btn icon" onClick={() => void fetchJobs()} disabled={isLoading} title="Refresh render queue" aria-label="Refresh render queue"><RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} /></button>
     </div>
-    {error && <div className="director-notice error inline"><AlertCircle size={15} /> <span>{error}</span></div>}
-    {isLoading && jobs.length === 0 && <div className="director-empty">Loading render history…</div>}
+    {error && <div role="alert" className="director-notice error inline"><AlertCircle size={15} /> <span>{error}</span></div>}
+    {isLoading && jobs.length === 0 && <div role="status" className="director-empty">Loading render history…</div>}
     {!isLoading && jobs.length === 0 && <div className="director-empty" style={{ padding: '25px 12px' }}><FileVideo size={27} /><strong>No renders yet</strong>Queue a preview or export when the timeline is ready.</div>}
     {jobs.map(job => {
       const [tone, icon, label] = status(job.status);
@@ -85,13 +89,13 @@ export function RenderJobList({ projectId, timelineId, refreshKey = 0, onPreview
           <div className="flex items-center gap-2 min-w-0"><span className={cn('director-badge', tone)}>{icon}{label}</span><span className="director-badge">{typeIcon(job.job_type)}{job.job_type}</span><span className="truncate text-[11px] director-muted">{job.preset_name || 'Timeline output'}</span></div>
           <span className="text-[10px] director-muted whitespace-nowrap">{formatDateTime(job.created_at)}</span>
         </div>
-        {active && <div className="mt-3 flex items-center gap-2"><div className="director-progress flex-1"><div style={{ width: `${Math.max(2, Math.min(100, job.progress || 0))}%` }} /></div><span className="text-[10px] director-muted">{Math.round(job.progress || 0)}%</span></div>}
+        {active && <div className="mt-3 flex items-center gap-2"><div className="director-progress flex-1" role="progressbar" aria-label="Render progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(job.progress || 0)}><div style={{ width: `${Math.max(2, Math.min(100, job.progress || 0))}%` }} /></div><span className="text-[10px] director-muted">{Math.round(job.progress || 0)}%</span></div>}
         {job.error_message && <div className="mt-2 text-[11px] text-rose-300">{job.error_message}</div>}
         <div className="mt-3 flex items-center justify-between gap-2"><div className="flex flex-wrap gap-2 text-[10px] director-muted">{job.duration ? <span>{formatDuration(job.duration)}</span> : null}{job.output_size ? <span>{formatFileSize(job.output_size)}</span> : null}{job.width && job.height ? <span>{job.width}×{job.height}</span> : null}</div><div className="flex gap-1">
-          {job.status === 'completed' && <button className="director-btn icon" onClick={() => void download(job)} disabled={busy === job.id} title={job.job_type === 'preview' ? 'Load preview' : 'Download export'}><Download size={14} /></button>}
-          {active && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.cancelRenderJob(projectId, job.id))} disabled={busy === job.id} title="Cancel"><X size={14} /></button>}
-          {canRetry && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.retryRenderJob(projectId, job.id))} disabled={busy === job.id} title="Retry"><RotateCcw size={14} /></button>}
-          {!active && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.deleteRenderJob(projectId, job.id))} disabled={busy === job.id} title="Delete history"><Trash2 size={14} /></button>}
+          {job.status === 'completed' && <button className="director-btn icon" onClick={() => void download(job)} disabled={busy === job.id} title={job.job_type === 'preview' ? 'Load preview' : 'Download export'} aria-label={job.job_type === 'preview' ? 'Load preview' : 'Download export'}><Download size={14} /></button>}
+          {active && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.cancelRenderJob(projectId, job.id))} disabled={busy === job.id} title="Cancel" aria-label="Cancel render job"><X size={14} /></button>}
+          {canRetry && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.retryRenderJob(projectId, job.id))} disabled={busy === job.id} title="Retry" aria-label="Retry render job"><RotateCcw size={14} /></button>}
+          {!active && <button className="director-btn icon" onClick={() => void action(job.id, () => renderingApi.deleteRenderJob(projectId, job.id))} disabled={busy === job.id} title="Delete history" aria-label="Delete render history"><Trash2 size={14} /></button>}
         </div></div>
       </div>;
     })}

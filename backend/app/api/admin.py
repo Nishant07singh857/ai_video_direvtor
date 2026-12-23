@@ -1,4 +1,10 @@
-"""Admin / Operations API: Real DB stats, live metrics, stale-job recovery, and backups."""
+"""Admin / Operations API: Real DB stats, live metrics, stale-job recovery, and backups.
+
+System-wide endpoints (stats, metrics, queues, deployment-check, eval,
+benchmark, recover) are superuser-only: they expose global counts/config
+and trigger expensive or state-mutating work. Per-project backup/restore
+and the project list stay owner-scoped for regular users.
+"""
 
 from __future__ import annotations
 
@@ -29,7 +35,7 @@ class RestoreBackupRequest(BaseModel):
 
 @router.get("/stats")
 async def get_system_stats(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
     db: AsyncSession = Depends(get_db),
 ):
     user_count = (await db.execute(select(func.count(User.id)))).scalar() or 0
@@ -68,19 +74,19 @@ async def get_system_stats(
 
 
 @router.get("/metrics")
-async def get_runtime_metrics(current_user: User = Depends(get_current_user)):
+async def get_runtime_metrics(current_user: User = Depends(require_superuser)):
     return metrics.snapshot()
 
 
 @router.get("/metrics/prometheus", response_class=PlainTextResponse)
-async def get_prometheus_metrics(current_user: User = Depends(get_current_user)):
+async def get_prometheus_metrics(current_user: User = Depends(require_superuser)):
     return metrics.prometheus_text()
 
 
 @router.post("/recover")
 async def recover_stalled_jobs_and_temps(
     stale_minutes: int = Query(30, ge=1, le=1440),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
     db: AsyncSession = Depends(get_db),
 ):
     jobs_res = await recovery_manager.recover_stalled_jobs(db, stale_minutes=stale_minutes)
@@ -154,7 +160,7 @@ async def list_admin_projects(
 
 
 @router.get("/eval")
-async def run_system_ai_eval(current_user: User = Depends(get_current_user)):
+async def run_system_ai_eval(current_user: User = Depends(require_superuser)):
     from app.services.evaluation import get_ai_evaluator
     return get_ai_evaluator().run_regression_suite()
 
@@ -185,7 +191,7 @@ async def get_security_audit_log(
 
 
 @router.get("/queues")
-async def get_worker_queue_topology(current_user: User = Depends(get_current_user)):
+async def get_worker_queue_topology(current_user: User = Depends(require_superuser)):
     """Inspect separated Celery worker queue topology and task routing (Phase 47)."""
     from app.workers import WORKER_QUEUE_TOPOLOGY, celery_app
     from app.core.config import settings
@@ -199,7 +205,7 @@ async def get_worker_queue_topology(current_user: User = Depends(get_current_use
 
 
 @router.get("/deployment-check")
-async def get_deployment_readiness(current_user: User = Depends(get_current_user)):
+async def get_deployment_readiness(current_user: User = Depends(require_superuser)):
     """Audit runtime environment and production readiness checks (Phase 48)."""
     from app.core.config import settings
 
@@ -207,7 +213,7 @@ async def get_deployment_readiness(current_user: User = Depends(get_current_user
 
 
 @router.get("/benchmark")
-async def run_system_performance_benchmark(current_user: User = Depends(get_current_user)):
+async def run_system_performance_benchmark(current_user: User = Depends(require_superuser)):
     """Execute on-demand multi-scale timeline compiler & AI throughput benchmark (Phase 43)."""
     from app.services.performance_suite import run_performance_benchmark
 

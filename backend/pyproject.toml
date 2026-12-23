@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-video-director-backend"
-version = "0.1.0"
+version = "1.0.0"
 description = "AI Video Director Backend API"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -18,10 +18,10 @@ dependencies = [
     "pydantic==2.7.1",
     "pydantic-settings==2.3.3",
     "email-validator>=2.1.0",
-    "python-jose[cryptography]==3.3.0",
+    "python-jose[cryptography]==3.4.0",
     "passlib[bcrypt]==1.7.4",
     "bcrypt>=3.2.2,<4.1.0",
-    "python-multipart==0.0.9",
+    "python-multipart==0.0.31",
     "aiofiles>=23.2.1",
     "aiosqlite>=0.20.0",
     "greenlet>=3.0.0",
@@ -32,7 +32,7 @@ dependencies = [
     "redis==5.0.1",
     "celery==5.4.0",
     "httpx==0.27.0",
-    "python-dotenv==1.0.1",
+    "python-dotenv==1.2.2",
     "structlog==24.1.0",
     "pgvector==0.2.1",
     "google-api-python-client==2.108.0",

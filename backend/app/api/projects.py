@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
+from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user, get_owned_project
 from app.models import User, Project
 from app.schemas import ProjectCreate, ProjectResponse, ProjectUpdate, ProjectListResponse
@@ -34,7 +34,7 @@ async def create_project(
         await db.refresh(project)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise db_error_http_exception(e, "project write") from e
     return project
 
 
@@ -120,7 +120,7 @@ async def update_project(
         await db.refresh(project)
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise db_error_http_exception(e, "project write") from e
     return project
 
 
@@ -148,7 +148,7 @@ async def delete_project(
         await db.commit()
     except Exception as e:
         await db.rollback()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise db_error_http_exception(e, "project write") from e
 
 
 # ── Project Version Endpoints (Phase 21) ──────────────────────────────────────
@@ -227,7 +227,11 @@ async def create_project_version(
     }
     versions.append(snapshot)
     _save_versions_to_project(project, versions)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        raise db_error_http_exception(e, "create project version") from e
     return snapshot
 
 
@@ -293,7 +297,11 @@ async def update_project_version_label(
         raise HTTPException(status_code=404, detail="Version not found")
 
     _save_versions_to_project(project, versions)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception as e:
+        await db.rollback()
+        raise db_error_http_exception(e, "update project version") from e
     return updated_item
 
 

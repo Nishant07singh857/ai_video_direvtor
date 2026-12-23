@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Button } from '@/components/Button';
 import { Card, CardContent } from '@/components/Card';
 import { healthApi } from '@/lib/api';
 import { HealthResponse } from '@/types';
@@ -15,23 +14,23 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     async function checkHealth() {
-      try {
-        const [h, db, redis] = await Promise.all([
-          healthApi.check(),
-          healthApi.db(),
-          healthApi.redis(),
-        ]);
-        setHealth(h.data);
-        setDbHealth(db.data);
-        setRedisHealth(redis.data);
-      } catch (error) {
-        console.error('Health check failed:', error);
-      } finally {
-        setLoading(false);
-      }
+      // allSettled: a down Redis must not hide a healthy API/DB result.
+      const [h, db, redis] = await Promise.allSettled([
+        healthApi.check(),
+        healthApi.db(),
+        healthApi.redis(),
+      ]);
+      if (cancelled) return;
+      const failed = { status: 'unhealthy', error: 'Could not reach this service.' } as HealthResponse;
+      setHealth(h.status === 'fulfilled' ? h.value.data : failed);
+      setDbHealth(db.status === 'fulfilled' ? db.value.data : failed);
+      setRedisHealth(redis.status === 'fulfilled' ? redis.value.data : failed);
+      setLoading(false);
     }
-    checkHealth().catch(console.error);
+    void checkHealth();
+    return () => { cancelled = true; };
   }, []);
 
   const getStatusBadge = (status: string | undefined) => {
@@ -76,8 +75,11 @@ export default function HomePage() {
               <Link href="/projects" className="text-gray-600 hover:text-gray-900">
                 Projects
               </Link>
-              <Link href="/projects">
-                <Button>Create Project</Button>
+              <Link
+                href="/projects"
+                className="inline-flex h-10 items-center justify-center bg-primary-600 px-4 py-2 font-medium text-white transition-colors hover:bg-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+              >
+                Create Project
               </Link>
             </nav>
           </div>
@@ -85,7 +87,7 @@ export default function HomePage() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+      <main id="main-content" className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
         {/* Hero Section */}
         <div className="text-center mb-16">
           <h2 className="text-4xl font-bold text-gray-900 sm:text-5xl">
@@ -111,7 +113,7 @@ export default function HomePage() {
                   <div className="flex items-center justify-between">
                     <h4 className="text-lg font-medium text-gray-900">{title}</h4>
                     {loading ? (
-                      <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary-600 border-t-transparent" />
+                      <div role="status" aria-label="Checking status" className="h-5 w-5 animate-spin rounded-full border-2 border-primary-600 border-t-transparent" />
                     ) : (
                       getStatusBadge(h?.status)
                     )}
@@ -176,10 +178,11 @@ export default function HomePage() {
 
         {/* CTA */}
         <div className="text-center">
-          <Link href="/projects">
-            <Button size="lg" className="w-auto">
-              Get Started - Create Project
-            </Button>
+          <Link
+            href="/projects"
+            className="inline-flex h-12 items-center justify-center bg-primary-600 px-8 text-lg font-medium text-white transition-colors hover:bg-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+          >
+            Get Started - Create Project
           </Link>
           <p className="mt-4 text-sm text-gray-500">
             Or view existing projects

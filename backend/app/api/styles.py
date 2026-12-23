@@ -16,10 +16,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import aiofiles
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models import User
@@ -28,6 +30,18 @@ from app.services.smart_cut_service import SmartCutService
 from app.services.template_library import BUILTIN_TEMPLATES
 
 router = APIRouter()
+
+# Reference-video upload guards: extension allowlist + streamed size cap.
+# The old code did ``await reference_video.read()`` (whole upload into RAM,
+# no size limit, any extension) -- a memory/disk exhaustion primitive.
+ALLOWED_REFERENCE_EXTENSIONS = {
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".mpeg", ".mpg",
+    ".3gp", ".3g2", ".m4v",
+}
+# A style reference only needs cuts/duration; 512 MiB is generous and far
+# below the general media MAX_UPLOAD_SIZE. Effective cap is the smaller.
+MAX_REFERENCE_VIDEO_BYTES = 512 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 async def _probe_duration_seconds(path: Path) -> Optional[float]:
@@ -101,12 +115,36 @@ async def clone_video_style(
 ):
     """Analyze uploaded reference video cuts and persist a reusable VideoTemplate."""
     safe_name = Path(reference_video.filename or "reference.mp4").name
-    tmp_path = Path(tempfile.gettempdir()) / f"style_ref_{uuid.uuid4().hex}_{safe_name}"
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_REFERENCE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported reference video extension: {ext or '(none)'}",
+        )
+    content_type = (reference_video.content_type or "").split(";", 1)[0].strip()
+    if content_type and content_type != "application/octet-stream" \
+            and not content_type.startswith("video/"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported reference video content type: {content_type}",
+        )
+    max_bytes = min(MAX_REFERENCE_VIDEO_BYTES, settings.MAX_UPLOAD_SIZE)
+    # Server-generated temp name (validated extension only, never the
+    # client filename) and streamed write with a hard size cap.
+    tmp_path = Path(tempfile.gettempdir()) / f"style_ref_{uuid.uuid4().hex}{ext}"
     try:
-        content = await reference_video.read()
-        if not content:
+        written = 0
+        async with aiofiles.open(tmp_path, "wb") as out:
+            while chunk := await reference_video.read(_UPLOAD_CHUNK_BYTES):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Reference video too large. Maximum size: {max_bytes} bytes",
+                    )
+                await out.write(chunk)
+        if written == 0:
             raise HTTPException(status_code=400, detail="Reference video is empty")
-        tmp_path.write_bytes(content)
 
         duration = await _probe_duration_seconds(tmp_path)
         if duration is None:

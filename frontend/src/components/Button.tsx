@@ -40,10 +40,11 @@ export function Button({
       type={type}
       className={cn(baseStyles, variants[variant], sizes[size], className)}
       disabled={disabled || isLoading}
+      aria-busy={isLoading || undefined}
       {...props}
     >
       {isLoading && (
-        <svg className="mr-2 h-4 w-4 animate-spin" viewBox="0 0 24 24">
+        <svg aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" viewBox="0 0 24 24">
           <circle
             className="opacity-25"
             cx="12"

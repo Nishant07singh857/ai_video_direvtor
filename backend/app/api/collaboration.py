@@ -22,7 +22,11 @@ from app.core.dependencies import (
     require_project_role,
     resolve_project_role,
 )
-from app.core.security import decode_access_token, get_password_hash, verify_password
+from app.core.security import (
+    decode_access_token,
+    get_password_hash_async,
+    verify_password_async,
+)
 from app.models import Project, User
 from app.models.collaboration import (
     CollaboratorCursor,
@@ -107,7 +111,8 @@ async def _validate_review_link(
             raise HTTPException(status_code=410, detail="Review link has expired")
 
     if link.password_hash:
-        if not password or not verify_password(password, link.password_hash):
+        # bcrypt verify off the event loop (threadpool version).
+        if not password or not await verify_password_async(password, link.password_hash):
             raise HTTPException(status_code=401, detail="Review link password required or invalid")
     return link
 
@@ -246,7 +251,8 @@ async def create_review_link(
     db: AsyncSession = Depends(get_db),
 ):
     project = await _get_project_or_404(project_id, current_user.id, db, min_role="admin")
-    pwd_hash = get_password_hash(body.password) if body.password else None
+    # bcrypt hash off the event loop (threadpool version).
+    pwd_hash = await get_password_hash_async(body.password) if body.password else None
     expires_at = (
         datetime.now(UTC) + timedelta(hours=body.expires_in_hours)
         if body.expires_in_hours

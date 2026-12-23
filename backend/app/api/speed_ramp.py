@@ -1,12 +1,12 @@
-import os
-import tempfile
 import uuid
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
@@ -23,6 +23,10 @@ class SpeedFilterRequest(BaseModel):
 class SpeedClipRequest(BaseModel):
     input_path: Optional[str] = None
     media_id: Optional[str] = None
+    # Accepted for backward compatibility but IGNORED: honoring a
+    # client-supplied output path is an arbitrary-file-write primitive
+    # (ffmpeg -y overwrites). Output is always server-generated under
+    # MEDIA_STORAGE_ROOT and returned in the response.
     output_path: Optional[str] = None
     speed: float = Field(1.0, ge=0.1, le=10.0)
 
@@ -51,9 +55,9 @@ async def apply_speed(
     resolved_input = await resolve_media_path(
         db=db, current_user=current_user, media_id=body.media_id, file_path=body.input_path
     )
-    out_dir = os.path.join(tempfile.gettempdir(), "ai_video_director_speed")
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = body.output_path or os.path.join(out_dir, f"speed_{body.speed}x_{uuid.uuid4()}.mp4")
+    out_dir = Path(settings.MEDIA_STORAGE_ROOT) / "speed_ramp"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = str(out_dir / f"speed_{body.speed}x_{uuid.uuid4().hex}.mp4")
     svc = get_speed_ramp_service()
     try:
         out = await svc.apply_speed_to_clip(resolved_input, out_path, body.speed)

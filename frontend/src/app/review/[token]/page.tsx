@@ -125,7 +125,7 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
   }
 
   return (
-    <main className="min-h-screen bg-gray-950 px-4 py-10 text-gray-100">
+    <main id="main-content" className="min-h-screen bg-gray-950 px-4 py-10 text-gray-100">
       <div className="mx-auto w-full max-w-2xl">
         <p className="text-xs font-semibold uppercase tracking-widest text-gray-400">
           AI Video Director · Client review

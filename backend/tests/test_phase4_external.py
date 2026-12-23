@@ -539,11 +539,11 @@ def test_compose_required_env_and_production_honesty():
 
     api_env = _env_dict(services["api"])
     assert ":?" in api_env["BACKEND_CORS_ORIGINS"]
-    # Production compose explicitly opts transcription ON by default
-    # (operator can override); the app default remains off.  This is a
-    # deliberate, visible opt-in with a persistent HF cache volume --
-    # assert it stays explicit rather than silently flipping.
-    assert api_env["TRANSCRIPTION_ENABLED"] == "${TRANSCRIPTION_ENABLED:-true}"
+    # Production compose defaults transcription OFF, matching the app and
+    # .env.example defaults (operator can explicitly opt in; enabling
+    # downloads the faster-whisper model into the persistent HF cache
+    # volume) -- assert it stays explicit rather than silently flipping.
+    assert api_env["TRANSCRIPTION_ENABLED"] == "${TRANSCRIPTION_ENABLED:-false}"
     assert api_env["HF_HOME"] == "/data/hf-cache"
 
     for name in ("db",):

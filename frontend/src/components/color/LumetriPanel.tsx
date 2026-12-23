@@ -178,7 +178,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
         )}
 
         {loadingPresets ? (
-          <p className="text-xs text-gray-500">Loading presets…</p>
+          <p className="text-xs text-gray-400">Loading presets…</p>
         ) : (
           <div className="grid grid-cols-1 gap-2">
             {presets.map((preset) => {
@@ -230,7 +230,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
       {/* ------------------------------------------------------------------ */}
       <div className="mb-6">
         <label className="block text-sm font-medium text-gray-400 mb-2">Input LUT</label>
-        <select
+        <select aria-label="Input LUT"
           value={lut}
           onChange={(e) => setLut(e.target.value)}
           className="w-full bg-gray-800 border border-gray-700 rounded p-2 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors"
@@ -255,7 +255,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             <label className="text-sm text-gray-400">Exposure</label>
             <span className="text-sm font-mono text-gray-300">{exposure.toFixed(1)}</span>
           </div>
-          <input
+          <input aria-label="Exposure"
             type="range"
             min="-5"
             max="5"
@@ -272,7 +272,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             <label className="text-sm text-gray-400">Contrast</label>
             <span className="text-sm font-mono text-gray-300">{contrast}</span>
           </div>
-          <input
+          <input aria-label="Contrast"
             type="range"
             min="-100"
             max="100"
@@ -288,7 +288,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             <label className="text-sm text-gray-400">Highlights</label>
             <span className="text-sm font-mono text-gray-300">{highlights}</span>
           </div>
-          <input
+          <input aria-label="Highlights"
             type="range"
             min="-100"
             max="100"
@@ -304,7 +304,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             <label className="text-sm text-gray-400">Shadows</label>
             <span className="text-sm font-mono text-gray-300">{shadows}</span>
           </div>
-          <input
+          <input aria-label="Shadows"
             type="range"
             min="-100"
             max="100"

@@ -9,9 +9,10 @@ import uuid
 from celery import shared_task
 
 from app.core import database
+from app.workers import DeadLetterTask
 
 
-@shared_task(bind=True, name="app.workers.ai_tasks.analyze_media_ai_job")
+@shared_task(bind=True, base=DeadLetterTask, name="app.workers.ai_tasks.analyze_media_ai_job")
 def analyze_media_ai_job(self, media_asset_id: str) -> dict:
     """Run asynchronous media analysis (scenes, shots, transcript) on an AI worker."""
     return asyncio.run(_analyze_media_ai_async(uuid.UUID(media_asset_id)))
@@ -26,7 +27,7 @@ async def _analyze_media_ai_async(media_asset_id: uuid.UUID) -> dict:
         return {"success": True, "media_asset_id": str(media_asset_id), "result": result}
 
 
-@shared_task(bind=True, name="app.workers.ai_tasks.train_model_registry_job")
+@shared_task(bind=True, base=DeadLetterTask, name="app.workers.ai_tasks.train_model_registry_job")
 def train_model_registry_job(self, model_type: str = "RANKING", dataset_filename: str | None = None) -> dict:
     """Train and benchmark a candidate AI model version in SHADOW status."""
     return asyncio.run(_train_model_registry_async(model_type, dataset_filename))

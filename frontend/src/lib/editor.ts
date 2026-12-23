@@ -1,6 +1,5 @@
-import axios from 'axios';
-import { MediaAsset } from '@/types';
-import { TrackData } from '@/components/timeline';
+import type { MediaAsset } from '@/types';
+import type { TrackData } from '@/components/timeline/Track';
 
 export interface DirectorStage { stage: string; status: string; message?: string }
 export interface DirectorDecision { clip_id: string; media_asset_id: string; start: number; end: number; reason: string }
@@ -41,15 +40,7 @@ export interface EditorTimeline {
 }
 export interface SavedTemplate { id: string; name: string; description?: string }
 
-export function errorMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
-  if (axios.isAxiosError(error)) {
-    const detail = error.response?.data?.detail;
-    if (typeof detail === 'string') return detail;
-    if (error.code === 'ERR_NETWORK') return 'Cannot reach the editing service. Check your connection and try again.';
-  }
-  return error instanceof Error ? error.message : fallback;
-}
-export function isConflict(error: unknown) { return axios.isAxiosError(error) && error.response?.status === 409; }
+export { errorMessage, isConflict } from './api';
 export function timecode(seconds: number) {
   const value = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
   return `${Math.floor(value / 60).toString().padStart(2, '0')}:${(value % 60).toFixed(2).padStart(5, '0')}`;
