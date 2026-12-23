@@ -25,6 +25,74 @@ from pathlib import Path
 _FRAME_RE = re.compile(r"frame=\s*(\d+)")
 _TIME_RE = re.compile(r"time=(\d+):(\d+):([\d.]+)")
 
+# Live failure (44-clip, 431s, 1080p export): render died after ~6 min with
+# "Separator is not found, and chunk exceed the limit".  FFmpeg writes its
+# status/progress updates to stderr separated by "\r" (carriage return), not
+# "\n", so asyncio's StreamReader.readline() (default 64 KiB limit) kept
+# buffering status updates -- plus the huge multi-input filtergraph echo --
+# until the limit tripped and killed the whole render; progress also looked
+# frozen (0, then a jump) because no "\n" ever arrived to flush a line.
+# Defence in depth:
+#   * spawn with a large stream limit (16 MiB), and
+#   * never use readline(): read raw chunks and split on "\r" AND "\n"
+#     ourselves (_iter_stream_lines), so no line length can raise
+#     LimitOverrunError and progress is parsed as it is emitted, and
+#   * bound what we retain per line / in the stderr tail, and
+#   * guard every per-line parse/callback so progress handling can never
+#     kill (or stall, by stopping draining) the render.
+_STREAM_LIMIT_BYTES = 16 * 1024 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
+# A single logical line longer than this is emitted in bounded pieces
+# (progress tokens in the tail still get parsed) instead of being buffered
+# whole; normal FFmpeg lines are far below this.
+_MAX_LINE_BYTES = 1024 * 1024
+# Retained stderr tail: bounded lines x bounded chars, whatever FFmpeg prints.
+_MAX_STORED_LINE_CHARS = 2000
+
+
+async def _iter_stream_lines(stream, *, max_line_bytes: int = _MAX_LINE_BYTES):
+    """Yield lines from an asyncio stream, splitting on CR and LF.
+
+    Chunked reads only -- unlike ``StreamReader.readline()`` this can never
+    raise ``LimitOverrunError`` ("Separator is not found, and chunk exceed
+    the limit") no matter how long a line is or how many CR-separated
+    FFmpeg status updates arrive without a newline.  Memory stays bounded:
+    an over-long line is yielded in ``max_line_bytes`` pieces.
+    """
+    buffer = bytearray()
+    while True:
+        chunk = await stream.read(_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        while True:
+            idx_n = buffer.find(b"\n")
+            idx_r = buffer.find(b"\r")
+            candidates = [i for i in (idx_n, idx_r) if i != -1]
+            if not candidates:
+                break
+            idx = min(candidates)
+            line = bytes(buffer[:idx])
+            del buffer[: idx + 1]
+            # Emit an over-long line in bounded pieces rather than whole.
+            while len(line) > max_line_bytes:
+                yield line[:max_line_bytes]
+                line = line[max_line_bytes:]
+            yield line
+        while len(buffer) > max_line_bytes:
+            yield bytes(buffer[:max_line_bytes])
+            del buffer[:max_line_bytes]
+    if buffer:
+        yield bytes(buffer)
+
+
+def _bounded_line(text: str, limit: int = _MAX_STORED_LINE_CHARS) -> str:
+    """Truncate a retained log line, keeping head and tail for diagnosis."""
+    if len(text) <= limit:
+        return text
+    keep = max(0, (limit - 40) // 2)
+    return f"{text[:keep]}...[truncated {len(text)} chars]...{text[-keep:]}"
+
 
 async def _parse_progress(line: str) -> tuple[int | None, float | None]:
     """Parse frame and elapsed time in seconds from an FFmpeg stderr line."""
@@ -278,6 +346,7 @@ class FFmpegRenderer:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=_STREAM_LIMIT_BYTES,
             )
             if self._cancelled:
                 self.cancel()
@@ -285,39 +354,41 @@ class FFmpegRenderer:
             async def read_stdout():
                 if not self._process.stdout:
                     return
-                while True:
-                    line = await self._process.stdout.readline()
-                    if not line:
-                        break
-                    line_str = line.decode('utf-8', errors='replace').strip()
+                async for line in _iter_stream_lines(self._process.stdout):
                     if self._cancelled:
                         try:
                             self._process.terminate()
                         except ProcessLookupError:
                             pass
                         break
-                    if line_str:
+                    line_str = line.decode('utf-8', errors='replace').strip()
+                    if not line_str:
+                        continue
+                    # Progress parsing/callback must never kill the render
+                    # or stop draining the pipe (that would stall FFmpeg).
+                    try:
                         prog = self._parse_progress_line(line_str, total_duration)
                         if prog and progress_callback:
                             callback_result = progress_callback(prog)
                             if inspect.isawaitable(callback_result):
                                 await callback_result
+                    except Exception:
+                        continue
 
             async def read_stderr():
                 if not self._process.stderr:
                     return
-                async for line in self._process.stderr:
+                async for line in _iter_stream_lines(self._process.stderr):
                     line_str = line.decode('utf-8', errors='replace').strip()
                     if not line_str:
                         continue
-                    stderr_lines.append(line_str)
-                    for subline in line_str.replace('\r', '\n').split('\n'):
-                        sub = subline.strip()
-                        if not sub:
-                            continue
-                        frame, elapsed = await _parse_progress(sub)
+                    stderr_lines.append(_bounded_line(line_str))
+                    try:
+                        frame, elapsed = await _parse_progress(line_str)
                         if elapsed is not None and total_duration > 0:
                             await _update_db_progress(frame, elapsed)
+                    except Exception:
+                        continue
 
             # Concurrently read stdout (for progress) and stderr (for errors/logs)
             # Wait for completion with timeout
@@ -466,7 +537,8 @@ class FFmpegRenderer:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+                stderr=asyncio.subprocess.PIPE,
+                limit=_STREAM_LIMIT_BYTES,
             )
             try:
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
@@ -549,6 +621,7 @@ async def run_ffmpeg(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        limit=_STREAM_LIMIT_BYTES,
     )
 
     async def _update_db(frame: Optional[int], elapsed: float):
@@ -588,22 +661,29 @@ async def run_ffmpeg(
     async def read_stderr():
         if not process.stderr:
             return
-        async for line in process.stderr:
+        async for line in _iter_stream_lines(process.stderr):
             line_str = line.decode('utf-8', errors='replace').strip()
             if not line_str:
                 continue
-            stderr_lines.append(line_str)
-            for subline in line_str.replace('\r', '\n').split('\n'):
-                sub = subline.strip()
-                if not sub:
-                    continue
-                frame, elapsed = await _parse_progress(sub)
+            stderr_lines.append(_bounded_line(line_str))
+            try:
+                frame, elapsed = await _parse_progress(line_str)
                 if elapsed is not None and total_duration > 0:
                     await _update_db(frame, elapsed)
+            except Exception:
+                continue
+
+    async def drain_stdout():
+        # stdout is a PIPE: if nobody drains it, a chatty command fills the
+        # pipe buffer and deadlocks.  Discard in bounded chunks.
+        if not process.stdout:
+            return
+        async for _line in _iter_stream_lines(process.stdout):
+            pass
 
     try:
         await asyncio.wait_for(
-            asyncio.gather(read_stderr(), process.wait()),
+            asyncio.gather(read_stderr(), drain_stdout(), process.wait()),
             timeout=timeout,
         )
     except asyncio.TimeoutError:

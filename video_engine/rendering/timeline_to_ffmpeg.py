@@ -700,7 +700,7 @@ class TimelineCompiler:
             output_mapping.extend(["-map", "[audio_out]"])
 
         # Build output options
-        output_options = self._build_output_options(output_settings)
+        output_options = self._build_output_options(output_settings, total_duration)
         output_options.extend(["-t", str(total_duration)])
 
         return CompileResult(
@@ -716,7 +716,9 @@ class TimelineCompiler:
             audio_track_count=len({c.track_index for c in audio_clips}),
         )
 
-    def _build_output_options(self, settings: Dict[str, Any]) -> List[str]:
+    def _build_output_options(
+        self, settings: Dict[str, Any], total_duration: float = 0.0
+    ) -> List[str]:
         """Build FFmpeg output options from settings."""
         opts = []
 
@@ -756,8 +758,18 @@ class TimelineCompiler:
             else:
                 opts.extend(["-crf", str(settings.get("crf", 23))])
 
-            # Encoder preset
-            opts.extend(["-preset", settings.get("preset", "medium")])
+            # Encoder preset.  Decision (live 431s/1080p export): the
+            # software "medium" preset (and slower) makes long-form renders
+            # impractical -- hours of CPU for a marginal size gain at the
+            # same CRF.  For timelines over 180s, cap slow software presets
+            # at "veryfast" (same CRF quality target, modestly larger file,
+            # several times faster).  Explicit fast presets and hardware
+            # encoder presets above are untouched; short renders keep the
+            # exact preset the user/preset-table chose.
+            preset = settings.get("preset", "medium")
+            if total_duration > 180 and preset in {"medium", "slow", "slower", "veryslow"}:
+                preset = "veryfast"
+            opts.extend(["-preset", preset])
 
         # Pixel format
         opts.extend(["-pix_fmt", settings.get("pixel_format", "yuv420p")])
