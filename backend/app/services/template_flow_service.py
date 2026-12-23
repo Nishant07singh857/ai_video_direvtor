@@ -51,6 +51,7 @@ BEAT_DETECTION_LIMIT = (
 KNOWN_EFFECT_TYPES = {
     "BLUR", "SHARPEN", "VIGNETTE", "FILM_GRAIN", "GLOW", "SPEED_RAMP",
     "CHROMA_KEY", "STABILIZE", "BRIGHTNESS", "CONTRAST",
+    "PARALLAX_3D", "PERSPECTIVE_TILT", "ORBIT_3D",
 }
 _COLOR_KEYS = ("brightness", "contrast", "saturation", "temperature")
 _DEFAULT_TRANSITION = {"type": "fade", "duration": 0.5}

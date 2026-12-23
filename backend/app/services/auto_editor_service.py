@@ -1,0 +1,692 @@
+"""Auto pro-editor: "bolkar edit" for people who do not know editing.
+
+User uploads photos/videos and writes, in Hindi/Hinglish/English, what
+video they want.  This service turns that into a renderer-ready timeline
+with pro-editor decisions made automatically (hook first, pacing,
+transitions, colour grade, text, captions, audio ducking/normalise,
+Ken Burns / 3D parallax on photos, aspect-safe crop) plus a plain
+"kya-kya kiya" explanation list.
+
+Honesty rules
+-------------
+* Instruction understanding is an LLM planner only when an LLM is
+  configured (structured JSON, validated, grounded in real asset ids);
+  otherwise a deterministic Hinglish/English keyword+intent parser runs
+  and the response labels the mode.  The parser's scope is documented in
+  ``PARSER_SCOPE`` and returned to the caller.
+* Storyline beats are grounded in the user's actual assets: shots from
+  analysis rows, perception labels/OCR/transcript when they exist, file
+  names otherwise.  Requested things that cannot be verified in the
+  assets are reported in ``missing_requests`` -- footage is never
+  invented.
+* "3D" here is 3D *effect* animation (parallax depth zoom, perspective
+  tilt, cube/page transitions, 3D-style text).  It is not 3D character
+  generation; that needs an external video model (see Blender route in
+  the API, honest 501 when Blender is absent).
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import shutil
+import uuid
+from typing import Any, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.timeline import TIMELINE_SCHEMA, normalize_timeline, validate_timeline
+from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus, User
+from app.models.analysis import TranscriptSegment, VideoShot
+from app.models.perception import PerceptionEvent
+
+PARSER_SCOPE = (
+    "LLM off: deterministic Hinglish/English parser samajhta hai duration, "
+    "aspect (reel/youtube/square), mood, pace (tez/dheere), colour style, "
+    "order cues (pehle/phir/aakhir me), quoted text/title, music mood, "
+    "captions, speed aur 3D keywords. Poori kahani ki samajh ke liye LLM "
+    "configure karo (LLM_ENABLED=true)."
+)
+
+ASPECTS = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+}
+
+_MOOD_WORDS = {
+    "happy": ("khush", "happy", "mazedaar", "funny", "fun", "hasna", "comedy", "खुश", "मज़ेदार"),
+    "emotional": ("emotional", "dukhi", "sad", "rona", "dil", "भावुक"),
+    "cinematic": ("cinematic", "film", "movie", "filmi", "सिनेमैटिक"),
+    "motivational": ("motivational", "motivation", "prerna", "success", "jeet", "प्रेरणा"),
+    "romantic": ("romantic", "pyaar", "love", "prem", "प्यार"),
+    "kids": ("kids", "baccho", "bacche", "bacho", "cartoon", "kahani", "बच्चों", "कहानी"),
+    "devotional": ("bhajan", "devotional", "bhakti", "mandir", "भजन", "भक्ति"),
+    "business": ("business", "promo", "offer", "sale", "shop", "dukan", "दुकान", "ऑफर"),
+    "travel": ("travel", "trip", "ghumne", "yatra", "safar", "यात्रा", "सफ़र"),
+}
+_COLOR_WORDS = {
+    "vibrant": ("vibrant", "rang biranga", "rang-biranga", "colorful", "colourful", "tez rang"),
+    "warm": ("warm", "garam rang", "sunset"),
+    "cold": ("cold", "thanda rang", "blue tone"),
+    "vintage": ("vintage", "purana", "retro", "old style"),
+    "bw": ("black and white", "black & white", "kala safed", "b/w", "monochrome"),
+    "cinematic": ("cinematic color", "film look", "teal"),
+}
+_COLOR_GRADES = {
+    "vibrant": {"saturation": 1.35, "contrast": 1.08, "brightness": 0.02},
+    "warm": {"saturation": 1.15, "temperature": "warm"},
+    "cold": {"saturation": 1.05, "temperature": "cold"},
+    "vintage": {"saturation": 0.75, "contrast": 0.95, "temperature": "warm"},
+    "bw": {"saturation": 0.0, "contrast": 1.1},
+    "cinematic": {"saturation": 0.92, "contrast": 1.12},
+    "happy": {"saturation": 1.3, "brightness": 0.03, "contrast": 1.05},
+    "kids": {"saturation": 1.4, "brightness": 0.04, "contrast": 1.05},
+    "emotional": {"saturation": 0.9, "contrast": 1.05, "temperature": "warm"},
+    "romantic": {"saturation": 1.1, "temperature": "warm", "brightness": 0.02},
+    "motivational": {"saturation": 1.2, "contrast": 1.15},
+    "business": {"saturation": 1.2, "contrast": 1.1, "brightness": 0.02},
+    "travel": {"saturation": 1.3, "contrast": 1.08},
+    "devotional": {"saturation": 1.15, "temperature": "warm"},
+}
+# Requested-thing lexicon: canonical -> words that may appear in the
+# instruction / file names / perception labels / OCR / transcript.
+_ENTITY_WORDS = {
+    "monto": ("monto", "मोंटो"), "mithu": ("mithu", "मिट्ठू"),
+    "gappu": ("gappu", "गप्पू"), "chinki": ("chinki", "चिंकी"),
+    "hiran": ("hiran", "deer", "हिरन"), "jungle": ("jungle", "jangal", "forest", "जंगल"),
+    "ghar": ("ghar", "home", "house", "घर"), "school": ("school", "स्कूल"),
+    "birthday": ("birthday", "janamdin", "cake", "जन्मदिन"),
+    "shaadi": ("shaadi", "wedding", "vivah", "शादी"),
+    "khana": ("khana", "food", "recipe", "खाना"),
+    "gaadi": ("gaadi", "car", "गाड़ी"), "ped": ("ped", "tree", "पेड़"),
+    "nadi": ("nadi", "river", "talab", "नदी", "तालाब"),
+    "pahad": ("pahad", "mountain", "पहाड़"), "beach": ("beach", "samundar", "sea", "समुद्र"),
+    "dost": ("dost", "friend", "dosti", "दोस्त", "दोस्ती"),
+    "product": ("product", "item", "samaan", "सामान"),
+    "dukan": ("dukan", "shop", "store", "दुकान"),
+    "hotel": ("hotel", "resort", "होटल"), "gym": ("gym", "fitness", "workout"),
+    "baccha": ("baccha", "baby", "kid", "बच्चा"),
+    "kutta": ("kutta", "dog", "कुत्ता"), "billi": ("billi", "cat", "बिल्ली"),
+    "phool": ("phool", "flower", "फूल"), "baarish": ("baarish", "rain", "बारिश"),
+}
+_ORDER_CUES = ("pehle", "sabse pehle", "first", "phir", "uske baad", "then",
+               "aakhir me", "aakhir mein", "akhir me", "finally", "last me",
+               "last mein", "end me", "ant me")
+_HINDI_NUMBERS = {"das": 10, "pandrah": 15, "bees": 20, "tees": 30,
+                  "chaalis": 40, "pachaas": 50, "saath": 60, "sath": 60}
+
+
+class AutoEditorError(Exception):
+    def __init__(self, status_code: int, detail: Any):
+        super().__init__(str(detail))
+        self.status_code = status_code
+        self.detail = detail
+
+
+def _contains(text: str, words) -> bool:
+    return any(w in text for w in words)
+
+
+def parse_instruction(instruction: str) -> dict[str, Any]:
+    """Deterministic Hinglish/English intent parser (LLM-off fallback)."""
+    raw = (instruction or "").strip()
+    low = raw.lower()
+    intent: dict[str, Any] = {
+        "instruction": raw,
+        "duration_seconds": None,
+        "aspect_ratio": None,
+        "mood": None,
+        "pace": "normal",
+        "color_style": None,
+        "transition_style": None,
+        "text_overlays": [],
+        "title": None,
+        "music_mood": None,
+        "music_requested": False,
+        "captions": False,
+        "speed": None,
+        "three_d": False,
+        "beats": [],
+        "requested_entities": [],
+    }
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(second|sec|seconds|s\b|minute|min|minutes)", low)
+    if m:
+        val = float(m.group(1))
+        intent["duration_seconds"] = val * 60 if m.group(2).startswith("min") else val
+    else:
+        for word, val in _HINDI_NUMBERS.items():
+            if re.search(rf"\b{word}\b\s*(second|sec)", low):
+                intent["duration_seconds"] = float(val)
+                break
+    if _contains(low, ("9:16", "vertical", "reel", "reels", "shorts", "short video", "khada")):
+        intent["aspect_ratio"] = "9:16"
+    elif _contains(low, ("16:9", "horizontal", "youtube", "landscape", "chauda")):
+        intent["aspect_ratio"] = "16:9"
+    elif _contains(low, ("1:1", "square", "chaukor")):
+        intent["aspect_ratio"] = "1:1"
+    elif _contains(low, ("4:5",)):
+        intent["aspect_ratio"] = "4:5"
+    for mood, words in _MOOD_WORDS.items():
+        if _contains(low, words):
+            intent["mood"] = mood
+            break
+    for style, words in _COLOR_WORDS.items():
+        if _contains(low, words):
+            intent["color_style"] = style
+            break
+    if _contains(low, ("fast", "tez", "jaldi", "quick cuts", "energy")):
+        intent["pace"] = "fast"
+    elif _contains(low, ("slow", "dheere", "dhire", "aaram se", "calm", "shanti")):
+        intent["pace"] = "slow"
+    if _contains(low, ("3d", "3-d", "three d", "parallax", "cube", "animation", "एनिमेशन")):
+        intent["three_d"] = True
+        intent["transition_style"] = "cube_flip"
+    elif _contains(low, ("smooth transition", "soft transition")):
+        intent["transition_style"] = "dissolve"
+    elif _contains(low, ("zoom transition", "zoom in")):
+        intent["transition_style"] = "perspective_zoom"
+    if _contains(low, ("subtitle", "caption", "captions", "neeche text")):
+        intent["captions"] = True
+    if _contains(low, ("slow motion", "slow-motion", "slo mo")):
+        intent["speed"] = 0.5
+    elif _contains(low, ("fast forward", "speed up", "tez chalao")):
+        intent["speed"] = 1.5
+    if _contains(low, ("music", "gaana", "song", "background music", "bgm", "संगीत", "गाना")):
+        intent["music_requested"] = True
+        intent["music_mood"] = intent["mood"] or "happy"
+    quoted = re.findall(r"[\"“]([^\"”]{2,80})[\"”]|'([^']{2,80})'", raw)
+    texts = [a or b for a, b in quoted]
+    title_m = re.search(r"(?:title|heading|naam)\s*(?:likho|lagao|rakho|:)?\s*[\"']?([^\"',.]{2,60})", low)
+    if title_m and _contains(low, ("title", "heading")):
+        intent["title"] = title_m.group(1).strip().title()
+    if texts:
+        intent["text_overlays"] = texts
+        if not intent["title"]:
+            intent["title"] = texts[0]
+    # Story beats: split on order cues / commas / 'aur phir'.
+    beat_text = re.sub(r"\b(aur phir|phir|uske baad|then|aakhir me|aakhir mein|"
+                       r"akhir me|finally|last me|last mein|end me|ant me|"
+                       r"sabse pehle|pehle|first)\b", "|", low)
+    beats = [b.strip(" ,.") for b in beat_text.split("|")]
+    intent["beats"] = [b for b in beats if len(b) >= 4][:8]
+    for canon, words in _ENTITY_WORDS.items():
+        if _contains(low, words):
+            intent["requested_entities"].append(canon)
+    return intent
+
+
+def validate_llm_plan(plan: Any, asset_ids: set[str]) -> Optional[dict[str, Any]]:
+    """Validate an LLM plan: only real asset ids, sane numbers, else None."""
+    if not isinstance(plan, dict):
+        return None
+    clips = plan.get("clips")
+    if not isinstance(clips, list) or not clips:
+        return None
+    clean = []
+    for c in clips[:40]:
+        if not isinstance(c, dict):
+            return None
+        aid = str(c.get("media_asset_id") or "")
+        if aid not in asset_ids:
+            return None  # hallucinated asset -> whole plan rejected
+        try:
+            dur = float(c.get("duration_seconds") or 3.0)
+            start = float(c.get("source_start") or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(dur) and math.isfinite(start)) or dur <= 0 or start < 0:
+            return None
+        clean.append({
+            "media_asset_id": aid,
+            "source_start": start,
+            "duration_seconds": min(dur, 30.0),
+            "role": str(c.get("role") or "scene")[:40],
+            "reason": str(c.get("reason") or "")[:300],
+            "text_overlay": (str(c["text_overlay"])[:80]
+                             if c.get("text_overlay") else None),
+        })
+    aspect = plan.get("aspect_ratio")
+    return {
+        "clips": clean,
+        "aspect_ratio": aspect if aspect in ASPECTS else None,
+        "mood": str(plan.get("mood") or "")[:40] or None,
+        "title": (str(plan["title"])[:80] if plan.get("title") else None),
+    }
+
+
+async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
+    if not (settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL):
+        return None
+    from app.services.swarm_orchestrator import call_llm
+    prompt = (
+        "You are a pro video editor. User instruction (Hindi/Hinglish/English): "
+        f"{instruction!r}\nAvailable assets (ONLY these ids may be used): {assets}\n"
+        "Return JSON: {\"clips\":[{\"media_asset_id\":...,\"source_start\":0,"
+        "\"duration_seconds\":3,\"role\":\"hook|scene|climax|resolution\","
+        "\"reason\":\"...\",\"text_overlay\":null}],\"aspect_ratio\":\"9:16\","
+        "\"mood\":\"happy\",\"title\":null}. Hook first 3s strongest. "
+        "Never invent assets or footage."
+    )
+    try:
+        raw = await call_llm(prompt)
+    except Exception:
+        return None
+    return validate_llm_plan(raw, {a["id"] for a in assets})
+
+
+def blender_status() -> dict[str, Any]:
+    path = shutil.which("blender")
+    return {
+        "available": bool(path),
+        "path": path,
+        "note": ("Blender headless available: real 3D scene render route ready."
+                 if path else
+                 "Blender is machine par nahi hai. Asal 3D scene render ke "
+                 "liye Blender install karke BLENDER_PATH set karo; tab tak "
+                 "3D effect animation (parallax/perspective/cube) chalega."),
+    }
+
+
+async def _owned_project(db: AsyncSession, project_id: uuid.UUID, user: User) -> Project:
+    project = (await db.execute(select(Project).where(
+        Project.id == project_id, Project.user_id == user.id))).scalar_one_or_none()
+    if not project:
+        raise AutoEditorError(404, "Project not found")
+    return project
+
+
+async def build_auto_edit(
+    db: AsyncSession, user: User, *, project_id: uuid.UUID,
+    instruction: str, media_asset_ids: Optional[list[uuid.UUID]] = None,
+    duration_seconds: Optional[float] = None,
+    aspect_ratio: Optional[str] = None,
+    template_slug: Optional[str] = None,
+) -> dict[str, Any]:
+    """Plan + persist a timeline version from instruction + user assets."""
+    project = await _owned_project(db, project_id, user)
+    q = select(MediaAsset).where(MediaAsset.project_id == project.id)
+    if media_asset_ids:
+        q = q.where(MediaAsset.id.in_(media_asset_ids))
+    assets = list((await db.execute(q.order_by(MediaAsset.created_at))).scalars().all())
+    if media_asset_ids and len(assets) != len(set(media_asset_ids)):
+        raise AutoEditorError(404, "Kuch media assets is project me nahi mile")
+    visual = [a for a in assets if a.media_type in (MediaType.VIDEO, MediaType.IMAGE)]
+    audio_assets = [a for a in assets if a.media_type == MediaType.AUDIO]
+    if not visual:
+        raise AutoEditorError(
+            422, "Pehle photo ya video upload karo, phir Video Banao dabao")
+
+    intent = parse_instruction(instruction)
+    if duration_seconds:
+        intent["duration_seconds"] = float(duration_seconds)
+    if aspect_ratio:
+        if aspect_ratio not in ASPECTS:
+            raise AutoEditorError(422, f"aspect_ratio {sorted(ASPECTS)} me se chuno")
+        intent["aspect_ratio"] = aspect_ratio
+    template = None
+    if template_slug:
+        from app.services.template_catalog_service import get_catalog_template
+        template = get_catalog_template(template_slug)
+        if template is None:
+            raise AutoEditorError(404, f"Template {template_slug!r} catalog me nahi hai")
+        intent["aspect_ratio"] = intent["aspect_ratio"] or template["aspect_ratio"]
+        intent["duration_seconds"] = intent["duration_seconds"] or template["duration_seconds"]
+        intent["mood"] = intent["mood"] or template.get("mood")
+        intent["three_d"] = intent["three_d"] or bool(template.get("three_d"))
+        if template.get("three_d"):
+            intent["transition_style"] = intent["transition_style"] or "cube_flip"
+
+    asset_ids = [a.id for a in visual]
+    shots = list((await db.execute(select(VideoShot).where(
+        VideoShot.media_asset_id.in_(asset_ids)).order_by(
+        VideoShot.media_asset_id, VideoShot.shot_index))).scalars().all())
+    events = list((await db.execute(select(PerceptionEvent).where(
+        PerceptionEvent.project_id == project.id,
+        PerceptionEvent.media_asset_id.in_(asset_ids)))).scalars().all())
+    transcripts = list((await db.execute(select(TranscriptSegment).where(
+        TranscriptSegment.media_asset_id.in_(asset_ids)).order_by(
+        TranscriptSegment.start_time))).scalars().all())
+    shots_by_asset: dict[uuid.UUID, list[VideoShot]] = {}
+    for s in shots:
+        shots_by_asset.setdefault(s.media_asset_id, []).append(s)
+    labels_by_asset: dict[uuid.UUID, list[str]] = {}
+    for e in events:
+        labels_by_asset.setdefault(e.media_asset_id, []).append(
+            f"{e.label} {e.text or ''}".lower())
+    evidence_text = " ".join(
+        [a.original_filename.lower() for a in visual]
+        + [t for v in labels_by_asset.values() for t in v]
+        + [t.text.lower() for t in transcripts])
+
+    # Candidate segments: real shots when analysed, else whole asset.
+    segments: list[dict[str, Any]] = []
+    for a in visual:
+        asset_shots = shots_by_asset.get(a.id) or []
+        if a.media_type == MediaType.VIDEO and asset_shots:
+            for s in asset_shots:
+                segments.append({
+                    "asset": a, "source_start": float(s.start_time),
+                    "source_end": float(s.end_time),
+                    "confidence": float(s.confidence or 0.5),
+                    "labels": " ".join(labels_by_asset.get(a.id, [])),
+                })
+        else:
+            dur = float(a.duration or 5.0) if a.media_type == MediaType.VIDEO else 5.0
+            segments.append({
+                "asset": a, "source_start": 0.0, "source_end": dur,
+                "confidence": 0.5,
+                "labels": " ".join(labels_by_asset.get(a.id, [])),
+            })
+
+    def seg_score(seg: dict, beat: str = "") -> float:
+        score = seg["confidence"]
+        hay = f"{seg['asset'].original_filename.lower()} {seg['labels']}"
+        for canon in intent["requested_entities"]:
+            if _contains(beat, _ENTITY_WORDS[canon]) and _contains(hay, _ENTITY_WORDS[canon]):
+                score += 2.0
+        for word in re.findall(r"[a-z]{4,}", beat):
+            if word in hay:
+                score += 0.3
+        if seg["asset"].width and seg["asset"].height:
+            want = intent["aspect_ratio"] or "9:16"
+            w, h = ASPECTS[want]
+            if (seg["asset"].width / seg["asset"].height - w / h) ** 2 < 0.05:
+                score += 0.2
+        return score
+
+    total_source = sum(max(s["source_end"] - s["source_start"], 0.5) for s in segments)
+    target = intent["duration_seconds"] or min(30.0, max(8.0, total_source))
+    target = max(3.0, min(float(target), 600.0))
+    clip_len = {"fast": 2.5, "normal": 4.0, "slow": 6.0}[intent["pace"]]
+    n_clips = max(1, min(40, round(target / clip_len)))
+    per_clip = target / n_clips
+
+    llm = await _llm_plan(instruction, [
+        {"id": str(a.id), "filename": a.original_filename,
+         "type": a.media_type.value, "duration": a.duration,
+         "labels": labels_by_asset.get(a.id, [])[:10]} for a in visual])
+    mode = "llm_planner" if llm else "deterministic_parser"
+    decisions: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    plan_clips: list[dict[str, Any]] = []
+
+    if llm:
+        if llm["aspect_ratio"] and not aspect_ratio:
+            intent["aspect_ratio"] = llm["aspect_ratio"]
+        intent["mood"] = intent["mood"] or llm["mood"]
+        intent["title"] = intent["title"] or llm["title"]
+        by_id = {str(a.id): a for a in visual}
+        for c in llm["clips"]:
+            a = by_id[c["media_asset_id"]]
+            plan_clips.append({
+                "asset": a, "source_start": c["source_start"],
+                "duration": c["duration_seconds"], "role": c["role"],
+                "reason": c["reason"] or "LLM planner ne chuna",
+                "text_overlay": c["text_overlay"],
+            })
+        decisions.append({"time": 0.0, "decision":
+                          "LLM planner ne storyline plan banaya (asset ids validate hue)"})
+    else:
+        beats = intent["beats"] or [instruction.lower()]
+        used: set[int] = set()
+        for i in range(n_clips):
+            beat = beats[min(i * len(beats) // n_clips, len(beats) - 1)]
+            ranked = sorted(range(len(segments)),
+                            key=lambda j: seg_score(segments[j], beat), reverse=True)
+            pick = next((j for j in ranked if j not in used), ranked[0])
+            if pick in used:
+                warnings.append("assets kam hain, kuch shot dobara use hue")
+            used.add(pick)
+            seg = segments[pick]
+            role = ("hook" if i == 0 else
+                    "resolution" if i == n_clips - 1 and n_clips > 2 else
+                    "climax" if i == n_clips - 2 and n_clips > 3 else "scene")
+            plan_clips.append({
+                "asset": seg["asset"], "source_start": seg["source_start"],
+                "source_end": seg["source_end"], "duration": per_clip,
+                "role": role, "beat": beat,
+                "reason": (f"{'Sabse strong moment pehle (hook)' if i == 0 else 'Storyline beat ke hisaab se chuna'}: "
+                           f"{seg['asset'].original_filename}"),
+                "text_overlay": None,
+            })
+
+    aspect = intent["aspect_ratio"] or (
+        "9:16" if any((a.height or 0) > (a.width or 0) for a in visual) else "16:9")
+    width, height = ASPECTS[aspect]
+    grade = _COLOR_GRADES.get(intent["color_style"] or intent["mood"] or "", {})
+    transition_type = intent["transition_style"] or (
+        "fade" if intent["pace"] == "slow" else "dissolve")
+    speed = intent["speed"] or 1.0
+
+    clips: list[dict[str, Any]] = []
+    graphics: list[dict[str, Any]] = []
+    cursor = 0.0
+    for i, pc in enumerate(plan_clips):
+        a = pc["asset"]
+        dur = float(pc["duration"])
+        src_start = float(pc["source_start"])
+        src_dur = dur * speed
+        if a.media_type == MediaType.VIDEO and a.duration:
+            src_start = min(src_start, max(0.0, float(a.duration) - 0.1))
+            src_dur = min(src_dur, float(a.duration) - src_start)
+            if src_dur < dur * speed - 0.01:
+                dur = max(0.5, src_dur / speed)
+        props: dict[str, Any] = {
+            "role": pc["role"], "media_type": a.media_type.value,
+            "auto_editor": {"reason": pc["reason"], "beat": pc.get("beat")},
+        }
+        if grade:
+            props["color_grading"] = grade
+        if a.media_type == MediaType.IMAGE:
+            if intent["three_d"]:
+                props["ken_burns"] = {
+                    "zoom_start": 1.05, "zoom_end": 1.28, "mode": "parallax_3d",
+                    "pan_x": "iw/2-(iw/zoom/2)+18*sin(on/12)",
+                    "pan_y": "ih/2-(ih/zoom/2)+10*cos(on/15)",
+                }
+                props["effects"] = [{"type": "PARALLAX_3D", "intensity": 0.6}]
+            else:
+                props["ken_burns"] = {"zoom_start": 1.0, "zoom_end": 1.15}
+        elif intent["three_d"]:
+            props["effects"] = [{"type": "PERSPECTIVE_TILT", "intensity": 0.5}]
+        # Subject-aware crop centre from perception bbox when available.
+        bbox_events = [e for e in events if e.media_asset_id == a.id and e.bbox]
+        if bbox_events:
+            bbox = bbox_events[0].bbox or {}
+            cx = (float(bbox.get("x_min", 0.25)) + float(bbox.get("x_max", 0.75))) / 2
+            props["smart_crop"] = {"enabled": True,
+                                   "center_x": max(0.1, min(0.9, cx))}
+        if i < len(plan_clips) - 1:
+            tdur = min(0.5, 0.4 * dur)
+            props["transition"] = {"type": transition_type, "duration": round(tdur, 3)}
+        else:
+            tdur = 0.0
+        text = pc.get("text_overlay")
+        if i == 0 and intent["title"]:
+            text = text or intent["title"]
+        elif intent["text_overlays"] and i < len(intent["text_overlays"]):
+            text = text or intent["text_overlays"][i]
+        if template and i < len(template["slots"]):
+            slot_text = template["slots"][i].get("text_placeholder")
+            if slot_text and not text:
+                text = slot_text
+        if text:
+            graphics.append({
+                "id": str(uuid.uuid4()),
+                "layer_type": "lower_third" if i else "text",
+                "content": text, "start_time": round(cursor, 3),
+                "duration": round(dur, 3),
+                "font_size": 64 if i == 0 else 48,
+                "font_color": "#FFFFFF", "font_family": "Arial",
+                "position_x": 0.5, "position_y": 0.16 if i == 0 else 0.85,
+                "background_color": "#000000AA" if i else None,
+                "opacity": 1.0,
+                "text_style": "3d" if intent["three_d"] else "flat",
+            })
+            decisions.append({"time": round(cursor, 2),
+                              "decision": f"Text lagaya: {text!r}"})
+        clips.append({
+            "id": str(uuid.uuid4()), "type": "video",
+            "source": {"media_asset_id": str(a.id), "storage_key": a.storage_key},
+            "source_start": round(src_start, 3),
+            "source_end": round(src_start + src_dur, 3),
+            "source_duration": round(src_dur, 3),
+            "timeline_start": round(cursor, 3),
+            "timeline_duration": round(dur, 3),
+            "timeline_end": round(cursor + dur, 3),
+            "sequence_order": i, "properties": props,
+        })
+        decisions.append({"time": round(cursor, 2), "decision":
+                          f"{pc['role']}: {a.original_filename} "
+                          f"{src_start:.1f}s se {dur:.1f}s — {pc['reason']}"})
+        cursor += dur - tdur
+    total_duration = clips[-1]["timeline_end"]
+
+    if intent["captions"]:
+        added = 0
+        for clip, pc in zip(clips, plan_clips):
+            for t in transcripts:
+                if t.media_asset_id != pc["asset"].id:
+                    continue
+                if clip["source_start"] <= t.start_time < clip["source_end"]:
+                    graphics.append({
+                        "id": str(uuid.uuid4()), "layer_type": "subtitle",
+                        "content": t.text,
+                        "start_time": round(clip["timeline_start"] +
+                                            (t.start_time - clip["source_start"]) / speed, 3),
+                        "duration": round(max(0.5, (t.end_time - t.start_time) / speed), 3),
+                        "font_size": 40, "font_color": "#FFFFFF",
+                        "font_family": "Arial", "position_x": 0.5,
+                        "position_y": 0.9, "background_color": "#000000AA",
+                        "opacity": 1.0, "text_style": "flat",
+                    })
+                    added += 1
+        if added:
+            decisions.append({"time": 0.0, "decision": f"{added} caption lagaye (transcript se)"})
+        else:
+            warnings.append("captions mange gaye par transcript nahi hai "
+                            "(transcription on karke analysis chalao)")
+
+    tracks: list[dict[str, Any]] = [{
+        "id": "video-1", "type": "video", "track_index": 0, "clips": clips}]
+    # Original video audio as primary track (compiler mixes explicit
+    # audio tracks only), music asset ducked underneath.
+    audio_clips = []
+    for clip, pc in zip(clips, plan_clips):
+        a = pc["asset"]
+        if a.media_type == MediaType.VIDEO and a.audio_codec:
+            audio_clips.append({
+                "id": str(uuid.uuid4()), "type": "audio",
+                "source": {"media_asset_id": str(a.id), "storage_key": a.storage_key},
+                "source_start": clip["source_start"],
+                "source_end": clip["source_end"],
+                "source_duration": clip["source_duration"],
+                "timeline_start": clip["timeline_start"],
+                "timeline_duration": clip["timeline_duration"],
+                "timeline_end": clip["timeline_end"],
+                "sequence_order": clip["sequence_order"],
+                "properties": {"role": "primary", "volume": 1.0,
+                               "fade_in": 0.1, "fade_out": 0.2},
+            })
+    if audio_assets:
+        m = audio_assets[0]
+        audio_clips.append({
+            "id": str(uuid.uuid4()), "type": "audio",
+            "source": {"media_asset_id": str(m.id), "storage_key": m.storage_key},
+            "source_start": 0.0, "source_end": round(total_duration, 3),
+            "source_duration": round(total_duration, 3),
+            "timeline_start": 0.0,
+            "timeline_duration": round(total_duration, 3),
+            "timeline_end": round(total_duration, 3),
+            "sequence_order": 99,
+            "properties": {"role": "background_music", "volume": 0.18,
+                           "fade_in": 0.5, "fade_out": 1.0},
+        })
+        decisions.append({"time": 0.0, "decision":
+                          f"Background music {m.original_filename} awaaz ke neeche "
+                          "duck karke lagaya (volume 0.18)"})
+    elif intent["music_requested"]:
+        warnings.append("music manga gaya par koi audio file upload nahi hai; "
+                        "music file daalo to lag jayega (fake music nahi lagaya)")
+    if audio_clips:
+        tracks.append({"id": "audio-1", "type": "audio", "track_index": 1,
+                       "clips": audio_clips})
+
+    missing: list[dict[str, Any]] = []
+    for canon in intent["requested_entities"]:
+        if not _contains(evidence_text, _ENTITY_WORDS[canon]):
+            missing.append({
+                "requested": canon,
+                "status": "not_verified_in_assets",
+                "note": (f"'{canon}' instruction me manga gaya par upload assets me "
+                         "verify nahi hua (perception/OCR/transcript/filename me "
+                         "nahi mila). Shot invent nahi kiya; aisa shot hai to "
+                         "upload karo ya perception chalao."),
+            })
+    decisions.extend([
+        {"time": 0.0, "decision": f"Size {aspect} ({width}x{height}) rakha"},
+        {"time": 0.0, "decision": f"Pace {intent['pace']}, transition {transition_type}"},
+        {"time": 0.0, "decision": "Awaaz normalize (loudnorm) on"},
+    ])
+    if grade:
+        decisions.append({"time": 0.0, "decision":
+                          f"Colour grade {intent['color_style'] or intent['mood']} lagaya"})
+    if intent["three_d"]:
+        decisions.append({"time": 0.0, "decision":
+                          "3D effect animation: parallax/perspective + cube transition "
+                          "+ 3D text (ye 3D character generation nahi hai)"})
+
+    timeline_json: dict[str, Any] = {
+        "version": 1, "schema": TIMELINE_SCHEMA,
+        "resolution_width": width, "resolution_height": height,
+        "aspect_ratio": aspect,
+        "duration": round(total_duration, 3),
+        "total_duration": round(total_duration, 3),
+        "tracks": tracks, "graphics_layers": graphics,
+        "audio_settings": {"master_volume": 1.0, "normalize": True, "ducking": True},
+        "metadata": {"director": {
+            "mode": f"auto_pro_editor:{mode}",
+            "instruction": instruction,
+            "intent": {k: v for k, v in intent.items() if k != "instruction"},
+            "template_slug": template_slug,
+            "decisions": decisions, "missing_requests": missing,
+        }},
+    }
+    if grade:
+        timeline_json["color_settings"] = grade
+    timeline_json = normalize_timeline(timeline_json)
+    errors = validate_timeline(timeline_json)
+    if errors:
+        raise AutoEditorError(422, {"message": "Generated timeline is invalid",
+                                    "errors": errors})
+    version = int((await db.execute(
+        select(func.max(Timeline.version_number))
+        .where(Timeline.project_id == project.id))).scalar() or 0) + 1
+    timeline = Timeline(
+        project_id=project.id, version_number=version,
+        timeline_json=timeline_json,
+        total_duration=float(timeline_json["total_duration"]),
+        status=TimelineStatus.DRAFT)
+    db.add(timeline)
+    await db.commit()
+    await db.refresh(timeline)
+    return {
+        "project_id": str(project.id),
+        "timeline_id": str(timeline.id),
+        "version_number": version,
+        "mode": mode,
+        "parser_scope": None if llm else PARSER_SCOPE,
+        "intent": intent,
+        "aspect_ratio": aspect,
+        "duration_seconds": round(total_duration, 3),
+        "decisions": decisions,
+        "explanations": [d["decision"] for d in decisions],
+        "missing_requests": missing,
+        "warnings": warnings,
+        "template_slug": template_slug,
+        "timeline": timeline_json,
+    }

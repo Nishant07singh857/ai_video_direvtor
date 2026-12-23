@@ -63,10 +63,22 @@ TRANSITION_MAP: Dict[str, str] = {
     'wiperight': 'wiperight',
     'slideleft': 'slideleft',
     'slideright': 'slideright',
+    # 3D-style transitions (xfade approximations, honestly labelled):
+    # cube flip squeezes horizontally like a rotating cube face,
+    # page turn winds across, perspective zoom zooms through.
+    'cube_flip': 'squeezeh',
+    'cubeflip': 'squeezeh',
+    'page_turn': 'hlwind',
+    'pageturn': 'hlwind',
+    'perspective_zoom': 'zoomin',
+    'zoom_in': 'zoomin',
+    'zoomin': 'zoomin',
+    'circle_open': 'circleopen',
+    'radial': 'radial',
 }
 
 
-def apply_xfade_transitions(clips: list, transitions: list) -> str:
+def apply_xfade_transitions(clips: list, transitions: list, durations: list = None) -> str:
     """
     Build chained FFmpeg xfade filter string segment between adjacent clips.
 
@@ -81,18 +93,7 @@ def apply_xfade_transitions(clips: list, transitions: list) -> str:
     if not clips or len(clips) < 2 or not transitions:
         return ""
 
-    transition_map = {
-        'fade': 'fade',
-        'dissolve': 'dissolve',
-        'wipe_left': 'wipeleft',
-        'wipe_right': 'wiperight',
-        'slide_left': 'slideleft',
-        'slide_right': 'slideright',
-        'wipeleft': 'wipeleft',
-        'wiperight': 'wiperight',
-        'slideleft': 'slideleft',
-        'slideright': 'slideright',
-    }
+    transition_map = TRANSITION_MAP
 
     def _get_label(c, idx: int) -> str:
         if isinstance(c, str):
@@ -123,7 +124,8 @@ def apply_xfade_transitions(clips: list, transitions: list) -> str:
         return 5.0
 
     labels = [_get_label(c, i) for i, c in enumerate(clips)]
-    durations = [_get_duration(c) for c in clips]
+    if durations is None:
+        durations = [_get_duration(c) for c in clips]
 
     filter_segments: List[str] = []
     current_stream = labels[0]
@@ -429,9 +431,9 @@ class TimelineCompiler:
         self._input_index = 0
         self._filter_index = 0
 
-    def apply_xfade_transitions(self, clips: list, transitions: list) -> str:
+    def apply_xfade_transitions(self, clips: list, transitions: list, durations: list = None) -> str:
         """Chained FFmpeg xfade filter complex builder."""
-        return apply_xfade_transitions(clips, transitions)
+        return apply_xfade_transitions(clips, transitions, durations)
 
     def build_chromakey_filter(self, clip: Any = None, chroma_settings: Any = None) -> str:
         """Build chromakey filter string from settings."""
@@ -794,6 +796,28 @@ class TimelineCompiler:
         "CONTRAST": lambda e: (
             f"eq=contrast={(float(e.get('intensity', 1.0)) * 2):g}"
         ),
+        # 3D effect animation (not 3D character generation): overscale,
+        # animated crop pan (parallax drift) + static perspective tilt.
+        # Depth is a gradient/segmentation-free fallback: the whole frame
+        # drifts with a perspective keystone, labelled as effect only.
+        "PARALLAX_3D": lambda e: (
+            "scale=trunc(iw*1.24/2)*2:trunc(ih*1.24/2)*2,"
+            "crop=w='iw/1.24':h='ih/1.24':"
+            "x='(in_w-out_w)/2+(in_w-out_w)/4*sin(t*1.4)':"
+            "y='(in_h-out_h)/2+(in_h-out_h)/6*cos(t*1.1)',"
+            "perspective=x0='W*0.035':y0=0:x1='W*0.965':y1=0:"
+            "x2=0:y2=H:x3=W:y3=H:interpolation=linear"
+        ),
+        "PERSPECTIVE_TILT": lambda e: (
+            "perspective=x0='W*0.03':y0=0:x1='W*0.97':y1=0:"
+            "x2=0:y2=H:x3=W:y3=H:interpolation=linear"
+        ),
+        "ORBIT_3D": lambda e: (
+            "scale=trunc(iw*1.3/2)*2:trunc(ih*1.3/2)*2,"
+            "crop=w='iw/1.3':h='ih/1.3':"
+            "x='(in_w-out_w)/2+(in_w-out_w)/3*sin(t*0.9)':"
+            "y='(in_h-out_h)/2+(in_h-out_h)/5*cos(t*0.9)'"
+        ),
     }
 
     def _build_clip_effects(self, props: Dict[str, Any]) -> List[str]:
@@ -1049,7 +1073,9 @@ class TimelineCompiler:
 
             if has_xfade:
                 xfade_labels = [f"[v{sorted_video_clips.index(c)}_prep]" for c in track_0_clips]
-                xfade_segment = apply_xfade_transitions(xfade_labels, track_0_transitions)
+                xfade_segment = apply_xfade_transitions(
+                    xfade_labels, track_0_transitions,
+                    durations=[c.timeline_duration for c in track_0_clips])
                 if xfade_segment:
                     filter_parts.append(xfade_segment)
                     last_xfade_label = f"v0{len(track_0_transitions)}"
@@ -1220,6 +1246,13 @@ class TimelineCompiler:
                     except (ValueError, TypeError):
                         pass
 
+                # 3D-style text: extruded shadow + border + gentle float.
+                style_3d = str(_get_val(layer, "text_style", "") or "").lower() == "3d"
+                shadow_params = ""
+                if style_3d:
+                    shadow_params = (":shadowcolor=black@0.85:shadowx=5:shadowy=5"
+                                     ":borderw=2:bordercolor=black@0.6")
+                    y_expr = f"({y_expr})-8*sin(t*2.5)"
                 drawtext = (
                     f"drawtext={font_param}"
                     f":fontsize={font_size}"
@@ -1229,6 +1262,7 @@ class TimelineCompiler:
                     f":enable='between(t,{start_time},{end_time})'"
                     f"{box_params}"
                     f"{alpha_param}"
+                    f"{shadow_params}"
                 )
 
                 next_label = f"txt_{t_idx}"

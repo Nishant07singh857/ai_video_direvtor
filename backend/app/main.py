@@ -220,6 +220,7 @@ from app.api import title_cards, script_to_video
 from app.api import plugins, motion_tracking
 from app.api import interchange, privacy
 from app.api import perception
+from app.api import auto_editor
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -273,6 +274,7 @@ app.include_router(motion_tracking.router, prefix='/api/v1/motion-tracking', tag
 app.include_router(interchange.router, prefix='/api/v1/interchange', tags=['Interchange'])
 app.include_router(privacy.router, prefix='/api/v1/privacy', tags=['Privacy'])
 app.include_router(perception.router, prefix='/api/v1', tags=['Perception'])
+app.include_router(auto_editor.router, prefix='/api/v1', tags=['Auto Pro Editor'])
 
 @app.get("/")
 def root():

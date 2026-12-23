@@ -1435,3 +1435,73 @@ export function getPerceptionSummary(projectId: string) {
   return api.get<PerceptionSummary>(`/projects/${projectId}/perception/summary`);
 }
 
+
+// Auto pro-editor ("bolkar edit") + built-in template catalog.
+// Backend contract:
+//   POST /projects/{id}/auto-editor {instruction, media_asset_ids,
+//     duration_seconds, aspect_ratio, template_slug, render}
+//   GET  /templates/catalog?q=&group=&category=&aspect_ratio=
+//   POST /templates/catalog/{slug}/apply {project_id, media_asset_ids,
+//     instruction?}
+export interface AutoEditorRequest {
+  instruction: string;
+  media_asset_ids?: string[];
+  duration_seconds?: number;
+  aspect_ratio?: string;
+  template_slug?: string;
+  render?: 'preview' | 'export' | 'none';
+}
+export interface AutoEditorResult {
+  timeline_id?: string;
+  version_number?: number;
+  mode?: string;
+  aspect_ratio?: string;
+  duration_seconds?: number;
+  explanations?: string[];
+  decisions?: Array<{ time: number; decision: string }>;
+  missing_requests?: Array<{ requested: string; note: string }>;
+  warnings?: string[];
+  render_job_id?: string | null;
+  render_status?: string | null;
+  [key: string]: unknown;
+}
+export function runAutoEditor(projectId: string, body: AutoEditorRequest) {
+  return api.post<AutoEditorResult>(`/projects/${projectId}/auto-editor`, body);
+}
+export interface CatalogTemplate {
+  slug: string;
+  name: string;
+  category: string;
+  category_name: string;
+  group: string;
+  description: string;
+  aspect_ratio: string;
+  duration_seconds: number;
+  slot_count: number;
+  pace: string;
+  music_mood: string;
+  three_d: boolean;
+  preview_kind: string;
+  preview_note: string;
+  preview_gradient: string[];
+}
+export interface CatalogResponse {
+  templates: CatalogTemplate[];
+  total: number;
+  catalog_total: number;
+  categories: string[];
+  groups: string[];
+}
+export function listTemplateCatalog(params?: {
+  q?: string; group?: string; category?: string; aspect_ratio?: string;
+  limit?: number; offset?: number;
+}) {
+  return api.get<CatalogResponse>('/templates/catalog', { params });
+}
+export function applyCatalogTemplate(
+  slug: string,
+  body: { project_id: string; media_asset_ids: string[]; instruction?: string }
+) {
+  return api.post<AutoEditorResult & { template_slug: string }>(
+    `/templates/catalog/${slug}/apply`, body);
+}

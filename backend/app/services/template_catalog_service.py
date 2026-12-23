@@ -1,0 +1,281 @@
+"""Built-in template library: 100-200 ready templates, recipe-generated.
+
+Every template is a real usable structure (slots with roles/timing/text
+placeholders, transitions, colour grade, pacing, music mood, aspect)
+that applies to the user's own photos/videos through the template flow
+or the auto pro-editor.  Templates are generated deterministically from
+parameterised recipes (category x style variant), seeded into the DB on
+first apply, and searchable via the catalog API.
+
+Honesty: preview cards are labelled gradient/style cards, NOT rendered
+previews of the user's footage.  ``preview_kind`` says so explicitly.
+Business templates always carry an offer/price slot and a CTA slot
+(call / WhatsApp / visit).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.template import VideoTemplate
+
+# (slug, display name, group, mood, music_mood, default texts)
+_CATEGORIES: list[tuple[str, str, str, str, str, list[str]]] = [
+    # Business
+    ("company-intro", "Company Intro", "business", "business", "corporate", ["Company Naam", "Hum Kya Karte Hain", "Call Karo"]),
+    ("product-launch", "Product Launch", "business", "business", "energetic", ["Naya Product Aa Gaya", "Khaas Baat", "Abhi Order Karo"]),
+    ("sale-offer", "Sale Offer", "business", "business", "energetic", ["Badi Sale", "50% Tak Off", "Aaj Hi Aao"]),
+    ("discount-offer", "Discount Offer", "business", "business", "happy", ["Discount Dhamaka", "Sirf Aaj", "WhatsApp Karo"]),
+    ("shop-promo", "Shop Promo", "business", "business", "happy", ["Hamari Dukan", "Sabse Sasta", "Visit Karo"]),
+    ("restaurant-menu", "Restaurant Menu", "business", "happy", "happy", ["Aaj Ka Special", "Menu Price", "Order Karo"]),
+    ("real-estate", "Real Estate", "business", "business", "corporate", ["Sapno Ka Ghar", "Price Aur Location", "Site Visit Book Karo"]),
+    ("salon-spa", "Salon & Spa", "business", "romantic", "calm", ["Glow Up Time", "Offer Price", "Booking Karo"]),
+    ("gym-fitness", "Gym Fitness", "business", "motivational", "energetic", ["Fit Bano", "Membership Offer", "Free Trial Lo"]),
+    ("coaching-admission", "Coaching Admission", "business", "motivational", "corporate", ["Admission Open", "Fees Aur Batch", "Call Karo"]),
+    ("hospital-clinic", "Hospital / Clinic", "business", "business", "calm", ["Sehat Ka Dhyaan", "Doctor Timing", "Appointment Lo"]),
+    ("hotel-promo", "Hotel Promo", "business", "travel", "calm", ["Ruko Aaram Se", "Room Price", "Book Karo"]),
+    ("car-showroom", "Car Showroom", "business", "business", "energetic", ["Nayi Gaadi", "EMI Offer", "Test Drive Lo"]),
+    ("jewellery", "Jewellery", "business", "romantic", "calm", ["Sunehra Collection", "Khaas Daam", "Dukan Par Aao"]),
+    ("fashion-store", "Fashion Store", "business", "happy", "energetic", ["New Fashion", "Price Drop", "Shopping Karo"]),
+    ("electronics", "Electronics", "business", "business", "energetic", ["Latest Gadget", "Offer Price", "Abhi Kharido"]),
+    ("grocery-store", "Grocery Store", "business", "happy", "happy", ["Roz Ka Samaan", "Sasta Daam", "Order Karo"]),
+    ("coaching-results", "Coaching Results", "business", "motivational", "energetic", ["Topper Students", "Result Dhamaka", "Admission Lo"]),
+    ("job-hiring", "Job Hiring", "business", "business", "corporate", ["Hiring Chal Rahi Hai", "Salary Aur Kaam", "Apply Karo"]),
+    ("testimonial", "Testimonial / Review", "business", "happy", "calm", ["Customer Kya Kehte Hain", "5 Star Review", "Tum Bhi Aao"]),
+    ("before-after", "Before / After", "business", "motivational", "energetic", ["Pehle", "Baad Me", "Result Dekho"]),
+    ("price-list", "Price List", "business", "business", "happy", ["Price List", "Sabse Kam Daam", "Call Karo"]),
+    ("festival-offer", "Festival Offer", "business", "happy", "festive", ["Tyohar Offer", "Khaas Discount", "Jaldi Aao"]),
+    ("grand-opening", "Grand Opening", "business", "happy", "festive", ["Grand Opening", "Pehle Din Offer", "Zaroor Aana"]),
+    ("anniversary-sale", "Anniversary Sale", "business", "happy", "festive", ["Anniversary Sale", "Dhamaka Offer", "Aaj Hi Aao"]),
+    ("clearance-sale", "Clearance Sale", "business", "business", "energetic", ["Clearance Sale", "Stock Khatm", "Last Chance"]),
+    # Marketing / Ads
+    ("instagram-reel-ad", "Instagram Reel Ad", "marketing", "happy", "energetic", ["Ruko! Ye Dekho", "Offer", "Swipe / DM Karo"]),
+    ("youtube-ad", "YouTube Ad", "marketing", "business", "corporate", ["Problem Kya Hai", "Solution", "Link Par Click Karo"]),
+    ("whatsapp-promo", "WhatsApp Promo", "marketing", "happy", "happy", ["Khaas Offer", "Price", "WhatsApp Par Order Karo"]),
+    ("lead-generation", "Lead Generation", "marketing", "business", "corporate", ["Free Demo", "Fayda", "Form Bharo"]),
+    ("app-download", "App Download", "marketing", "business", "energetic", ["Naya App", "Features", "Download Karo"]),
+    ("website-visit", "Website Visit", "marketing", "business", "corporate", ["Website Dekho", "Khaas Baat", "Visit Karo"]),
+    ("limited-time-offer", "Limited Time Offer", "marketing", "business", "energetic", ["Sirf Kuch Ghante", "Offer Khatm Hone Wala", "Abhi Lo"]),
+    ("flash-sale", "Flash Sale", "marketing", "happy", "energetic", ["Flash Sale", "Daam Gir Gaya", "Jaldi Karo"]),
+    ("new-arrival", "New Arrival", "marketing", "happy", "happy", ["Naya Aa Gaya", "Dekho Khaas", "Order Karo"]),
+    ("best-seller", "Best Seller", "marketing", "happy", "happy", ["Sabse Zyada Bikta Hai", "Review", "Tum Bhi Lo"]),
+    ("combo-offer", "Combo Offer", "marketing", "happy", "happy", ["Combo Offer", "Ek Ke Saath Ek Free", "Abhi Lo"]),
+    ("free-trial", "Free Trial", "marketing", "business", "calm", ["Free Trial", "Bina Paise Try Karo", "Shuru Karo"]),
+    ("booking-open", "Booking Open", "marketing", "business", "corporate", ["Booking Open", "Seat Limited", "Book Karo"]),
+    # Travel
+    ("trip-memories", "Trip Memories", "travel", "travel", "happy", ["Hamari Trip", "Yaadein", "Phir Chalenge"]),
+    ("tour-package", "Tour Package", "travel", "travel", "happy", ["Tour Package", "Price Aur Din", "Book Karo"]),
+    ("honeymoon", "Honeymoon", "travel", "romantic", "romantic", "Pyaar Bhara Safar".split("|") + ["Khaas Jagah", "Yaadein"]),
+    ("family-trip", "Family Trip", "travel", "happy", "happy", ["Family Trip", "Masti", "Yaadein"]),
+    ("adventure-trip", "Adventure", "travel", "motivational", "energetic", ["Adventure Time", "Thrill", "Chalo"]),
+    ("beach-trip", "Beach Trip", "travel", "travel", "calm", ["Samundar Kinare", "Sukoon", "Phir Aayenge"]),
+    ("mountain-trip", "Mountain Trip", "travel", "travel", "calm", ["Pahado Me", "Thandi Hawa", "Safar"]),
+    ("city-tour", "City Tour", "travel", "travel", "happy", ["Sheher Ki Sair", "Khaas Jagah", "Dekho"]),
+    ("food-tour", "Food Tour", "travel", "happy", "happy", ["Khaana Peena", "Best Taste", "Try Karo"]),
+    ("flight-offer", "Flight Offer", "travel", "business", "energetic", ["Flight Offer", "Sasta Ticket", "Book Karo"]),
+    ("cab-taxi", "Cab / Taxi", "travel", "business", "happy", ["Cab Book Karo", "Rate", "Call Karo"]),
+    ("resort-promo", "Resort Promo", "travel", "travel", "calm", ["Resort Stay", "Package Price", "Book Karo"]),
+    # Personal / Social
+    ("birthday", "Birthday", "personal", "happy", "festive", ["Janamdin Mubarak", "Cake Aur Masti", "Party"]),
+    ("wedding", "Wedding", "personal", "romantic", "romantic", ["Shaadi Mubarak", "Khaas Pal", "Nayi Shuruaat"]),
+    ("engagement", "Engagement", "personal", "romantic", "romantic", ["Sagai Mubarak", "Angoothi", "Khaas Din"]),
+    ("anniversary", "Anniversary", "personal", "romantic", "romantic", ["Saalgirah Mubarak", "Yaadein", "Pyaar"]),
+    ("baby-shower", "Baby Shower", "personal", "happy", "happy", ["Nanha Mehman", "Khushi", "Duaayein"]),
+    ("kids-kahani", "Kids Kahani", "personal", "kids", "happy", ["Aaj Ki Kahani", "Kya Hua Phir", "Seekh"]),
+    ("motivational-quote", "Motivational Quote", "personal", "motivational", "calm", ["Himmat Rakho", "Mehnat Rang Layegi", "Jeet Pakki"]),
+    ("devotional", "Devotional / Bhajan", "personal", "devotional", "devotional", ["Jai Ho", "Bhajan", "Shanti"]),
+    ("news-update", "News Update", "personal", "business", "corporate", ["Badi Khabar", "Poori Jankari", "Dekhte Raho"]),
+    ("sports-highlight", "Sports Highlight", "personal", "motivational", "energetic", ["Khel Ka Pal", "Best Shot", "Jeet"]),
+    ("music-dance", "Music / Dance", "personal", "happy", "energetic", ["Dance Time", "Beat Par", "Masti"]),
+    ("photography-portfolio", "Photography Portfolio", "personal", "cinematic", "calm", ["Meri Photography", "Best Shots", "Booking Karo"]),
+    ("resume-intro", "Resume Intro", "personal", "business", "corporate", ["Mera Naam", "Meri Khaasiyat", "Sampark Karo"]),
+    ("podcast-clip", "Podcast Clip", "personal", "business", "calm", ["Khaas Baat", "Suniye", "Poora Episode Dekho"]),
+    ("gaming-highlight", "Gaming Highlight", "personal", "motivational", "energetic", ["Gaming Moment", "Best Play", "GG"]),
+    ("recipe-food", "Recipe / Food", "personal", "happy", "happy", ["Aaj Ki Recipe", "Banana Seekho", "Kha Kar Dekho"]),
+    ("diy", "DIY", "personal", "happy", "happy", ["Khud Banao", "Step By Step", "Try Karo"]),
+    ("unboxing", "Unboxing", "personal", "happy", "energetic", ["Unboxing", "Andar Kya Hai", "Review"]),
+    ("product-review", "Product Review", "personal", "business", "happy", ["Review Time", "Achha Bura", "Lena Chahiye?"]),
+    # 3D style
+    ("kids-3d-kahani", "Kids 3D Kahani", "3d_animation", "kids", "happy", ["3D Kahani", "Kya Hua Phir", "Seekh"]),
+    ("3d-product-spin", "3D Product Spin", "3d_animation", "business", "energetic", ["3D Me Dekho", "Har Angle", "Order Karo"]),
+    ("3d-photo-parallax", "3D Photo Parallax", "3d_animation", "cinematic", "calm", ["Photo Zinda Ho Gayi", "3D Effect", "Yaadein"]),
+    ("3d-title-intro", "3D Title Intro", "3d_animation", "cinematic", "energetic", ["Channel Naam", "3D Intro", "Shuru Karte Hain"]),
+]
+
+# Style variants: (suffix, aspect, duration, slot_count, pace, transition, grade, three_d)
+_VARIANTS: list[tuple[str, str, float, int, str, str, str, bool]] = [
+    ("reel-fast", "9:16", 15.0, 5, "fast", "dissolve", "vibrant", False),
+    ("reel-story", "9:16", 30.0, 6, "normal", "fade", "happy", False),
+    ("youtube", "16:9", 30.0, 6, "normal", "dissolve", "cinematic", False),
+    ("square-post", "1:1", 15.0, 4, "normal", "fade", "warm", False),
+]
+_3D_VARIANTS: list[tuple[str, str, float, int, str, str, str, bool]] = [
+    ("reel-3d", "9:16", 20.0, 5, "normal", "cube_flip", "vibrant", True),
+    ("youtube-3d", "16:9", 30.0, 6, "normal", "perspective_zoom", "cinematic", True),
+    ("square-3d", "1:1", 15.0, 4, "fast", "page_turn", "happy", True),
+    ("reel-3d-slow", "9:16", 30.0, 5, "slow", "cube_flip", "warm", True),
+]
+_GRADES = {
+    "vibrant": {"saturation": 1.35, "contrast": 1.08},
+    "happy": {"saturation": 1.3, "brightness": 0.03},
+    "cinematic": {"saturation": 0.92, "contrast": 1.12},
+    "warm": {"saturation": 1.15, "temperature": "warm"},
+}
+_GRADIENTS = [
+    ["#f59e0b", "#ef4444"], ["#06b6d4", "#3b82f6"], ["#a855f7", "#ec4899"],
+    ["#22c55e", "#14b8a6"], ["#f97316", "#eab308"], ["#6366f1", "#a855f7"],
+]
+_ROLES = ["hook", "development", "development", "climax", "climax", "resolution"]
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def build_catalog() -> list[dict[str, Any]]:
+    catalog: list[dict[str, Any]] = []
+    for ci, (cat_slug, name, group, mood, music, texts) in enumerate(_CATEGORIES):
+        # 75 categories x 2 variants = 150 templates (100-200 range).
+        # Variant A is always a vertical reel; variant B rotates
+        # YouTube/square so every aspect is covered across the library.
+        if group == "3d_animation":
+            variants = [_3D_VARIANTS[0], _3D_VARIANTS[1 + ci % 2]]
+        else:
+            variants = [_VARIANTS[ci % 2], _VARIANTS[2 + ci % 2]]
+        for vi, (suffix, aspect, duration, slot_count, pace, transition,
+                 grade_name, three_d) in enumerate(variants):
+            slug = f"{cat_slug}-{suffix}"
+            per = duration / slot_count
+            slots = []
+            for i in range(slot_count):
+                role = _ROLES[min(i * len(_ROLES) // slot_count, len(_ROLES) - 1)]
+                if i == 0:
+                    role = "hook"
+                if i == slot_count - 1:
+                    role = "resolution"
+                text = texts[min(i * len(texts) // slot_count, len(texts) - 1)]
+                slot_kind = "scene"
+                if group in ("business", "marketing"):
+                    if i == slot_count - 1:
+                        slot_kind, text = "cta", texts[-1]
+                    elif i == slot_count - 2:
+                        slot_kind = "offer_price"
+                slots.append({
+                    "slot_index": i,
+                    "duration": round(per, 3),
+                    "role": role,
+                    "slot_kind": slot_kind,
+                    "aspect_ratio": aspect,
+                    "target_theme": cat_slug,
+                    "text_placeholder": text,
+                    "transition": {"type": transition, "duration": 0.4},
+                    "color": _GRADES[grade_name],
+                    "effect": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
+                               if three_d else None),
+                })
+            catalog.append({
+                "slug": slug,
+                "name": f"{name} — {suffix.replace('-', ' ').title()}",
+                "category": cat_slug,
+                "category_name": name,
+                "group": group,
+                "description": f"{name} ke liye ready template ({aspect}, "
+                               f"{int(duration)}s, {pace} pace)",
+                "aspect_ratio": aspect,
+                "duration_seconds": duration,
+                "slot_count": slot_count,
+                "slots": slots,
+                "pace": pace,
+                "transition": transition,
+                "color_grade": grade_name,
+                "mood": mood,
+                "music_mood": music,
+                "three_d": three_d,
+                "preview_kind": "style_card",
+                "preview_note": "Ye style card hai, rendered preview nahi — "
+                                "apply karne par tumhari photo/video lagegi",
+                "preview_gradient": _GRADIENTS[(ci + vi) % len(_GRADIENTS)],
+                "tags": [cat_slug, group, mood, aspect, suffix],
+            })
+    return catalog
+
+
+_CATALOG = build_catalog()
+_BY_SLUG = {t["slug"]: t for t in _CATALOG}
+
+
+def catalog_count() -> int:
+    return len(_CATALOG)
+
+
+def get_catalog_template(slug: str) -> Optional[dict[str, Any]]:
+    return _BY_SLUG.get(slug)
+
+
+def search_catalog(q: str = "", category: str = "", group: str = "",
+                   aspect_ratio: str = "", limit: int = 60,
+                   offset: int = 0) -> dict[str, Any]:
+    items = _CATALOG
+    if group:
+        items = [t for t in items if t["group"] == group]
+    if category:
+        items = [t for t in items if t["category"] == category]
+    if aspect_ratio:
+        items = [t for t in items if t["aspect_ratio"] == aspect_ratio]
+    if q:
+        needle = q.lower()
+        items = [t for t in items if needle in t["name"].lower()
+                 or needle in t["category"] or needle in t["group"]
+                 or any(needle in tag for tag in t["tags"])]
+    total = len(items)
+    page = items[offset:offset + limit]
+    return {
+        "templates": [{k: v for k, v in t.items() if k != "slots"} | {
+            "slot_count": t["slot_count"]} for t in page],
+        "total": total,
+        "catalog_total": len(_CATALOG),
+        "categories": sorted({t["category"] for t in _CATALOG}),
+        "groups": sorted({t["group"] for t in _CATALOG}),
+    }
+
+
+async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
+    """Idempotently materialise a catalog template as a public DB row."""
+    tpl = _BY_SLUG.get(slug)
+    if tpl is None:
+        raise KeyError(slug)
+    name = f"[Catalog] {tpl['name']}"
+    existing = (await db.execute(select(VideoTemplate).where(
+        VideoTemplate.name == name,
+        VideoTemplate.is_public.is_(True)))).scalars().first()
+    if existing is not None:
+        return existing
+    width, height = {"9:16": (1080, 1920), "16:9": (1920, 1080),
+                     "1:1": (1080, 1080)}[tpl["aspect_ratio"]]
+    row = VideoTemplate(
+        id=uuid.uuid5(uuid.NAMESPACE_URL, f"ai-video-director-catalog:{slug}"),
+        name=name,
+        description=tpl["description"],
+        beatmap=[round(s["slot_index"] * s["duration"], 3) for s in tpl["slots"]],
+        media_slots=tpl["slots"],
+        global_effects={
+            "transitions": {"type": tpl["transition"], "duration": 0.4},
+            "color": _GRADES[tpl["color_grade"]],
+            "effects": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
+                        if tpl["three_d"] else []),
+            "source": {"catalog_slug": slug, "category": tpl["category"],
+                       "group": tpl["group"], "width": width, "height": height,
+                       "music_mood": tpl["music_mood"], "pace": tpl["pace"]},
+        },
+        is_public=True,
+        created_by=None,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row

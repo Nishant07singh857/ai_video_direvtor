@@ -407,6 +407,88 @@ async def create_template_from_video(
         raise _flow_http(exc)
 
 
+# ── Built-in template catalog (100-200 ready templates) ────────────────────
+# Recipe-generated library; preview cards are style cards, not rendered
+# previews.  Apply seeds the template into the DB (idempotent) and runs
+# the template flow with the user's own assets; with an instruction it
+# goes through the auto pro-editor instead.
+
+class CatalogApplyRequest(BaseModel):
+    project_id: uuid.UUID
+    media_asset_ids: List[uuid.UUID] = Field(min_length=1, max_length=100)
+    texts: Optional[Dict[str, str]] = None
+    instruction: Optional[str] = Field(default=None, max_length=2000)
+    allow_reuse: bool = True
+
+
+@router.get("/catalog", status_code=status.HTTP_200_OK)
+async def list_catalog(
+    q: str = "", category: str = "", group: str = "",
+    aspect_ratio: str = "", limit: int = 60, offset: int = 0,
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    from app.services.template_catalog_service import search_catalog
+    return search_catalog(q=q, category=category, group=group,
+                          aspect_ratio=aspect_ratio,
+                          limit=max(1, min(limit, 200)), offset=max(0, offset))
+
+
+@router.get("/catalog/{slug}", status_code=status.HTTP_200_OK)
+async def get_catalog_item(
+    slug: str,
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    from app.services.template_catalog_service import get_catalog_template
+    tpl = get_catalog_template(slug)
+    if tpl is None:
+        raise HTTPException(status_code=404, detail="Template catalog me nahi hai")
+    return {"template": tpl}
+
+
+@router.post("/catalog/{slug}/apply", status_code=status.HTTP_201_CREATED)
+async def apply_catalog_template(
+    slug: str,
+    body: CatalogApplyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.services.template_catalog_service import (
+        get_catalog_template, seed_catalog_template,
+    )
+    tpl = get_catalog_template(slug)
+    if tpl is None:
+        raise HTTPException(status_code=404, detail="Template catalog me nahi hai")
+    if body.instruction:
+        from app.services.auto_editor_service import (
+            AutoEditorError, build_auto_edit,
+        )
+        try:
+            result = await build_auto_edit(
+                db, current_user, project_id=body.project_id,
+                instruction=body.instruction,
+                media_asset_ids=body.media_asset_ids, template_slug=slug)
+        except AutoEditorError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        return {"template_slug": slug, **result}
+    row = await seed_catalog_template(db, slug)
+    assignments = None
+    if body.allow_reuse and len(body.media_asset_ids) < tpl["slot_count"]:
+        assignments = [
+            {"slot_index": i,
+             "media_asset_id": body.media_asset_ids[i % len(body.media_asset_ids)]}
+            for i in range(tpl["slot_count"])
+        ]
+    try:
+        result = await generate_timeline_from_template(
+            db, current_user, template_id=row.id, project_id=body.project_id,
+            assignments=assignments,
+            media_asset_ids=None if assignments else body.media_asset_ids,
+            texts=body.texts, use_placeholder_text=True)
+    except TemplateFlowError as exc:
+        raise _flow_http(exc)
+    return {"template_slug": slug, "catalog_template_id": str(row.id), **result}
+
+
 @router.get("/{template_id}", status_code=status.HTTP_200_OK)
 async def get_template(
     template_id: uuid.UUID,

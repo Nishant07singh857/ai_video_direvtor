@@ -270,3 +270,27 @@ signed URLs.
 - [ ] Expect `501` for disabled optional AI features and degrade gracefully.
 - [ ] Pin behaviour to `/openapi.json` from the deployed build, not to this
       overview, for exact fields.
+
+## 10. Auto pro-editor + template catalog (2026-12-23)
+
+- `POST /projects/{id}/auto-editor` — "bolkar edit" for non-editors:
+  `{instruction, media_asset_ids?, duration_seconds?, aspect_ratio?,
+  template_slug?, render: preview|export|none}`. Instruction in
+  Hindi/Hinglish/English. Returns timeline version, `decisions`
+  ("kya-kya kiya"), `missing_requests` (requested shots not verified in
+  the assets — never invented), warnings, and a render job id when
+  rendering. Mode is labelled: `llm_planner` only when an LLM is
+  configured (plan validated against real asset ids), otherwise
+  `deterministic_parser` with its scope in `parser_scope`.
+- `GET /auto-editor/capabilities` — honest mode/3D/Blender labels.
+- `POST /projects/{id}/auto-editor/blender` — real 3D scene render via
+  Blender headless; honest `501` when Blender is not installed.
+- `GET /templates/catalog?q=&group=&category=&aspect_ratio=` — 148
+  built-in ready templates (business/marketing/travel/personal/3D),
+  recipe-generated; preview cards are style cards, not rendered
+  previews. `GET /templates/catalog/{slug}` for full slots.
+- `POST /templates/catalog/{slug}/apply` — one-click apply with the
+  user's assets; with `instruction` it runs through the auto-editor.
+- 3D here is 3D *effect* animation (parallax/perspective/cube/page
+  transitions/3D text). 3D character generation is not in this product;
+  it needs an external video model.
