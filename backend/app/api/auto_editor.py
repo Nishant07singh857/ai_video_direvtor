@@ -11,7 +11,6 @@ POST /projects/{id}/auto-editor/blender -> real 3D scene render route;
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -27,6 +26,7 @@ from app.core.dependencies import get_current_user
 from app.models import User
 from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
+    resolve_blender,
 )
 from app.services.template_catalog_service import catalog_count
 
@@ -159,7 +159,7 @@ async def blender_3d_render(
         await _owned_project(db, project_id, current_user)
     except AutoEditorError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-    blender = shutil.which("blender")
+    blender = resolve_blender()
     if not blender:
         raise HTTPException(status_code=501, detail={
             "message": "Blender is machine par installed nahi hai; asal 3D "

@@ -1468,6 +1468,24 @@ export interface AutoEditorResult {
 export function runAutoEditor(projectId: string, body: AutoEditorRequest) {
   return api.post<AutoEditorResult>(`/projects/${projectId}/auto-editor`, body);
 }
+
+// External-integration availability (honest status, no fake success).
+// GET /integrations/status -> per-integration status/detail/setup.
+export type IntegrationState =
+  | 'available' | 'disabled' | 'not_configured' | 'unavailable' | 'not_supported';
+export interface IntegrationEntry {
+  status: IntegrationState;
+  detail: string;
+  setup: string;
+  [key: string]: unknown;
+}
+export interface IntegrationsStatus {
+  integrations: Record<string, IntegrationEntry>;
+  note: string;
+}
+export function getIntegrationsStatus() {
+  return api.get<IntegrationsStatus>('/integrations/status');
+}
 export interface CatalogTemplate {
   slug: string;
   name: string;

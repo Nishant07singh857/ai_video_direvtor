@@ -181,7 +181,8 @@ async def test_every_catalog_template_structure_valid():
 @pytest.mark.asyncio
 async def test_blender_honest_501_when_absent(client, auth_headers, test_project,
                                               monkeypatch):
-    monkeypatch.setattr("app.api.auto_editor.shutil.which", lambda _: None)
+    # Boundary mock: Blender binary resolution (BLENDER_PATH/PATH).
+    monkeypatch.setattr("app.api.auto_editor.resolve_blender", lambda: None)
     resp = await client.post(
         f"/api/v1/projects/{test_project.id}/auto-editor/blender",
         headers=auth_headers, json={"title": "Monto 3D"})

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Measured on branch fix/industry-level-remaining-7 (Team B) at d472315 +
 # Gap2/3/6 changes (no routes added/removed by Team B).
-EXPECTED_ROUTE_COUNT = 325  # len(app.routes) (2026-12-23 auto pro-editor + template catalog: +3 auto-editor, +3 catalog)
+EXPECTED_ROUTE_COUNT = 326  # len(app.routes) (2026-12-23: 325 + GET /integrations/status)
 
 
 def test_route_count_matches_documented_constant():

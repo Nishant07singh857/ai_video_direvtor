@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     PERCEPTION_CONFIDENCE_THRESHOLD: float = 0.25
     PERCEPTION_MAX_FRAMES: int = 300
 
+    # Blender (real 3D scene render) is an external binary, never bundled.
+    # Unset = resolve `blender` from PATH; set to an absolute path when the
+    # binary lives elsewhere.  Absent/unexecutable => honest 501, and the
+    # 3D *effects* (parallax/cube/3D text) keep working without it.
+    BLENDER_PATH: Optional[str] = None
+
     # Queue/render behaviour.
     RENDER_SYNC_FALLBACK: bool = True
     CELERY_ENABLED: bool = False

@@ -24,9 +24,10 @@ Settings are loaded by pydantic-settings from the process environment and a
 `.env` file (`env_file=".env"`, case-insensitive, unknown keys ignored).
 Compose passes variables explicitly per service — a variable set in your
 shell/`.env` only reaches a container if `docker-compose.prod.yml` forwards
-it. That distinction matters: e.g. `LLM_*`, `S3_*`, `PERCEPTION_*` are **not**
-forwarded by prod compose today, so setting them in `.env` alone does nothing
-until you add them to the compose `environment:` lists (see §4).
+it. Prod compose forwards the full Settings set (incl. `LLM_*`, `S3_*`,
+`PERCEPTION_*`, `BLENDER_PATH`) to api + workers; parity is asserted by
+`backend/tests/test_arch_hardening.py`. Per-integration setup/cost/live
+verification: [INTEGRATIONS.md](INTEGRATIONS.md).
 
 ### 2.1 Application settings (`backend/app/core/config.py`)
 
@@ -39,7 +40,7 @@ until you add them to the compose `environment:` lists (see §4).
 | `PUBLIC_API_URL` | `http://127.0.0.1:8000` | Defined in config; not referenced elsewhere in backend/frontend code today. |
 | `DATABASE_URL` | *(empty)* | Async SQLAlchemy URL, e.g. `postgresql+asyncpg://user:pass@db:5432/ai_video_director`. Required outside `development`; SQLite and `postgres:postgres` credentials rejected in production. In prod compose it is constructed from `POSTGRES_*` (see §2.2) — you do not set it directly there. |
 | `DATABASE_URL_SYNC` | *(empty)* | Sync URL for Alembic/`pg_dump` helper, e.g. `postgresql://user:pass@db:5432/...`. If empty, derived from `DATABASE_URL` (`+asyncpg` stripped; SQLite mapped to sync sqlite). |
-| `REDIS_URL` | `redis://localhost:6379/0` | Celery broker + result backend + JWT denylist. Required by prod compose (`${REDIS_URL:?}`); use `redis://redis:6379/0` for the compose service. `rediss://` for TLS Redis. |
+| `REDIS_URL` | `redis://localhost:6379/0` | Celery broker + result backend + JWT denylist. Required by prod compose (`${REDIS_URL:?}`). **In production it must embed the Redis password**: `redis://:<REDIS_PASSWORD>@redis:6379/0` (same value as `REDIS_PASSWORD` below); placeholder passwords are rejected at startup. `rediss://` for TLS Redis. Passwordless is local-dev only. |
 | `SECRET_KEY` | *(empty)* | JWT signing + signed-media HMAC key. Required outside `development`; ≥32 chars and not a known placeholder in production. Generate: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Rotating logs everyone out (RUNBOOK §6.2). |
 | `ALGORITHM` | `HS256` | JWT algorithm. Changing it invalidates existing tokens; asymmetric algorithms would need key material the config does not provide — keep `HS256`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token + cookie lifetime. No refresh token exists; longer values widen the revocation-fail-open window (RUNBOOK §5.2). |
@@ -50,24 +51,25 @@ until you add them to the compose `environment:` lists (see §4).
 | `FFMPEG_PATH` / `FFPROBE_PATH` | *(unset → PATH lookup)* | Absolute paths if binaries are not on `PATH`. Health/readiness honour `FFMPEG_PATH`. |
 | `MAX_UPLOAD_SIZE` | `5368709120` (5 GiB) | Per-upload cap in bytes. Also raise proxy body-size limits to match (§5). |
 | `STORAGE_PROVIDER` | `local` | `local` or `s3`. See S3 caveat in §4 — local shared volume is the supported prod model today. Forwarded by prod compose. |
-| `S3_ENDPOINT` | *(unset)* | S3-compatible endpoint (MinIO etc.). Read from env by the S3 backend; not forwarded by prod compose. |
-| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | *(unset)* | Or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (backend checks both). Not forwarded by prod compose. |
-| `S3_BUCKET` | *(unset → `ai-video-director-media`)* | Or `AWS_S3_BUCKET`. `AWS_REGION` (default `us-east-1`) is also read directly from env. Not forwarded by prod compose. |
-| `LLM_ENABLED` | `false` | Opt-in OpenAI-compatible LLM. Not forwarded by prod compose. |
+| `S3_ENDPOINT` | *(unset)* | S3-compatible endpoint (MinIO etc.). Forwarded by prod compose. |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | *(unset)* | Or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (backend checks both). `S3_*` forwarded by prod compose. |
+| `S3_BUCKET` | *(unset → `ai-video-director-media`)* | Or `AWS_S3_BUCKET`. `AWS_REGION` (default `us-east-1`) is also read directly from env. |
+| `LLM_ENABLED` | `false` | Opt-in OpenAI-compatible LLM. Forwarded by prod compose. See INTEGRATIONS.md. |
 | `LLM_API_URL` | *(unset)* | Chat-completions endpoint URL. Required (with model) when `LLM_ENABLED=true`; otherwise LLM features fail visibly. |
 | `LLM_API_KEY` | *(unset)* | Provider key; secret-manager only. |
 | `LLM_MODEL` | *(empty)* | Exact provider model id. |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM HTTP timeout. (`.env.example` comments mention 30 as an example override; code default is 60.) |
 | `ALLOW_MOCK_AI` | `false` | Allows mock AI responses where implemented. Keep `false` in production — honesty rule: no fabricated AI output. |
-| `TRANSCRIPTION_ENABLED` | `false` in code | Opt-in faster-whisper; first use downloads `base` model (~145 MB) to `HF_HOME`. **Prod compose defaults it to `true`** (`${TRANSCRIPTION_ENABLED:-true}`) — set `TRANSCRIPTION_ENABLED=false` explicitly if you do not want that. |
+| `TRANSCRIPTION_ENABLED` | `false` in code | Opt-in faster-whisper; first use downloads `base` model (~145 MB) to `HF_HOME`. Prod compose also defaults it to `false` (`${TRANSCRIPTION_ENABLED:-false}`); opt in explicitly. |
 | `TRANSCRIPTION_TIMEOUT_SECONDS` | `600` | Transcription job timeout. |
-| `PERCEPTION_ENABLED` | `false` | Opt-in YOLO+OCR storyline perception; also needs `pip install -r backend/requirements-perception.txt` (not in the prod image) — enabling the flag alone returns honest `501`. Not in `.env.example`, not forwarded by prod compose. |
+| `PERCEPTION_ENABLED` | `false` | Opt-in YOLO+OCR storyline perception; also needs `pip install -r backend/requirements-perception.txt` (not in the prod image) — enabling the flag alone returns honest `501`. Listed in `.env.example`, forwarded by prod compose. |
 | `PERCEPTION_YOLO_MODEL` | `yolo11n.pt` | Weights identifier; downloads on first explicit perception run. |
 | `PERCEPTION_OCR_ENGINE` | `paddleocr` | `paddleocr` \| `easyocr` \| `tesseract` (needs tesseract binary + pytesseract). |
 | `PERCEPTION_SAMPLE_INTERVAL_SECONDS` | `2.0` | Frame sampling interval. |
 | `PERCEPTION_CONFIDENCE_THRESHOLD` | `0.25` | Detection confidence floor. |
 | `PERCEPTION_MAX_FRAMES` | `300` | Hard cap on sampled frames per run. |
 | `RENDER_SYNC_FALLBACK` | `true` in code | **Must be `false` in production** (prod compose forces `false`): render dispatch then fails `503` when the queue is down instead of rendering inside the API process. `true` is for local dev without workers. |
+| `BLENDER_PATH` | *(unset → PATH lookup)* | Optional external Blender binary for the real 3D scene render route. Not in the prod image — install it yourself; absent → honest `501`. Forwarded by prod compose. |
 | `CELERY_ENABLED` | `false` in code | `true` in worker-backed deployments (prod compose forces `true`); readiness then gates on Redis + a live worker. |
 | `CELERY_TASK_ALWAYS_EAGER` | `false` | Celery eager mode (tests). Never enable in production. |
 
@@ -76,24 +78,26 @@ until you add them to the compose `environment:` lists (see §4).
 | Variable | Used by | Notes |
 |---|---|---|
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `db` service; interpolated into `DATABASE_URL`/`DATABASE_URL_SYNC` for api/workers | All required (`${...:?}`) in prod compose. Strong password; changing it after first init requires changing it in PostgreSQL too — the env var alone does not rotate an existing database's password. |
+| `REDIS_PASSWORD` | `redis` service | **Required in production** (`${REDIS_PASSWORD:?}`): prod compose runs Redis with `--requirepass $REDIS_PASSWORD`, AOF persistence (`redis_data` volume), `noeviction`, port unpublished. The password embedded in `REDIS_URL` must match it exactly. Generate a strong unique value; never reuse the placeholder. |
 | `NEXT_PUBLIC_API_URL` | `frontend` build arg + runtime env | Required in prod compose. Baked into the JS bundle at build time: set to the public API base, e.g. `https://api.example.com/api/v1`, or `/api/v1` if the proxy serves API and frontend on one origin (preferred — same-origin cookies/CSRF, no CORS). Changing it requires rebuilding the frontend image. |
 | `HF_HOME` | api + workers (set in compose to `/data/hf-cache`) | Hugging Face cache dir for whisper model. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_S3_BUCKET`, `AWS_REGION` | S3 backend (env-direct) | Alternatives to `S3_*`; see §2.1. |
 
 `.env.example` (repo root) is the template for prod compose; `backend/.env.example`
 and `docker/.env.example` cover local/dev-compose runs. Never commit a filled
-`.env`. Note `.env.example` does not list the `PERCEPTION_*` variables (§2.1)
-even though config supports them.
+`.env`. `.env.example` lists every Settings field (asserted in tests), including
+`PERCEPTION_*` and `BLENDER_PATH`.
 
 ## 3. Production deploy (Compose)
 
 ```bash
 git clone <repo> && cd ai_video_direvtor   # repo name as-is
 cp .env.example .env
-# Edit .env: strong SECRET_KEY (>=32 chars), POSTGRES_* , REDIS_URL=redis://redis:6379/0,
+# Edit .env: strong SECRET_KEY (>=32 chars), POSTGRES_* ,
+# REDIS_PASSWORD=<strong unique> and REDIS_URL=redis://:<same password>@redis:6379/0,
 # BACKEND_CORS_ORIGINS=https://app.example.com,
 # NEXT_PUBLIC_API_URL=https://app.example.com/api/v1   (same-origin proxy) or https://api.example.com/api/v1
-# TRANSCRIPTION_ENABLED=false   # unless you want whisper on (compose default is true)
+# TRANSCRIPTION_ENABLED=true    # only if you want whisper on (default false)
 
 docker compose -f docker-compose.prod.yml config   # validate interpolation; fails fast on missing required vars
 docker compose -f docker-compose.prod.yml up -d --build
@@ -119,15 +123,16 @@ Then put the reverse proxy in front (§5) and **close direct host access** to
 
 ## 4. Optional features in production
 
-- **Transcription**: on by default in prod compose (see §2.1). First
+- **Transcription**: off by default everywhere incl. prod compose (see §2.1). First
   transcription downloads the model into `hf_cache`; ensure egress + disk.
   Set `TRANSCRIPTION_ENABLED=false` to disable; endpoints then return `501`.
-- **LLM**: add `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `LLM_MODEL`
-  (and optionally `LLM_TIMEOUT_SECONDS`) to the `environment:` of `api` and
-  the workers that run AI tasks, via a compose override file — prod compose
-  does not forward them today. Keep keys in a secret manager, not the repo.
-- **Perception**: requires rebuilding the backend image with
-  `backend/requirements-perception.txt` plus forwarding `PERCEPTION_*`.
+- **LLM**: set `LLM_ENABLED=true`, `LLM_API_URL`, `LLM_API_KEY`,
+  `LLM_MODEL` in `.env` — prod compose forwards `LLM_*` to api + workers.
+  Keep keys in a secret manager, not the repo. Verify via
+  `GET /api/v1/integrations/status` + one real request (INTEGRATIONS.md).
+- **Perception**: `PERCEPTION_*` is forwarded by prod compose, but the
+  heavy deps are not in the prod image — rebuild the backend image with
+  `backend/requirements-perception.txt`; flag alone returns honest `501`.
   Heavy (YOLO/OCR); budget CPU/RAM and expect first-run weight downloads.
 - **S3 storage**: forwarding `S3_*`/`AWS_*` + `STORAGE_PROVIDER=s3` enables
   the S3 backend for save/open/delete/exists, but signed-media streaming,
@@ -191,11 +196,15 @@ Proxy settings that matter for this app:
   full overflow). Raise `max_connections` with matching memory, or put
   PgBouncer in front (asyncpg statement caches are disabled, so transaction
   pooling is viable).
-- **Redis**: single instance, no persistence/auth/TLS in compose. For real
-  production: private network only, `requirepass`/ACL + TLS (`rediss://`),
-  AOF persistence if queued-task loss matters, and memory headroom for
-  results (24 h expiry) + denylist. Redis loss = queue + revocation loss
-  (RUNBOOK §5.2).
+- **Redis**: prod compose already runs it with `--requirepass
+  $REDIS_PASSWORD` (required), AOF persistence on the `redis_data`
+  volume, `noeviction`, and no published port. Still your duties:
+  strong unique `REDIS_PASSWORD` with the same value embedded in
+  `REDIS_URL`, private network only, TLS (`rediss://`) if Redis ever
+  leaves the compose network, memory headroom for results (24 h expiry)
+  + denylist. Redis loss = queue + revocation loss (RUNBOOK §5.2).
+  Anyone with Redis access can inject Celery tasks — treat the password
+  as code-execution-equivalent.
 - **Storage**: `media_data` is a single-host volume. Multi-host requires
   shared filesystem (NFS etc. — watch locking/throughput for FFmpeg) or
   completing the S3 path (§4). Backups volume likewise.
@@ -238,9 +247,12 @@ Before exposing to real users, verify each item (code-enforced items marked
       environment ✓code (placeholder/short rejected). Rotation plan known
       (logs everyone out).
 - [ ] Strong `POSTGRES_PASSWORD`; DB not published to host/network ✓compose.
-- [ ] Redis not published ✓compose; add AUTH/TLS + persistence for prod;
-      private network only. Anyone with Redis access can inject Celery
-      tasks — treat it as code-execution-equivalent.
+- [ ] Redis not published ✓compose; AUTH (`REDIS_PASSWORD` +
+      `--requirepass`) ✓compose and AOF persistence ✓compose — verify
+      `REDIS_URL` embeds the same strong password (placeholder rejected
+      ✓code), private network only, TLS if Redis leaves the compose
+      network. Anyone with Redis access can inject Celery tasks — treat
+      it as code-execution-equivalent.
 - [ ] TLS everywhere via proxy; HTTP→HTTPS redirect; HSTS at proxy.
       Cookies become `Secure` only in production mode ✓code.
 - [ ] `BACKEND_CORS_ORIGINS` = exact frontend origin(s), no wildcard
