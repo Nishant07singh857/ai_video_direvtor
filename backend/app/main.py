@@ -84,7 +84,7 @@ _PROBE_PATHS = {"/health", "/metrics", "/api/v1/health", "/api/v1/health/live",
                 "/api/v1/health/redis", "/api/v1/health/celery"}
 
 
-def _error_response(status_code: int, detail: str, request_id: str,
+def _error_response(status_code: int, detail, request_id: str,
                     headers: dict | None = None) -> JSONResponse:
     """Uniform error shape everywhere: {"detail": ..., "request_id": ...}.
 
@@ -100,7 +100,7 @@ def _error_response(status_code: int, detail: str, request_id: str,
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    return _error_response(exc.status_code, str(exc.detail),
+    return _error_response(exc.status_code, exc.detail,
                            request_id_var.get() or sanitize_request_id(None),
                            headers=getattr(exc, "headers", None))
 
