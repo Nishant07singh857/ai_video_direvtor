@@ -120,6 +120,13 @@ class Settings(BaseSettings):
     MEDIA_PROXY_CONCURRENCY: int = Field(default=2, ge=1)
     MEDIA_ANALYSIS_CONCURRENCY: int = Field(default=2, ge=1)
     MEDIA_BACKGROUND_MAX_PENDING: int = Field(default=50, ge=1)
+    # Parallel keyframe grabs within one media's analysis (seek+1 frame each).
+    MEDIA_KEYFRAME_CONCURRENCY: int = Field(default=4, ge=1)
+    # Proxy encode preset: veryfast roughly halves proxy CPU vs fast at the
+    # same CRF (slightly larger file) -- proxies are previews, not masters.
+    MEDIA_PROXY_PRESET: str = "veryfast"
+    # On boot, requeue media left UPLOADED/PROCESSING by a restart.
+    MEDIA_RECOVERY_ON_STARTUP: bool = True
     RENDER_MAX_QUEUED_PER_USER: int = Field(default=5, ge=1)
     RENDER_MAX_QUEUE_DEPTH: int = Field(default=100, ge=1)
     RENDER_SYNC_FALLBACK_CONCURRENCY: int = Field(default=2, ge=1)
