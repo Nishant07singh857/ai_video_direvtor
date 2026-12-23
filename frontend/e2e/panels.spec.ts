@@ -129,7 +129,7 @@ type PanelCase = {
 const INSPECTOR_PANELS: PanelCase[] = [
   { tab: 'Video Banao', marker: /Kaisa video banana hai/i,
     check: async (i) => {
-      await expect.soft(i.getByRole('button', { name: /^Video Banao$/i })).toBeDisabled();
+      await expect.soft(i.locator('button.director-btn.primary')).toBeDisabled();
       await expect.soft(i.getByLabel(/Kaisa video banana hai/i)).toBeVisible();
     } },
   { tab: 'Perception', marker: /Run perception/,
