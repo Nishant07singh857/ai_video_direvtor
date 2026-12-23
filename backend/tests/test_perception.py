@@ -301,7 +301,7 @@ def test_perception_migration_exists_and_extends_head():
         if down:
             downs.add(down.group(1))
     heads = set(revisions) - downs
-    assert heads == {"d4e5f6a7b8c9"}  # composite-index migration is current head, f"expected single head, got {heads}"
+    assert heads == {"e5f6a7b8c9d0"}, f"expected single head, got {heads}"  # idempotency/outbox/batch-jobs migration (infra) extends composite-index head d4e5f6a7b8c9
 
 
 def test_perception_deps_are_optional_not_core():
