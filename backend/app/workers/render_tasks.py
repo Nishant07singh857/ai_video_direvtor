@@ -196,6 +196,16 @@ def retry_failed_renders(max_retries: int = 0) -> dict:
     }
 
 
+@shared_task(
+    base=DeadLetterTask, name="app.workers.render_tasks.batch_export_job"
+)
+def batch_export_job(job_id: str) -> dict:
+    """Run one durable batch-export job. Raises on failure (row FAILED)."""
+    from app.services.batch_export_service import run_batch_export_job
+
+    return asyncio.run(run_batch_export_job(uuid.UUID(job_id)))
+
+
 @shared_task(name="app.workers.render_tasks.dead_letter_sink")
 def dead_letter_sink(record: dict) -> dict:
     """Consume dead-letter records (see DeadLetterTask) and log them durably.

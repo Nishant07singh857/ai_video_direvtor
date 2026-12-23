@@ -45,7 +45,7 @@ export function BatchExportPanel({
     setStarting(true);
     setError(null);
     try {
-      const r = await batchExportApi.start(projectId, Array.from(selected), selectedMediaId || undefined);
+      const r = await batchExportApi.startAndWait(projectId, Array.from(selected), selectedMediaId || undefined);
       setJobs(r?.results ?? []);
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? e.message);

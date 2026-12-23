@@ -9,7 +9,6 @@ for _path in [str(_ROOT_DIR), str(_BACKEND_DIR)]:
 
 import hmac
 import time
-from collections import defaultdict, deque
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -65,13 +64,15 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token"],
+    allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token", "Idempotency-Key"],
 )
 from app.core.security_headers import install_security
 install_security(app, environment=settings.ENVIRONMENT)
 
 _request_logger = StructuredLogger("api.request")
-_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+# Global limit is Redis-backed (shared across workers) via
+# app.core.rate_limit, with an in-process fallback while Redis is down.
+from app.core.rate_limit import shared_rate_limiter as _rate_limiter
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX = 240
 _CSRF_EXEMPT_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
@@ -168,17 +169,18 @@ async def _dispatch(request: Request, call_next, request_id: str):
     env = settings.ENVIRONMENT.strip().lower()
     if env not in {"test", "testing"} and request.url.path not in _PROBE_PATHS:
         client_ip = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        bucket = _rate_buckets[client_ip]
-        while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
-            bucket.popleft()
-        if len(bucket) >= _RATE_LIMIT_MAX:
+        retry_after = await _rate_limiter.check(
+            f"global|{client_ip}", _RATE_LIMIT_MAX, _RATE_WINDOW_SECONDS
+        )
+        if retry_after is not None:
             metrics.record_rate_limited()
             _request_logger.warning(
                 "rate limit exceeded", event="rate_limited",
                 method=request.method, path=request.url.path)
-            return _error_response(429, "Rate limit exceeded. Retry shortly.", request_id)
-        bucket.append(now)
+            return _error_response(
+                429, "Rate limit exceeded. Retry shortly.", request_id,
+                headers={"Retry-After": str(int(retry_after) + 1)},
+            )
 
     # Double-submit CSRF guard for browser cookie-authenticated state mutations
     if (

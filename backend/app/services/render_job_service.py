@@ -13,6 +13,7 @@ from sqlalchemy import select, desc, update
 from sqlalchemy.orm import selectinload
 
 from app.core import database
+from app.core.outbox import stage_render_dispatch
 from app.models import RenderJob, RenderJobType, RenderJobStatus, RenderPreset, Project, Timeline
 from app.services.storage import get_storage_service
 
@@ -105,6 +106,7 @@ class RenderJobService:
                 progress=0,
             )
             db.add(render_job)
+            stage_render_dispatch(db, render_job)
             await db.commit()
             await db.refresh(render_job)
 
@@ -276,6 +278,7 @@ class RenderJobService:
                 progress=0,
             )
             db.add(new_job)
+            stage_render_dispatch(db, new_job)
             await db.commit()
             await db.refresh(new_job)
             return new_job

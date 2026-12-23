@@ -173,7 +173,7 @@ Proxy settings that matter for this app:
 ## 6. Scaling notes
 
 - **API**: add replicas behind the proxy. Stateless for REST; per-process
-  caveats: rate-limit buckets multiply, metrics fragment (scrape all
+  caveats: metrics fragment (scrape all
   replicas, aggregate), collaboration WebSocket rooms fragment (users on
   different replicas don't see each other; needs sticky sessions or a pub/sub
   backplane that does not exist yet), autosave loop runs per process.
@@ -260,7 +260,8 @@ Before exposing to real users, verify each item (code-enforced items marked
       served only via auth/signed URLs, no static mount ✓code.
 - [ ] Rate-limit model decided (proxy IP vs forwarded headers, §5);
       consider edge rate limiting for auth endpoints — the app limit is
-      per-process and not auth-specific.
+      Redis-backed (shared across replicas) with strict auth buckets,
+      degrading to per-process only while Redis is unreachable.
 - [ ] Container/resource limits + log rotation set (§6); images rebuilt
       regularly for base-image CVEs (Python 3.11 slim / Node 20 Alpine).
 - [ ] `ALLOW_MOCK_AI=false`, optional features (LLM/perception/transcription)

@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security_headers import (
     AuthRateLimitMiddleware,
     SecurityHeadersMiddleware,
@@ -20,7 +21,18 @@ from app.core.security_headers import (
 )
 
 
+async def _no_redis():
+    raise ConnectionError('no redis in unit tests')
+
+
+def _local_limiter(**kw) -> SlidingWindowRateLimiter:
+    # Deterministic in-process fallback path; Redis path is covered by
+    # tests/test_infra_security.py with a fake Redis.
+    return SlidingWindowRateLimiter(redis_factory=_no_redis, **kw)
+
+
 def _app(**install_kwargs) -> TestClient:
+    install_kwargs.setdefault('limiter', _local_limiter())
     app = FastAPI()
 
     @app.get("/api/v1/projects")
@@ -127,7 +139,7 @@ def test_rate_limit_window_expires_and_buckets_are_per_ip():
     def login():
         return {"ok": True}
 
-    app.add_middleware(AuthRateLimitMiddleware, clock=lambda: now[0])
+    app.add_middleware(AuthRateLimitMiddleware, limiter=_local_limiter(clock=lambda: now[0], monotonic=lambda: now[0]))
     client = TestClient(app)
     for _ in range(10):
         assert client.post("/api/v1/auth/login").status_code == 200
@@ -143,7 +155,7 @@ def test_forwarded_for_ignored_unless_trust_proxy():
     def login():
         return {"ok": True}
 
-    app.add_middleware(AuthRateLimitMiddleware)  # trust_proxy=False default
+    app.add_middleware(AuthRateLimitMiddleware, limiter=_local_limiter())  # trust_proxy=False default
     client = TestClient(app)
     for i in range(10):
         resp = client.post(

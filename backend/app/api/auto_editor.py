@@ -17,13 +17,20 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.idempotency import (
+    claim_or_replay,
+    complete_claim,
+    normalize_key,
+    release_claim,
+    request_fingerprint,
+)
 from app.models import User
 from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
@@ -69,6 +76,38 @@ async def run_auto_editor(
     body: AutoEditorRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> Dict[str, Any]:
+    key = normalize_key(idempotency_key)
+    endpoint = "auto-editor"
+    replay = await claim_or_replay(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {"project_id": str(project_id), "body": body.model_dump(mode="json")}
+        ),
+    )
+    if replay is not None:
+        return replay
+    try:
+        result = await _run_auto_editor_impl(project_id, body, current_user, db)
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db, user_id=current_user.id, endpoint=endpoint, key=key,
+        response_status=201, response=result,
+    )
+    return result
+
+
+async def _run_auto_editor_impl(
+    project_id: uuid.UUID,
+    body: AutoEditorRequest,
+    current_user: User,
+    db: AsyncSession,
 ) -> Dict[str, Any]:
     try:
         result = await build_auto_edit(
@@ -85,11 +124,10 @@ async def run_auto_editor(
     result["render_job_id"] = None
     result["render_status"] = None
     if body.render != "none":
-        from app.api.rendering import _enforce_render_queue_caps
+        from app.api.rendering import _queue_admission
         from app.workers.dispatch import (
             RenderDispatchError, dispatch_export_render, dispatch_preview_render,
         )
-        await _enforce_render_queue_caps(db, current_user.id)
         timeline_id = uuid.UUID(result["timeline_id"])
         try:
             if body.render == "export":
@@ -106,10 +144,11 @@ async def run_auto_editor(
                     abs(pr.width / pr.height - want[0] / want[1]),
                     abs(pr.width - want[0]))) if presets else None
                 svc = get_export_service()
-                job = await svc.create_export_job(
-                    project_id=project_id, timeline_id=timeline_id,
-                    user_id=current_user.id,
-                    preset_id=preset.id if preset else None)
+                async with _queue_admission(db, current_user.id):
+                    job = await svc.create_export_job(
+                        project_id=project_id, timeline_id=timeline_id,
+                        user_id=current_user.id,
+                        preset_id=preset.id if preset else None)
                 if not job.success:
                     raise HTTPException(status_code=400, detail=job.error)
                 dispatch = await dispatch_export_render(
@@ -119,9 +158,10 @@ async def run_auto_editor(
             else:
                 from app.services.preview_service import get_preview_service
                 svc = get_preview_service()
-                job = await svc.create_preview_job(
-                    project_id=project_id, timeline_id=timeline_id,
-                    user_id=current_user.id)
+                async with _queue_admission(db, current_user.id):
+                    job = await svc.create_preview_job(
+                        project_id=project_id, timeline_id=timeline_id,
+                        user_id=current_user.id)
                 if not job.success:
                     raise HTTPException(status_code=400, detail=job.error)
                 dispatch = await dispatch_preview_render(

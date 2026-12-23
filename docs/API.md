@@ -81,10 +81,12 @@ Every error response is JSON with a `detail` field and a `request_id`
   LLM — honest "not configured", never fabricated output),
   `503` dependency/queue unavailable. Async job creation returns `202`
   (renders) with a job id to poll; there is no webhook/callback mechanism.
-- There is **no idempotency-key support**. Retrying a POST can duplicate
-  resources (projects, jobs, backups). Clients must reconcile by listing/
-  polling rather than blind-retrying mutations; render retry is an explicit
-  endpoint, not a re-POST of creation.
+- **Idempotency-Key** is supported on media upload, preview/export render
+  creation, and auto-editor POSTs: send a unique key per intent; a retry
+  with the same key+request replays the first response, the same key with
+  a different request is `422`, and a duplicate still in flight is
+  `409` + `Retry-After`. Other POSTs have no idempotency support --
+  reconcile by listing/polling rather than blind-retrying them.
 
 ## 3. Authentication flow
 
@@ -264,7 +266,7 @@ signed URLs.
       (422) shapes; log `request_id` on errors.
 - [ ] Browsers: cookie auth + echo `csrf_token` as `X-CSRF-Token` on
       mutations. Scripts: Bearer token, re-login on `401` (no refresh).
-- [ ] Back off on `429`/`503`; never blind-retry POSTs (no idempotency).
+- [ ] Back off on `429`/`503`; send `Idempotency-Key` on upload/export/auto-editor POSTs you may retry; never blind-retry other POSTs.
 - [ ] Poll render/analysis jobs at ≥1 s intervals; stop on terminal status.
 - [ ] Treat signed URLs, review links, and WS tokens as secrets; short TTLs.
 - [ ] Expect `501` for disabled optional AI features and degrade gracefully.

@@ -23,7 +23,7 @@ router = APIRouter()
 class CreateErrorEventRequest(BaseModel):
     error_type: str = Field(..., description="Error event type: render_failure, ffmpeg_error, user_correction, api_error")
     message: str = Field(..., description="Descriptive error message")
-    context_json: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Metadata / context dictionary")
+    context_json: Dict[str, Any] = Field(default_factory=dict, description="Metadata / context dictionary")
     clip_id: Optional[str] = Field(None, description="Optional associated clip ID")
     project_id: Optional[UUID] = Field(None, description="Optional associated project UUID")
     suggested_fix: Optional[str] = Field(None, description="Optional suggested fix or resolution")

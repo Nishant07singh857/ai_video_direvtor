@@ -33,6 +33,7 @@ from .style import StyleClone
 from .error_event import ErrorEvent, ErrorEventType
 from .perception import PerceptionEvent, PERCEPTION_KINDS, PERCEPTION_SOURCES
 from .content_calendar import ContentCalendarEntry, CALENDAR_PLATFORMS, CALENDAR_STATUSES
+from .reliability import BatchExportJob, IdempotencyKey, OutboxEvent
 
 __all__ = [
     "User",
@@ -117,5 +118,8 @@ __all__ = [
     "PERCEPTION_SOURCES",
     "ContentCalendarEntry",
     "CALENDAR_PLATFORMS",
-    "CALENDAR_STATUSES"
+    "CALENDAR_STATUSES",
+    "BatchExportJob",
+    "IdempotencyKey",
+    "OutboxEvent"
 ]

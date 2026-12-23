@@ -324,13 +324,13 @@ run `pg_dump` themselves (RUNBOOK.md §7).
 
 | Dimension | Current behaviour | Implication |
 |---|---|---|
-| API tier | Stateless except: in-process rate-limit buckets, metrics, collaboration rooms, local JTI fallback, autosave loop | Horizontal scale works for REST; rate limit becomes per-process (240/min/IP × processes), metrics must be aggregated, WS rooms fragment. |
+| API tier | Stateless except: metrics, collaboration rooms, local JTI fallback, autosave loop (rate limits + render admission lock are Redis-backed, shared across processes; in-process fallback only while Redis is unreachable) | Horizontal scale works for REST; metrics must be aggregated, WS rooms fragment. |
 | Workers | Queue-separated; render concurrency 2, AI 2, maintenance 1 in prod compose | Scale by adding worker replicas per queue; render throughput is CPU/GPU- and disk-bound, keep prefetch=1. |
 | Database | Pool 10+10 **per process**; prod compose runs 2 API workers + 5 worker child processes (2+2+1 concurrency) | Worst-case connections ≈ 7 processes × 20 = 140 before overflow behaviour matters — size PostgreSQL `max_connections` / PgBouncer accordingly before scaling replicas. Note asyncpg statement caches are disabled (PgBouncer transaction-mode compatible). |
 | Media storage | Single shared filesystem volume | Single-host (or NFS-like shared FS) constraint; the main blocker to multi-host scale until S3 paths are completed (§2.3). |
 | Redis | One instance: broker + results + denylist, no persistence/auth in prod compose | Loss = queued tasks + results + revocations gone; jobs stuck `QUEUED/RUNNING` in DB need the recovery sweep. Put Redis on a private network; add AUTH/TLS + persistence for real production. |
 | Migrations | API container runs `alembic upgrade head` on every start | Fine for one API container; with multiple API replicas they race — run migrations as a one-off job before rolling out (DEPLOYMENT.md §7). |
-| Rate limiting | In-process sliding window, 240 req/min/IP, probe paths exempt, disabled in `test` env | Behind a proxy, `request.client.host` is the proxy unless the proxy/uvicorn is configured with forwarded-header trust — all users may share one bucket. Set this deliberately (DEPLOYMENT.md §5). |
+| Rate limiting | Redis sliding window (atomic Lua), 240 req/min/IP global + strict auth buckets, probe paths exempt, disabled in `test` env; per-process fallback while Redis is down | Behind a proxy, `request.client.host` is the proxy unless the proxy/uvicorn is configured with forwarded-header trust — all users may share one bucket. Set this deliberately (DEPLOYMENT.md §5). |
 
 ## 6. Trust boundaries
 

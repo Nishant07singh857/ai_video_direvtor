@@ -5,13 +5,20 @@ import uuid
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import BackgroundTasks, APIRouter, Depends, File, HTTPException, Request, UploadFile, status, Query
+from fastapi import BackgroundTasks, APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status, Query
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user
+from app.core.idempotency import (
+    claim_or_replay,
+    complete_claim,
+    normalize_key,
+    release_claim,
+    request_fingerprint,
+)
 from app.models import MediaAsset, MediaStatus, MediaType, Project, User
 from app.schemas import MediaAssetResponse, MediaAssetListResponse
 from app.services.storage import get_storage_service
@@ -145,8 +152,57 @@ async def upload_media(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    """Upload a media file to a project."""
+    """Upload a media file to a project.
+
+    With an Idempotency-Key, a retry replays the first upload's asset
+    instead of storing a duplicate.  The fingerprint is project +
+    filename + content type (bytes are not hashed before streaming, so
+    the key must identify one upload intent -- standard practice).
+    """
+    key = normalize_key(idempotency_key)
+    endpoint = "media.upload"
+    replay = await claim_or_replay(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {
+                "project_id": str(project_id),
+                "filename": file.filename or "",
+                "content_type": file.content_type or "",
+            }
+        ),
+    )
+    if replay is not None:
+        return replay
+    try:
+        media_asset = await _upload_media_impl(
+            project_id, background_tasks, file, db, current_user
+        )
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        response_status=201,
+        response=MediaAssetResponse.model_validate(media_asset).model_dump(mode="json"),
+    )
+    return media_asset
+
+
+async def _upload_media_impl(
+    project_id: UUID,
+    background_tasks: BackgroundTasks,
+    file: UploadFile,
+    db: AsyncSession,
+    current_user: User,
+):
     # Verify project ownership
     project = await get_project(project_id, db, current_user)
     

@@ -10,11 +10,12 @@ import functools
 import json
 import shutil
 import subprocess
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import UUID
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, status, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
@@ -23,6 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user
+from app.core.idempotency import (
+    claim_or_replay,
+    complete_claim,
+    normalize_key,
+    release_claim,
+    request_fingerprint,
+)
+from app.core.queue_lock import QueueAdmissionTimeout, render_queue_lock
 from app.services.render_job_service import get_render_job_service
 from app.services.preview_service import get_preview_service
 from app.services.export_service import get_export_service
@@ -40,8 +49,9 @@ logger = logging.getLogger(__name__)
 
 
 # Queue backpressure (load report: 30/30 export jobs accepted, no signal).
-# Count-then-create is not atomic across concurrent requests, so the caps
-# are a close bound, not an exact one; they still stop unbounded bursts.
+# Admission is atomic: _queue_admission holds the Redis admission lock
+# (app.core.queue_lock; in-process fallback) across cap-check + job
+# creation, so concurrent requests cannot all slip under the cap.
 # Values come from Settings (RENDER_MAX_*); module constants stay
 # monkeypatchable for the load-hardening tests. The bounded dev
 # sync-fallback execution caps (RENDER_SYNC_FALLBACK_*) live in
@@ -87,6 +97,25 @@ async def _enforce_render_queue_caps(db: AsyncSession, user_id: UUID) -> None:
             detail="Render queue is full, please retry later",
             headers={"Retry-After": "30"},
         )
+
+
+@asynccontextmanager
+async def _queue_admission(db: AsyncSession, user_id: UUID):
+    """Hold the admission lock across cap-check + job creation.
+
+    Usage: ``async with _queue_admission(db, user.id): result = create...``
+    Dispatch happens after the block (the QUEUED row already counts).
+    """
+    try:
+        async with render_queue_lock():
+            await _enforce_render_queue_caps(db, user_id)
+            yield
+    except QueueAdmissionTimeout as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Render queue admission busy, please retry shortly",
+            headers={"Retry-After": "5"},
+        ) from exc
 
 
 def _dispatch_unavailable(exc: RenderDispatchError) -> HTTPException:
@@ -174,42 +203,61 @@ async def create_preview_render(
     timeline: Timeline = Depends(get_timeline),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     """Start a preview render for a timeline."""
-    await _enforce_render_queue_caps(db, current_user.id)
-    preview_service = get_preview_service()
-
-    result = await preview_service.create_preview_job(
-        project_id=project_id,
-        timeline_id=timeline_id,
+    key = normalize_key(idempotency_key)
+    endpoint = "render.preview"
+    replay = await claim_or_replay(
+        db,
         user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {"project_id": str(project_id), "timeline_id": str(timeline_id)}
+        ),
     )
-
-    if not result.success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=result.error,
-        )
-
-    # Dispatch via app.workers.dispatch: broker failure with no dev sync
-    # fallback marks the committed job FAILED (never orphaned QUEUED) and
-    # raises RenderDispatchError -> 503 here.
+    if replay is not None:
+        return replay
     try:
-        dispatch_status = await dispatch_preview_render(
-            timeline_id,
-            result.render_job.id,
-            fallback_factory=lambda: preview_service.execute_preview_render(
-                result.render_job.id
-            ),
-        )
-    except RenderDispatchError as exc:
-        raise _dispatch_unavailable(exc) from exc
-
-    return {
-        "render_job_id": str(result.render_job.id),
-        "status": "queued",
-        "dispatch": dispatch_status,
-    }
+        preview_service = get_preview_service()
+        async with _queue_admission(db, current_user.id):
+            result = await preview_service.create_preview_job(
+                project_id=project_id,
+                timeline_id=timeline_id,
+                user_id=current_user.id,
+            )
+        if not result.success:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result.error,
+            )
+        # Dispatch via app.workers.dispatch: broker failure with no dev sync
+        # fallback marks the committed job FAILED (never orphaned QUEUED) and
+        # raises RenderDispatchError -> 503 here.
+        try:
+            dispatch_status = await dispatch_preview_render(
+                timeline_id,
+                result.render_job.id,
+                fallback_factory=lambda: preview_service.execute_preview_render(
+                    result.render_job.id
+                ),
+            )
+        except RenderDispatchError as exc:
+            raise _dispatch_unavailable(exc) from exc
+        response = {
+            "render_job_id": str(result.render_job.id),
+            "status": "queued",
+            "dispatch": dispatch_status,
+        }
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db, user_id=current_user.id, endpoint=endpoint, key=key,
+        response_status=202, response=response,
+    )
+    return response
 
 
 async def _dispatch_export_render(
@@ -242,38 +290,61 @@ async def create_export_render(
     timeline: Timeline = Depends(get_timeline),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     """Start an export render for a timeline."""
-    await _enforce_render_queue_caps(db, current_user.id)
     if body and body.get("preset_id"):
         try:
             preset_id = UUID(str(body["preset_id"]))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="Invalid preset_id") from exc
-    export_service = get_export_service()
-
-    result = await export_service.create_export_job(
-        project_id=project_id,
-        timeline_id=timeline_id,
+    key = normalize_key(idempotency_key)
+    endpoint = "render.export"
+    replay = await claim_or_replay(
+        db,
         user_id=current_user.id,
-        preset_id=preset_id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {
+                "project_id": str(project_id),
+                "timeline_id": str(timeline_id),
+                "preset_id": str(preset_id) if preset_id else None,
+            }
+        ),
     )
-
-    if not result.success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=result.error,
+    if replay is not None:
+        return replay
+    try:
+        export_service = get_export_service()
+        async with _queue_admission(db, current_user.id):
+            result = await export_service.create_export_job(
+                project_id=project_id,
+                timeline_id=timeline_id,
+                user_id=current_user.id,
+                preset_id=preset_id,
+            )
+        if not result.success:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result.error,
+            )
+        dispatch_status = await _dispatch_export_render(
+            export_service, timeline_id, result.render_job.id, result.render_job.preset_id
         )
-
-    dispatch_status = await _dispatch_export_render(
-        export_service, timeline_id, result.render_job.id, result.render_job.preset_id
+        response = {
+            "render_job_id": str(result.render_job.id),
+            "status": "queued",
+            "dispatch": dispatch_status,
+        }
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db, user_id=current_user.id, endpoint=endpoint, key=key,
+        response_status=202, response=response,
     )
-
-    return {
-        "render_job_id": str(result.render_job.id),
-        "status": "queued",
-        "dispatch": dispatch_status,
-    }
+    return response
 
 
 # List Render Jobs
@@ -458,8 +529,8 @@ async def retry_render_job(
             detail=f"Can only retry failed or cancelled jobs. Current status: {render_job.status.value}",
         )
 
-    await _enforce_render_queue_caps(db, current_user.id)
-    new_job = await render_job_service.retry_job(render_job_id, project_id)
+    async with _queue_admission(db, current_user.id):
+        new_job = await render_job_service.retry_job(render_job_id, project_id)
 
     if not new_job:
         raise HTTPException(
@@ -722,14 +793,14 @@ async def create_rendering_job(
     preset = preset_res.scalars().first()
     preset_id = preset.id if preset else None
 
-    await _enforce_render_queue_caps(db, current_user.id)
     export_service = get_export_service()
-    result = await export_service.create_export_job(
-        project_id=timeline.project_id,
-        timeline_id=timeline.id,
-        user_id=current_user.id,
-        preset_id=preset_id,
-    )
+    async with _queue_admission(db, current_user.id):
+        result = await export_service.create_export_job(
+            project_id=timeline.project_id,
+            timeline_id=timeline.id,
+            user_id=current_user.id,
+            preset_id=preset_id,
+        )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.error)
 

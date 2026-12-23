@@ -1,9 +1,12 @@
 """Gap 3 proof tests: CI tests the production path.
 
 EXPECTED_ROUTE_COUNT is the documented constant CI asserts against
-(.github/workflows/ci.yml backend-sqlite job).  Counted as
-``len(app.routes)`` (all Starlette routes incl. docs/openapi/websocket).
-Update it deliberately, in the same PR, when routes are added/removed.
+(.github/workflows/ci.yml backend-sqlite job).  Counted recursively via
+``count_routes`` (all leaf Starlette routes incl. docs/openapi/websocket):
+FastAPI >=0.16x keeps included routers nested as ``_IncludedRouter``
+entries in ``app.routes`` instead of flattening them, so plain
+``len(app.routes)`` undercounts.  Update it deliberately, in the same PR,
+when routes are added/removed.
 NOTE for coordinator: other teams adding/removing routes in this wave must
 adjust this number at merge time.
 """
@@ -11,16 +14,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Measured on branch fix/industry-level-remaining-7 (Team B) at d472315 +
-# Gap2/3/6 changes (no routes added/removed by Team B).
-EXPECTED_ROUTE_COUNT = 325  # len(app.routes) (2026-12-23 auto pro-editor + template catalog: +3 auto-editor, +3 catalog)
+# 325 on main 2ace765; +1 for GET /batch-export/jobs/{job_id} (async batch
+# export, fix/kami-infra-security 2026-12-23).
+EXPECTED_ROUTE_COUNT = 326
+
+
+def count_routes(routes) -> int:
+    """Leaf-route count, descending into nested included routers."""
+    total = 0
+    for route in routes:
+        included = getattr(route, "original_router", None)
+        if included is not None:
+            total += count_routes(included.routes)
+        else:
+            total += 1
+    return total
 
 
 def test_route_count_matches_documented_constant():
     from app.main import app
 
-    assert len(app.routes) == EXPECTED_ROUTE_COUNT, (
-        f"routes={len(app.routes)} expected={EXPECTED_ROUTE_COUNT}; "
+    actual = count_routes(app.routes)
+    assert actual == EXPECTED_ROUTE_COUNT, (
+        f"routes={actual} expected={EXPECTED_ROUTE_COUNT}; "
         "if intentional update EXPECTED_ROUTE_COUNT in this file"
     )
 

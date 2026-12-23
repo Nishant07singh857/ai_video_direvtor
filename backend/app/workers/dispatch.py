@@ -98,6 +98,9 @@ async def dispatch_render_job(
             raise RuntimeError("Celery queue disabled")
         # apply_async is a blocking broker round-trip; keep it off the loop.
         await asyncio.to_thread(_enqueue, task, args)
+        from app.core.outbox import mark_outbox_dispatched
+
+        await mark_outbox_dispatched(render_job_id)
         return "queued"
     except Exception as exc:
         if (
@@ -112,6 +115,9 @@ async def dispatch_render_job(
                 exc,
             )
             _start_fallback(fallback_factory)
+            from app.core.outbox import mark_outbox_dispatched
+
+            await mark_outbox_dispatched(render_job_id)
             return "sync_fallback"
         # No fallback: the committed QUEUED row must become FAILED, or it is
         # orphaned forever. Marking failure must not mask the dispatch error.
@@ -122,6 +128,9 @@ async def dispatch_render_job(
                 "Could not mark render job %s FAILED after dispatch failure",
                 render_job_id,
             )
+        from app.core.outbox import mark_outbox_failed
+
+        await mark_outbox_failed(render_job_id, str(exc))
         raise RenderDispatchError(render_job_id) from exc
 
 

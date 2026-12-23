@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, update
 
 from app.core import database
+from app.core.outbox import stage_render_dispatch
 from app.services.storage import get_storage_service
 from app.services.preview_service import (
     execute_cached_or_hw_fallback_render,
@@ -129,6 +130,7 @@ class ExportService:
                 progress=0,
             )
             db.add(render_job)
+            stage_render_dispatch(db, render_job)
             await db.commit()
             await db.refresh(render_job)
 
