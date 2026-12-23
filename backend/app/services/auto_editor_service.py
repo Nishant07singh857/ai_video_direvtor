@@ -314,6 +314,9 @@ async def build_auto_edit(
     assets = list((await db.execute(q.order_by(MediaAsset.created_at))).scalars().all())
     if media_asset_ids and len(assets) != len(set(media_asset_ids)):
         raise AutoEditorError(404, "Kuch media assets is project me nahi mile")
+    if media_asset_ids:
+        order = {aid: i for i, aid in enumerate(media_asset_ids)}
+        assets.sort(key=lambda a: order.get(a.id, len(order)))
     visual = [a for a in assets if a.media_type in (MediaType.VIDEO, MediaType.IMAGE)]
     audio_assets = [a for a in assets if a.media_type == MediaType.AUDIO]
     if not visual:
@@ -364,12 +367,13 @@ async def build_auto_edit(
 
     # Candidate segments: real shots when analysed, else whole asset.
     segments: list[dict[str, Any]] = []
-    for a in visual:
+    for asset_index, a in enumerate(visual):
         asset_shots = shots_by_asset.get(a.id) or []
         if a.media_type == MediaType.VIDEO and asset_shots:
             for s in asset_shots:
                 segments.append({
-                    "asset": a, "source_start": float(s.start_time),
+                    "asset": a, "asset_index": asset_index,
+                    "source_start": float(s.start_time),
                     "source_end": float(s.end_time),
                     "confidence": float(s.confidence or 0.5),
                     "labels": " ".join(labels_by_asset.get(a.id, [])),
@@ -377,7 +381,8 @@ async def build_auto_edit(
         else:
             dur = float(a.duration or 5.0) if a.media_type == MediaType.VIDEO else 5.0
             segments.append({
-                "asset": a, "source_start": 0.0, "source_end": dur,
+                "asset": a, "asset_index": asset_index,
+                "source_start": 0.0, "source_end": dur,
                 "confidence": 0.5,
                 "labels": " ".join(labels_by_asset.get(a.id, [])),
             })
@@ -400,12 +405,20 @@ async def build_auto_edit(
 
     total_source = sum(max(s["source_end"] - s["source_start"], 0.5) for s in segments)
     target = intent["duration_seconds"] or min(30.0, max(8.0, total_source))
-    target = max(3.0, min(float(target), 600.0))
+    target = max(3.0, min(float(target), 3600.0))
     clip_len = {"fast": 2.5, "normal": 4.0, "slow": 6.0}[intent["pace"]]
     n_clips = max(1, min(40, round(target / clip_len)))
     per_clip = target / n_clips
+    speed = float(intent["speed"] or 1.0)
+    # Timeline seconds the real footage can honestly fill at this speed.
+    effective_total = total_source / speed
+    # Long-form: a big target (or one covering most of the footage) must
+    # use every segment once, in chronological storyline order -- the
+    # short-form score picker capped at 40 clips and silently shrank a
+    # 10-minute ask from 453s of footage.  Never repeat/invent to fill.
+    long_form = target >= 120.0 or target > 0.6 * effective_total
 
-    llm = await _llm_plan(instruction, [
+    llm = None if long_form else await _llm_plan(instruction, [
         {"id": str(a.id), "filename": a.original_filename,
          "type": a.media_type.value, "duration": a.duration,
          "labels": labels_by_asset.get(a.id, [])[:10]} for a in visual])
@@ -414,7 +427,43 @@ async def build_auto_edit(
     warnings: list[str] = []
     plan_clips: list[dict[str, Any]] = []
 
-    if llm:
+    if long_form:
+        ordered = sorted(segments,
+                           key=lambda seg: (seg["asset_index"], seg["source_start"]))
+        seg_lens = [max(seg["source_end"] - seg["source_start"], 0.1)
+                    for seg in ordered]
+        if target >= effective_total:
+            durations = [length / speed for length in seg_lens]
+        else:
+            # Proportional scale, compensating transition overlap so the
+            # final duration lands on target (capped at full footage).
+            k = target / total_source
+            for _ in range(5):
+                durs = [length * k for length in seg_lens]
+                overlap = sum(min(0.5, 0.4 * d) for d in durs[:-1])
+                k = min((target + overlap) / total_source, 1.0 / speed)
+            durations = [length * k for length in seg_lens]
+        n = len(ordered)
+        climax_i = round(0.75 * (n - 1)) if n > 2 else -1
+        for i, (seg, dur) in enumerate(zip(ordered, durations)):
+            role = ("hook" if i == 0 else
+                    "resolution" if i == n - 1 else
+                    "climax" if i == climax_i else "scene")
+            plan_clips.append({
+                "asset": seg["asset"], "source_start": seg["source_start"],
+                "source_end": seg["source_end"], "duration": dur,
+                "role": role, "beat": None,
+                "reason": (f"Long-form chronological storyline: clip {i + 1}/{n} "
+                           f"asli kram me — {seg['asset'].original_filename}"),
+                "text_overlay": None,
+            })
+        decisions.append({"time": 0.0, "decision":
+                          f"Long-form mode: {n} segment ek-ek baar, chronological "
+                          f"storyline kram me (asset order, phir shot start); "
+                          f"total footage {total_source:.0f}s, target {target:.0f}s"
+                          + (" — poori footage full length" if target >= effective_total
+                             else " — har segment proportionally scale kiya")})
+    elif llm:
         if llm["aspect_ratio"] and not aspect_ratio:
             intent["aspect_ratio"] = llm["aspect_ratio"]
         intent["mood"] = intent["mood"] or llm["mood"]
@@ -460,8 +509,6 @@ async def build_auto_edit(
     grade = _COLOR_GRADES.get(intent["color_style"] or intent["mood"] or "", {})
     transition_type = intent["transition_style"] or (
         "fade" if intent["pace"] == "slow" else "dissolve")
-    speed = intent["speed"] or 1.0
-
     clips: list[dict[str, Any]] = []
     graphics: list[dict[str, Any]] = []
     cursor = 0.0
@@ -470,6 +517,9 @@ async def build_auto_edit(
         dur = float(pc["duration"])
         src_start = float(pc["source_start"])
         src_dur = dur * speed
+        if pc.get("source_end") is not None:
+            src_dur = min(src_dur, max(0.1, float(pc["source_end"]) - src_start))
+            dur = src_dur / speed
         if a.media_type == MediaType.VIDEO and a.duration:
             src_start = min(src_start, max(0.0, float(a.duration) - 0.1))
             src_dur = min(src_dur, float(a.duration) - src_start)
@@ -479,6 +529,8 @@ async def build_auto_edit(
             "role": pc["role"], "media_type": a.media_type.value,
             "auto_editor": {"reason": pc["reason"], "beat": pc.get("beat")},
         }
+        if speed != 1.0:
+            props["speed"] = speed
         if grade:
             props["color_grading"] = grade
         if a.media_type == MediaType.IMAGE:
@@ -545,6 +597,18 @@ async def build_auto_edit(
                           f"{src_start:.1f}s se {dur:.1f}s — {pc['reason']}"})
         cursor += dur - tdur
     total_duration = clips[-1]["timeline_end"]
+    if target > effective_total + 0.5:
+        short = target - effective_total
+        msg = (f"Footage kam hai: {target:.0f}s ka video manga gaya par total "
+               f"footage {total_source:.0f}s hi hai"
+               + (f" (speed {speed:g}x par {effective_total:.0f}s banta hai)"
+                  if speed != 1.0 else "")
+               + f" — {short:.0f}s kam hai. Final video lagbhag "
+               f"{total_duration:.0f}s ka hoga. {target:.0f}s ke liye aur "
+               f"{short:.0f}s footage chahiye; footage repeat ya invent "
+               "nahi kiya gaya.")
+        warnings.append(msg)
+        decisions.append({"time": 0.0, "decision": msg})
 
     if intent["captions"]:
         added = 0
@@ -590,7 +654,8 @@ async def build_auto_edit(
                 "timeline_end": clip["timeline_end"],
                 "sequence_order": clip["sequence_order"],
                 "properties": {"role": "primary", "volume": 1.0,
-                               "fade_in": 0.1, "fade_out": 0.2},
+                               "fade_in": 0.1, "fade_out": 0.2,
+                               **({"speed": speed} if speed != 1.0 else {})},
             })
     if audio_assets:
         m = audio_assets[0]
@@ -653,6 +718,9 @@ async def build_auto_edit(
             "instruction": instruction,
             "intent": {k: v for k, v in intent.items() if k != "instruction"},
             "template_slug": template_slug,
+            "long_form": long_form,
+            "target_seconds": target,
+            "total_source_seconds": round(total_source, 3),
             "decisions": decisions, "missing_requests": missing,
         }},
     }

@@ -4,7 +4,7 @@ Canonical render locations (Gap 1 — writers, preview/export resolvers and
 the FFmpeg compiler all agree on these, and nothing else is read at render):
 
 * per-clip: ``clip["properties"]`` — ``effects``, ``blend_mode``,
-  ``opacity``, ``chroma_key``/``chroma_key_color``, ``color_grading``
+  ``opacity``, ``speed``, ``chroma_key``/``chroma_key_color``, ``color_grading``
   (per-clip colour), ``volume``/``pan``/``muted``, plus the mixer track
   fields lifted by normalisation as ``track_volume``/``track_pan``/
   ``track_muted``/``track_solo_excluded``.
@@ -42,7 +42,7 @@ _LEGACY_CLIP_PROPERTY_KEYS = (
     "blend_mode", "opacity", "chroma_key", "chroma_key_color",
     "volume", "pan", "muted", "solo",
     "position_x", "position_y", "scale_x", "scale_y", "rotation",
-    "pip_parent", "fade_in", "fade_out", "eq",
+    "pip_parent", "fade_in", "fade_out", "eq", "speed",
 )
 _LEGACY_CLIP_COLOR_KEYS = ("color_meta", "color_settings", "color_grading", "color_correction", "color")
 
@@ -154,7 +154,11 @@ def _normalise_clip(raw: Mapping[str, Any], cursor: float, track_type: str,
     clip["source"] = source
     clip["source_start"] = source_start
     clip["source_end"] = source_end
-    clip["source_duration"] = max(source_end - source_start, duration)
+    # Canonical: source span only.  Slow motion (timeline longer than the
+    # source span) is expressed via properties.speed + timeline_duration;
+    # inflating source_duration to the timeline duration broke the
+    # compiler's span check and erased the speed ratio.
+    clip["source_duration"] = source_end - source_start
     clip["timeline_start"] = start
     clip["timeline_duration"] = duration
     clip["timeline_end"] = start + duration

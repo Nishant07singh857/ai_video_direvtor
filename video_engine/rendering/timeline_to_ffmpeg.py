@@ -424,6 +424,23 @@ def build_multitrack_overlay(tracks: dict) -> str:
     return ";".join(filter_segments)
 
 
+def _effective_speed(props: Dict[str, Any], source_duration: float,
+                     timeline_duration: float) -> float:
+    """Playback speed for a clip: explicit properties.speed wins.
+
+    Falls back to source/timeline ratio for producers that only encoded
+    speed in durations.  Clamped to the atempo-chainable range.
+    """
+    raw = props.get("speed") if isinstance(props, dict) else None
+    try:
+        speed = float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        speed = 0.0
+    if not math.isfinite(speed) or speed <= 0:
+        speed = source_duration / timeline_duration if timeline_duration > 0 else 1.0
+    return max(0.1, min(10.0, speed))
+
+
 class TimelineCompiler:
     """Compile timeline JSON to FFmpeg command."""
 
@@ -935,7 +952,14 @@ class TimelineCompiler:
 
                 prep_filters = ["setpts=PTS-STARTPTS"]
                 if os.path.splitext(clip.source_path)[1].lower() not in IMAGE_EXTENSIONS:
-                    prep_filters.append(f"setpts={clip.timeline_duration / clip.source_duration}*PTS")
+                    # properties.speed is canonical when present (0.5 =
+                    # slow motion -> setpts=2*PTS); otherwise fall back to
+                    # the source/timeline ratio.  Never both: auto-editor
+                    # writes speed AND matching durations, so multiplying
+                    # would double-apply.
+                    eff_speed = _effective_speed(props, clip.source_duration,
+                                                 clip.timeline_duration)
+                    prep_filters.append(f"setpts={1.0 / eff_speed:g}*PTS")
 
                 # Phase 15: Ken Burns zoompan for still-image inputs
                 ext = os.path.splitext(clip.source_path)[1].lower()
@@ -1347,7 +1371,8 @@ class TimelineCompiler:
                 input_idx = audio_input_offset + idx
                 lbl = f"a{idx}"
                 delay_ms = max(0, int(c.timeline_start * 1000))
-                tempo = c.source_duration / c.timeline_duration
+                tempo = _effective_speed(c.properties, c.source_duration,
+                                         c.timeline_duration)
                 tempo_filters = []
                 while tempo > 2:
                     tempo_filters.append("atempo=2")
