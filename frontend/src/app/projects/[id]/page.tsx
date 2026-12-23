@@ -69,12 +69,14 @@ const ExportInterchangeModal = dynamic(() => import('@/components/project/Export
 const ScreenplayPanel = dynamic(() => import('@/components/film/ScreenplayPanel').then((m) => m.ScreenplayPanel), { loading: PanelLoading });
 const PerceptionPanel = dynamic(() => import('@/components/ai/PerceptionPanel').then((m) => m.PerceptionPanel), { loading: PanelLoading });
 const TemplateFlowPanel = dynamic(() => import('@/components/templates/TemplateFlowPanel').then((m) => m.TemplateFlowPanel), { loading: PanelLoading });
+const AutoProPanel = dynamic(() => import('@/components/ai/AutoProPanel').then((m) => m.AutoProPanel), { loading: PanelLoading });
 const RenderJobList = dynamic(() => import('@/components/rendering/RenderJobList').then((m) => m.RenderJobList), { loading: PanelLoading });
 import { CollaborationBar } from '@/components/review/CollaborationBar';
 
 type Monitor = 'program' | 'source';
 type BinMode = 'media' | 'bins' | 'reference' | 'search' | 'multicam';
 type InspectorTab =
+  | 'auto'
   | 'timeline' | 'critic' | 'smartcut' | 'color' | 'history' | 'audio' | 'render'
   | 'transcript' | 'effects' | 'compositing' | 'graphics' | 'image' | 'screenplay' | 'review'
   | 'speed' | 'batch' | 'chapters' | 'thumbnail' | 'titles' | 'motion' | 'script'
@@ -444,6 +446,7 @@ export default function ProjectDetailPage() {
         <div className="director-panel-title"><h2>Inspector</h2><span className="director-muted text-[10px]">canonical fields only</span></div>
         <div className="director-panel-body">
           <div className="director-tabs mb-4 flex flex-wrap gap-1" role="group" aria-label="Inspector panel">
+            <button aria-pressed={inspectorTab === 'auto'} onClick={() => setInspectorTab('auto')}>Video Banao</button>
             <button aria-pressed={inspectorTab === 'timeline'} onClick={() => setInspectorTab('timeline')}>Timeline</button>
             <button aria-pressed={inspectorTab === 'critic'} onClick={() => setInspectorTab('critic')}>AI Critic</button>
             <button aria-pressed={inspectorTab === 'smartcut'} onClick={() => setInspectorTab('smartcut')}>Smart Cut</button>
@@ -476,6 +479,7 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'perception'} onClick={() => setInspectorTab('perception')}>Perception</button>
             <button aria-pressed={inspectorTab === 'template'} onClick={() => setInspectorTab('template')}>Template</button>
           </div>
+          {inspectorTab === 'auto' && <AutoProPanel projectId={projectId} media={media} onMediaRefresh={() => fetchMedia()} onTimelineGenerated={() => fetchTimelines()} />}
           {inspectorTab === 'timeline' && <TimelineInspector projectId={projectId} timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
             <AICriticPanel

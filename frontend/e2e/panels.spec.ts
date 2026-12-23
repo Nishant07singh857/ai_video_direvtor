@@ -127,6 +127,11 @@ type PanelCase = {
 };
 
 const INSPECTOR_PANELS: PanelCase[] = [
+  { tab: 'Video Banao', marker: /Kaisa video banana hai/i,
+    check: async (i) => {
+      await expect.soft(i.getByRole('button', { name: /^Video Banao$/i })).toBeDisabled();
+      await expect.soft(i.getByLabel(/Kaisa video banana hai/i)).toBeVisible();
+    } },
   { tab: 'Perception', marker: /Run perception/,
     check: async (i) => { await expect.soft(i.getByRole('heading', { name: /Perception/i })).toBeVisible(); } },
   { tab: 'Template', marker: /Template from video/,
@@ -316,7 +321,7 @@ test.describe('AI Video Director - Inspector panels, shuttle, Gen CC', () => {
       testInfo.annotations.push({ type: 'server-5xx', description: serverErrors.join('\n') });
       console.warn(`Panel sweep saw ${serverErrors.length} 5xx response(s):\n${serverErrors.join('\n')}`);
     }
-    expect(panelsCovered).toBe(31);
+    expect(panelsCovered).toBe(32);
     expect(
       pageErrors.filter((e) => !e.includes('hydration')),
       `JS page errors during panel sweep:\n${pageErrors.join('\n')}`

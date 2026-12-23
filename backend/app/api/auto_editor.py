@@ -1,0 +1,198 @@
+"""Auto pro-editor API: bolkar edit for non-editors.
+
+POST /projects/{id}/auto-editor  {instruction, media_asset_ids?,
+duration_seconds?, aspect_ratio?, template_slug?, render?}
+  -> timeline version + decisions ("kya-kya kiya") + missing requests,
+     optionally dispatching preview/export render immediately.
+GET  /auto-editor/capabilities   -> honest capability/mode labels.
+POST /projects/{id}/auto-editor/blender -> real 3D scene render route;
+     honest 501 when Blender is not installed on this machine.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.models import User
+from app.services.auto_editor_service import (
+    PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
+)
+from app.services.template_catalog_service import catalog_count
+
+router = APIRouter()
+
+
+class AutoEditorRequest(BaseModel):
+    instruction: str = Field(min_length=1, max_length=2000)
+    media_asset_ids: Optional[List[uuid.UUID]] = Field(default=None, max_length=100)
+    duration_seconds: Optional[float] = Field(default=None, gt=0, le=600)
+    aspect_ratio: Optional[str] = None
+    template_slug: Optional[str] = None
+    render: str = Field(default="preview", pattern="^(preview|export|none)$")
+
+
+@router.get("/auto-editor/capabilities")
+async def auto_editor_capabilities(
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    llm = bool(settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL)
+    return {
+        "instruction_mode": "llm_planner" if llm else "deterministic_parser",
+        "parser_scope": None if llm else PARSER_SCOPE,
+        "perception_enabled": bool(settings.PERCEPTION_ENABLED),
+        "transcription_enabled": bool(settings.TRANSCRIPTION_ENABLED),
+        "template_catalog_count": catalog_count(),
+        "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
+                            "cube_flip", "page_turn", "perspective_zoom",
+                            "3d_text"],
+        "three_d_note": ("Ye 3D effect/animation hai. Asal 3D character "
+                         "generation is product ke andar nahi hai — wo "
+                         "bahari video model mangta hai."),
+        "blender": blender_status(),
+    }
+
+
+@router.post("/projects/{project_id}/auto-editor", status_code=201)
+async def run_auto_editor(
+    project_id: uuid.UUID,
+    body: AutoEditorRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        result = await build_auto_edit(
+            db, current_user, project_id=project_id,
+            instruction=body.instruction,
+            media_asset_ids=body.media_asset_ids,
+            duration_seconds=body.duration_seconds,
+            aspect_ratio=body.aspect_ratio,
+            template_slug=body.template_slug,
+        )
+    except AutoEditorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    result["render_job_id"] = None
+    result["render_status"] = None
+    if body.render != "none":
+        from app.api.rendering import _enforce_render_queue_caps
+        from app.workers.dispatch import (
+            RenderDispatchError, dispatch_export_render, dispatch_preview_render,
+        )
+        await _enforce_render_queue_caps(db, current_user.id)
+        timeline_id = uuid.UUID(result["timeline_id"])
+        try:
+            if body.render == "export":
+                from sqlalchemy import select as _select
+                from app.models import RenderPreset
+                from app.services.export_service import get_export_service
+                # Aspect-matching preset: vertical instruction must export
+                # vertical, not the landscape default.
+                want = {"9:16": (1080, 1920), "16:9": (1920, 1080),
+                        "1:1": (1080, 1080), "4:5": (1080, 1350)}.get(
+                            result.get("aspect_ratio") or "", (1920, 1080))
+                presets = (await db.execute(_select(RenderPreset))).scalars().all()
+                preset = min(presets, key=lambda pr: (
+                    abs(pr.width / pr.height - want[0] / want[1]),
+                    abs(pr.width - want[0]))) if presets else None
+                svc = get_export_service()
+                job = await svc.create_export_job(
+                    project_id=project_id, timeline_id=timeline_id,
+                    user_id=current_user.id,
+                    preset_id=preset.id if preset else None)
+                if not job.success:
+                    raise HTTPException(status_code=400, detail=job.error)
+                dispatch = await dispatch_export_render(
+                    timeline_id, job.render_job.id, job.render_job.preset_id,
+                    fallback_factory=lambda: svc.execute_export_render(
+                        job.render_job.id))
+            else:
+                from app.services.preview_service import get_preview_service
+                svc = get_preview_service()
+                job = await svc.create_preview_job(
+                    project_id=project_id, timeline_id=timeline_id,
+                    user_id=current_user.id)
+                if not job.success:
+                    raise HTTPException(status_code=400, detail=job.error)
+                dispatch = await dispatch_preview_render(
+                    timeline_id, job.render_job.id,
+                    fallback_factory=lambda: svc.execute_preview_render(
+                        job.render_job.id))
+        except RenderDispatchError:
+            raise HTTPException(
+                status_code=503, detail="Render queue unavailable",
+                headers={"Retry-After": "30"})
+        result["render_job_id"] = str(job.render_job.id)
+        result["render_status"] = "queued"
+        result["dispatch"] = dispatch
+    return result
+
+
+class BlenderRequest(BaseModel):
+    title: str = Field(default="3D Title", max_length=80)
+    duration_seconds: float = Field(default=3.0, gt=0, le=30)
+
+
+@router.post("/projects/{project_id}/auto-editor/blender", status_code=202)
+async def blender_3d_render(
+    project_id: uuid.UUID,
+    body: BlenderRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Real 3D scene render via Blender headless (opt-in external route).
+
+    Honest 501 when Blender is absent -- never a fake 3D claim.
+    """
+    from app.services.auto_editor_service import _owned_project
+    try:
+        await _owned_project(db, project_id, current_user)
+    except AutoEditorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    blender = shutil.which("blender")
+    if not blender:
+        raise HTTPException(status_code=501, detail={
+            "message": "Blender is machine par installed nahi hai; asal 3D "
+                       "scene render nahi ho sakta. 3D effect animation "
+                       "(parallax/cube/3D text) auto-editor se chalega.",
+            "blender": blender_status(),
+        })
+    out_dir = Path(settings.MEDIA_STORAGE_ROOT) / "blender" / str(project_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script = out_dir / "scene.py"
+    frames = max(1, int(body.duration_seconds * 24))
+    script.write_text(
+        "import bpy, math\n"
+        "bpy.ops.object.select_all(action='SELECT')\n"
+        "bpy.ops.object.delete()\n"
+        f"bpy.ops.object.text_add(location=(0,0,0))\n"
+        f"obj=bpy.context.object; obj.data.body={body.title!r}; obj.data.extrude=0.15\n"
+        "bpy.ops.object.camera_add(location=(0,-8,2))\n"
+        "bpy.context.scene.camera=bpy.context.object\n"
+        "bpy.context.scene.render.engine='BLENDER_EEVEE_NEXT'\n"
+        f"bpy.context.scene.frame_end={frames}\n"
+        "for f in range(1, bpy.context.scene.frame_end+1):\n"
+        "    obj.rotation_euler=(0,0,math.radians(360*(f-1)/max(1,bpy.context.scene.frame_end-1)))\n"
+        "    obj.keyframe_insert(data_path='rotation_euler', frame=f)\n"
+        f"bpy.context.scene.render.filepath={str(out_dir / 'frame_')!r}\n"
+        "bpy.ops.render.render(animation=True)\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [blender, "-b", "--python", str(script)],
+        capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        raise HTTPException(status_code=502, detail={
+            "message": "Blender render fail hua",
+            "stderr_tail": proc.stderr[-500:]})
+    return {"status": "rendered", "frames_dir": str(out_dir),
+            "frames": frames, "title": body.title}
