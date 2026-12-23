@@ -80,6 +80,19 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
 
+    # Release pooled DB/Redis connections: aiosqlite pool threads are
+    # non-daemon, so an undisposed engine keeps the process alive.
+    try:
+        from app.core import database
+        await database.engine.dispose()
+    except Exception:
+        pass
+    try:
+        from app.core.redis import close_redis
+        await close_redis()
+    except Exception:
+        pass
+
 
 
 app = FastAPI(title="AI Video Director API", version=settings.APP_VERSION, lifespan=lifespan)
