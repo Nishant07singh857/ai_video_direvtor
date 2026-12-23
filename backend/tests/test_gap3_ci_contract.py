@@ -14,9 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# 325 on main 2ace765; +1 for GET /batch-export/jobs/{job_id} (async batch
-# export, fix/kami-infra-security 2026-12-23).
-EXPECTED_ROUTE_COUNT = 326
+# 325 on main 2ace765; +1 batch-export jobs (infra), +8 upload-resume
+# (5 chunked-upload, 2 processing-status, 1 retry-processing).
+EXPECTED_ROUTE_COUNT = 334
 
 
 def count_routes(routes) -> int:

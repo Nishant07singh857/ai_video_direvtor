@@ -225,16 +225,32 @@ class MediaAnalysisService:
                 # Extract everything first, then replace prior keyframes in
                 # one transaction (idempotent re-runs; also avoids the
                 # unique storage_key colliding with the previous run).
-                extracted = []
-                for shot in shots:
-                    keyframes = await extractor.extract_keyframes_for_shot(
-                        video_path=storage.get_path(media.storage_key),
-                        shot_start=shot.start_time,
-                        shot_end=shot.end_time,
-                        shot_index=shot.shot_index,
-                        output_dir=output_dir,
+                # Per-shot grabs are independent seek+frame ffmpeg calls:
+                # run them with bounded concurrency instead of one-by-one.
+                import asyncio
+
+                from app.core.config import settings
+
+                semaphore = asyncio.Semaphore(settings.MEDIA_KEYFRAME_CONCURRENCY)
+
+                async def _extract(shot):
+                    async with semaphore:
+                        keyframes = await extractor.extract_keyframes_for_shot(
+                            video_path=storage.get_path(media.storage_key),
+                            shot_start=shot.start_time,
+                            shot_end=shot.end_time,
+                            shot_index=shot.shot_index,
+                            output_dir=output_dir,
+                        )
+                    return [(shot.id, kf) for kf in keyframes]
+
+                extracted = [
+                    pair
+                    for batch in await asyncio.gather(
+                        *(_extract(shot) for shot in shots)
                     )
-                    extracted.extend((shot.id, kf) for kf in keyframes)
+                    for pair in batch
+                ]
 
                 async with database.async_session_maker() as db2:
                     await db2.execute(
@@ -471,15 +487,34 @@ class MediaAnalysisService:
             job = await self._job_service.create_job(media_asset_id, analysis_type)
             jobs.append(job)
         
-        # Execute jobs sequentially (could be parallelized)
-        results = {}
-        for job in jobs:
+        # Execute as a dependency DAG instead of strictly sequentially:
+        #   stage 1: shot detection || audio analysis (independent)
+        #   stage 2: keyframes || scenes || speech
+        #     (keyframes/scenes need shots; speech needs the audio row)
+        # Jobs whose prerequisite was not requested run in stage 2 against
+        # whatever prior analysis exists, exactly as before.
+        import asyncio
+
+        stage1_types = {
+            AnalysisType.SHOT_DETECTION.value,
+            AnalysisType.AUDIO_ANALYSIS.value,
+        }
+
+        def _type_of(job) -> str:
+            return (
+                job.analysis_type.value
+                if hasattr(job.analysis_type, "value")
+                else str(job.analysis_type)
+            )
+
+        results: dict[str, Any] = {}
+
+        async def _run(job) -> None:
             success = await self._job_service.run_job(job.id)
-            result_key = job.analysis_type.value if hasattr(job.analysis_type, "value") else str(job.analysis_type)
-            results[result_key] = {
-                "job_id": str(job.id),
-                "success": success,
-            }
+            results[_type_of(job)] = {"job_id": str(job.id), "success": success}
+
+        await asyncio.gather(*(_run(j) for j in jobs if _type_of(j) in stage1_types))
+        await asyncio.gather(*(_run(j) for j in jobs if _type_of(j) not in stage1_types))
 
         all_success = all(item["success"] for item in results.values())
         async with database.async_session_maker() as db:

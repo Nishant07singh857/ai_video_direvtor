@@ -44,7 +44,34 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         logger.warning("Autosave service failed to start: %s", exc)
 
+    # Restart recovery: requeue media left UPLOADED/PROCESSING by a previous
+    # process (and regenerate missing proxies/thumbnails) instead of leaving
+    # it stuck until delete + re-upload. Runs in the background so boot is
+    # not blocked; enqueue is deduplicated and analysis is idempotent.
+    recovery_task = None
+    if settings.MEDIA_RECOVERY_ON_STARTUP:
+        async def _recover_media() -> None:
+            try:
+                from app.core.recovery import FailureRecoveryManager
+                from app.services import media_pipeline
+
+                summary = await media_pipeline.recover_stuck_media()
+                if summary["scanned"] or summary["derivatives_queued"]:
+                    logger.info("startup media recovery: %s", summary)
+                cleaned = FailureRecoveryManager().cleanup_orphaned_temp_files()
+                if cleaned["removed_files"]:
+                    logger.info("startup temp cleanup: %s", cleaned)
+            except Exception as exc:
+                logger.warning("startup media recovery skipped: %s", exc)
+
+        import asyncio
+
+        recovery_task = asyncio.create_task(_recover_media())
+
     yield
+
+    if recovery_task is not None and not recovery_task.done():
+        recovery_task.cancel()
 
     # Shutdown autosave
     try:
