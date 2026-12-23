@@ -68,7 +68,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
 
       <div className="space-y-2">
         <label className="text-xs text-gray-400">Speed: {speed}x</label>
-        <input
+        <input aria-label="Speed"
           type="range"
           min={0.1}
           max={10}
@@ -119,7 +119,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
         <div className="flex gap-2">
           <div className="flex-1">
             <label className="text-xs text-gray-400">Start (s)</label>
-            <input
+            <input aria-label="Start"
               type="number"
               value={freezeStart}
               onChange={e => setFreezeStart(Number(e.target.value))}
@@ -128,7 +128,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
           </div>
           <div className="flex-1">
             <label className="text-xs text-gray-400">Duration (s)</label>
-            <input
+            <input aria-label="Duration"
               type="number"
               value={freezeDur}
               min={0.1}

@@ -65,7 +65,7 @@ export function BRollSuggesterPanel({
 
       <div>
         <label className="director-label">Script / Scene Description</label>
-        <textarea
+        <textarea aria-label="Script / Scene Description"
           value={text}
           onChange={e => {
             setText(e.target.value);

@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import logging
 import uuid
 from pathlib import Path
 from uuid import UUID
@@ -8,13 +10,25 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user
 from app.models import MediaAsset, MediaStatus, MediaType, Project, User
 from app.schemas import MediaAssetResponse, MediaAssetListResponse
 from app.services.storage import get_storage_service
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
+
+
+# Bounded background work: uploads must not spawn unbounded ffmpeg/analysis
+# (load report: background DB writes co-caused "database is locked" 500s).
+# Execution is semaphore-capped; excess proxy/thumbnail jobs are dropped
+# (regenerable) once the pending cap is hit instead of queueing forever.
+_PROXY_THUMBNAIL_SEMAPHORE = asyncio.Semaphore(settings.MEDIA_PROXY_CONCURRENCY)
+_ANALYSIS_SEMAPHORE = asyncio.Semaphore(settings.MEDIA_ANALYSIS_CONCURRENCY)
+_BACKGROUND_MAX_PENDING = settings.MEDIA_BACKGROUND_MAX_PENDING
+_background_tasks: set[asyncio.Task] = set()
 
 
 async def get_project(
@@ -190,8 +204,12 @@ async def upload_media(
         status=MediaStatus.UPLOADED,
     )
     db.add(media_asset)
-    await db.commit()
-    await db.refresh(media_asset)
+    try:
+        await db.commit()
+        await db.refresh(media_asset)
+    except Exception as exc:
+        await db.rollback()
+        raise db_error_http_exception(exc, "media upload") from exc
     
     # After a successful video upload, trigger proxy + thumbnail generation as a background task using asyncio.create_task()
     if media_type == MediaType.VIDEO:
@@ -202,18 +220,30 @@ async def upload_media(
             p_id = str(project_id)
             m_id = str(media_asset.id)
             proxy_dir = Path(settings.MEDIA_STORAGE_ROOT) / "projects" / p_id / "proxy"
-            try:
-                await generate_thumbnail(final_file_path, time_offset=1.0, media_id=m_id, project_id=p_id)
-                await generate_proxy(m_id, final_file_path, str(proxy_dir))
-            except Exception as e:
-                logger.warning("Background proxy/thumbnail generation failed for %s: %s", m_id, e)
+            async with _PROXY_THUMBNAIL_SEMAPHORE:
+                try:
+                    await generate_thumbnail(final_file_path, time_offset=1.0, media_id=m_id, project_id=p_id)
+                    await generate_proxy(m_id, final_file_path, str(proxy_dir))
+                except Exception as e:
+                    logger.warning("Background proxy/thumbnail generation failed for %s: %s", m_id, e)
 
-        import asyncio
-        asyncio.create_task(run_proxy_and_thumbnail())
+        if len(_background_tasks) >= _BACKGROUND_MAX_PENDING:
+            logger.warning(
+                "Dropping proxy/thumbnail job for %s: %d background jobs pending",
+                media_asset.id, len(_background_tasks),
+            )
+        else:
+            task = asyncio.create_task(run_proxy_and_thumbnail())
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
 
     # Metadata/analysis is intentionally a background step.  The API returns
     # immediately, while the media row transitions to FAILED with a useful
     # error instead of reporting READY for an unverified file.
+    async def process_media_bounded() -> None:
+        async with _ANALYSIS_SEMAPHORE:
+            await process_media()
+
     async def process_media() -> None:
         from app.core import database
         from app.services.media_analysis import get_media_analysis_service
@@ -263,7 +293,7 @@ async def upload_media(
                     media.error_message = str(exc)[:2000]
                     await session.commit()
 
-    background_tasks.add_task(process_media)
+    background_tasks.add_task(process_media_bounded)
     
     return media_asset
 
@@ -283,7 +313,13 @@ async def list_media(
     # Verify project ownership
     project = await get_project(project_id, db, current_user)
     
-    query = select(MediaAsset).where(MediaAsset.project_id == project_id).offset((page - 1) * page_size).limit(page_size)
+    query = (
+        select(MediaAsset)
+        .where(MediaAsset.project_id == project_id)
+        .order_by(MediaAsset.created_at.desc(), MediaAsset.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
     result = await db.execute(query)
     media_assets = result.scalars().all()
     

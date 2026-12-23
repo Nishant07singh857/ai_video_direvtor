@@ -124,8 +124,8 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
         <label className="text-xs text-gray-400">Position</label>
         <div className="flex space-x-2">
           <div className="flex-1 flex items-center bg-gray-800 rounded px-2 focus-within:ring-1 focus-within:ring-blue-500">
-            <span className="text-gray-500 text-xs w-4">X</span>
-            <input
+            <span className="text-gray-400 text-xs w-4">X</span>
+            <input aria-label="Position X"
               type="number"
               className="w-full bg-transparent text-sm text-right outline-none p-1"
               value={state.positionX}
@@ -133,11 +133,11 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
             />
           </div>
           <div className="flex-1 flex items-center bg-gray-800 rounded px-2 focus-within:ring-1 focus-within:ring-blue-500">
-            <span className="text-gray-500 text-xs w-4">Y</span>
+            <span className="text-gray-400 text-xs w-4">Y</span>
             <input
               type="number"
               className="w-full bg-transparent text-sm text-right outline-none p-1"
-              value={state.positionY}
+              aria-label="Position Y" value={state.positionY}
               onChange={(e) => handleChange('positionY', Number(e.target.value))}
             />
           </div>
@@ -150,7 +150,7 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
           <label className="text-xs text-gray-400">Scale</label>
           <span className="text-xs">{state.scale}%</span>
         </div>
-        <input
+        <input aria-label="Scale"
           type="range"
           min="0"
           max="200"
@@ -165,13 +165,13 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
         <div className="flex justify-between items-center bg-gray-800 rounded px-2 focus-within:ring-1 focus-within:ring-blue-500">
           <label className="text-xs text-gray-400 py-1">Rotation</label>
           <div className="flex items-center">
-            <input
+            <input aria-label="Rotation"
               type="number"
               className="w-16 bg-transparent text-sm text-right outline-none p-1"
               value={state.rotation}
               onChange={(e) => handleChange('rotation', Number(e.target.value))}
             />
-            <span className="text-gray-500 text-xs ml-1">°</span>
+            <span className="text-gray-400 text-xs ml-1">°</span>
           </div>
         </div>
       </div>
@@ -186,7 +186,7 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
           <label className="text-xs text-gray-400">Opacity</label>
           <span className="text-xs font-mono">{state.opacity}%</span>
         </div>
-        <input
+        <input aria-label="Opacity"
           type="range"
           min="0"
           max="100"
@@ -199,7 +199,7 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
       {/* Blend Mode Dropdown — 8 Options */}
       <div className="space-y-2">
         <label className="text-xs text-gray-400">Blend Mode</label>
-        <select
+        <select aria-label="Blend Mode"
           className="w-full bg-gray-800 text-sm rounded outline-none p-2 appearance-none focus:ring-1 focus:ring-blue-500"
           value={state.blendMode}
           onChange={(e) => handleChange('blendMode', e.target.value)}

@@ -3,7 +3,7 @@ from datetime import datetime, UTC
 from typing import Optional, List
 from enum import Enum as PyEnum
 
-from sqlalchemy import ForeignKey, String, Enum, Text, DateTime, func
+from sqlalchemy import ForeignKey, Index, String, Enum, Text, DateTime, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,12 +26,16 @@ class MediaType(str, PyEnum):
 
 class MediaAsset(Base):
     __tablename__ = "media_assets"
+    # Composite from migration d4e5f6a7b8c9 (replaces ix_media_assets_project_id).
+    __table_args__ = (
+        Index("ix_media_assets_project_created", "project_id", text("created_at DESC")),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     original_filename: Mapped[str] = mapped_column(String(500), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False, unique=True)

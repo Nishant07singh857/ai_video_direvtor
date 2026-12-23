@@ -46,7 +46,7 @@ export function VoiceDubbingPanel({
       ) : (
         <div className="space-y-1">
           <label className="text-xs text-gray-400">Video Path</label>
-          <input
+          <input aria-label="Video Path"
             value={vp}
             onChange={e => setVp(e.target.value)}
             placeholder="media_storage/video.mp4"
@@ -97,7 +97,7 @@ export function VoiceDubbingPanel({
         <p className="text-xs font-medium text-gray-300">Replace Audio</p>
         {audioOptions.length > 0 && (
           <select
-            value={audioMediaId}
+            aria-label="Replacement audio asset" value={audioMediaId}
             onChange={e => setAudioMediaId(e.target.value)}
             className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs"
           >
@@ -109,7 +109,7 @@ export function VoiceDubbingPanel({
         )}
         <div className="space-y-1">
           <label className="text-xs text-gray-400">Or Audio File Path</label>
-          <input
+          <input aria-label="Or Audio File Path"
             value={ap}
             onChange={e => setAp(e.target.value)}
             placeholder="media_storage/voiceover.wav"
@@ -119,7 +119,7 @@ export function VoiceDubbingPanel({
         <div className="flex gap-3">
           <div className="flex-1">
             <label className="text-xs text-gray-400">Original: {keepVol.toFixed(1)}</label>
-            <input
+            <input aria-label="Original audio volume"
               type="range"
               min={0}
               max={1}
@@ -131,7 +131,7 @@ export function VoiceDubbingPanel({
           </div>
           <div className="flex-1">
             <label className="text-xs text-gray-400">New Audio: {newVol.toFixed(1)}</label>
-            <input
+            <input aria-label="New audio volume"
               type="range"
               min={0}
               max={5}

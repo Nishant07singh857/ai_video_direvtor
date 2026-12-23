@@ -194,7 +194,7 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
           </div>
           {sequences.length > 1 && (
             <select
-              value={selectedSeqId ?? ''}
+              aria-label="Multicam sequence" value={selectedSeqId ?? ''}
               onChange={e => handleSelectSequence(e.target.value)}
               className="bg-neutral-800 text-neutral-300 text-xs rounded px-2 py-0.5 border border-neutral-700 focus:outline-none focus:border-emerald-500"
             >
@@ -274,10 +274,10 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
             <span>Loading multicam angles…</span>
           </div>
         ) : angles.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center p-6 text-neutral-500 text-xs">
+          <div className="h-full flex flex-col items-center justify-center text-center p-6 text-neutral-400 text-xs">
             <Camera className="w-10 h-10 mb-2 text-neutral-700" />
             <p className="font-medium text-neutral-400">No multicam sequences found</p>
-            <p className="mt-1 text-neutral-500">
+            <p className="mt-1 text-neutral-400">
               Create a multicam sequence with sync points in your media library to switch angles in real time.
             </p>
           </div>
@@ -297,6 +297,8 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
                   onClick={() => void handleAngleSelect(angle.id)}
                   role="button"
                   tabIndex={0}
+                  aria-pressed={isActive}
+                  aria-label={`Select camera angle ${label}${isActive ? ' (active)' : ''}`}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -314,14 +316,14 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
                   {/* Thumbnail or Black Placeholder */}
                   <div className="relative w-full aspect-video bg-black flex items-center justify-center overflow-hidden">
                     {angle.thumbnail_url ? (
-                      <img
+                      <img loading="lazy" decoding="async"
                         src={angle.thumbnail_url}
                         alt={label}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <div className="w-full h-full bg-neutral-950 flex flex-col items-center justify-center text-neutral-700">
-                        <Camera className="w-8 h-8 mb-1 text-neutral-700 group-hover:text-neutral-500 transition-colors" />
+                        <Camera className="w-8 h-8 mb-1 text-neutral-700 group-hover:text-neutral-400 transition-colors" />
                         <span className="text-[10px] uppercase font-mono tracking-wider">Video Angle</span>
                       </div>
                     )}

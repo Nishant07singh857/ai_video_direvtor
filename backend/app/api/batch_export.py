@@ -1,6 +1,6 @@
-import os
-import tempfile
+import re
 import uuid
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.media import MediaAsset
@@ -25,8 +26,13 @@ class BatchExportRequest(BaseModel):
     input_path: Optional[str] = None
     media_id: Optional[str] = None
     project_id: Optional[str] = None
+    # Accepted for backward compatibility but IGNORED: honoring a
+    # client-supplied output_dir is an arbitrary-file-write primitive
+    # (ffmpeg -y overwrites). Output is always server-generated under
+    # MEDIA_STORAGE_ROOT and returned in the response.
     output_dir: Optional[str] = None
-    presets: List[str] = Field(default_factory=lambda: ["youtube_1080p", "instagram_reels"])
+    # Bounded fan-out per request (ffmpeg concurrency is capped in the service).
+    presets: List[str] = Field(default_factory=lambda: ["youtube_1080p", "instagram_reels"], max_length=10)
     base_name: str = "export"
 
 
@@ -67,9 +73,12 @@ async def start_batch_export(
     if invalid:
         raise HTTPException(status_code=400, detail=f"Unknown presets: {invalid}. Valid: {AVAILABLE_PRESETS}")
 
-    output_dir = body.output_dir or os.path.join(tempfile.gettempdir(), "ai_video_director_batch", str(uuid.uuid4()))
+    output_dir = str(Path(settings.MEDIA_STORAGE_ROOT) / "batch_exports" / uuid.uuid4().hex)
+    # base_name becomes a filename component in the service; strip any
+    # directory/traversal content so it cannot escape output_dir.
+    safe_base_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(body.base_name).name).strip(".") or "export"
     svc = get_batch_export_service()
-    results = await svc.batch_export(resolved_input, output_dir, body.presets, body.base_name)
+    results = await svc.batch_export(resolved_input, output_dir, body.presets, safe_base_name[:64])
 
     success_count = sum(1 for r in results if r["success"])
     return {

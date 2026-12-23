@@ -134,7 +134,7 @@ export function ChaptersPanel({
                 {ch.time_str ?? fmtTime(Number(ch.time ?? ch.start_time ?? 0))}
               </span>
               <input
-                value={ch.title}
+                aria-label={`Chapter ${i + 1} title`} value={ch.title}
                 onChange={e => {
                   const c = [...chapters];
                   c[i] = { ...c[i], title: e.target.value };
@@ -158,7 +158,7 @@ export function ChaptersPanel({
       )}
 
       {chapters.length === 0 && !loading && (
-        <p className="text-gray-500 text-xs text-center py-4">No chapters yet. Generate from timeline/transcript or scenes.</p>
+        <p className="text-gray-400 text-xs text-center py-4">No chapters yet. Generate from timeline/transcript or scenes.</p>
       )}
     </div>
   );

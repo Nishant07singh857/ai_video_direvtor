@@ -17,16 +17,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional, cast
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
@@ -46,6 +47,84 @@ logger = logging.getLogger(__name__)
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# Restore-side zip-bomb guards. A backup archive is attacker-influenceable
+# input (crafted manifest/checksums are trivial to produce), so every entry
+# is size-capped by role and read streamed -- never ``zf.read()`` unbounded
+# into RAM. Caps are module-level so tests/operators can tighten them.
+MAX_ZIP_ENTRIES = 10_000
+MAX_MANIFEST_BYTES = 10 * 1024 * 1024
+MAX_DUMP_BYTES = 256 * 1024 * 1024
+MAX_MEDIA_ENTRY_BYTES = 5 * 1024 * 1024 * 1024  # == default MAX_UPLOAD_SIZE
+MAX_TOTAL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024 * 1024
+_ZIP_CHUNK_BYTES = 1024 * 1024
+
+
+def _entry_cap(name: str, dump_name: str) -> int:
+    if name == "manifest.json":
+        return MAX_MANIFEST_BYTES
+    if dump_name and name == dump_name:
+        return MAX_DUMP_BYTES
+    return MAX_MEDIA_ENTRY_BYTES
+
+
+def _check_entry_name(name: str) -> None:
+    """Reject absolute/traversal/backslash zip entry names."""
+    if not name or name.startswith(("/", "\\")) or "\\" in name:
+        raise HTTPException(status_code=400, detail=f"Backup archive has unsafe entry name: {name!r}")
+    if any(part in ("", ".", "..") for part in name.split("/")):
+        raise HTTPException(status_code=400, detail=f"Backup archive has unsafe entry name: {name!r}")
+
+
+def _read_entry_capped(zf: zipfile.ZipFile, name: str, cap: int) -> bytes:
+    """Stream-read one entry, enforcing ``cap`` on declared AND actual size."""
+    try:
+        info = zf.getinfo(name)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=f"Backup archive missing {name}") from exc
+    if info.file_size > cap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Backup entry {name} exceeds size limit ({info.file_size} > {cap} bytes)",
+        )
+    chunks: List[bytes] = []
+    total = 0
+    with zf.open(info, "r") as fh:
+        while chunk := fh.read(_ZIP_CHUNK_BYTES):
+            total += len(chunk)
+            if total > cap:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Backup entry {name} exceeds size limit ({cap} bytes)",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _hash_entry_capped(zf: zipfile.ZipFile, name: str, cap: int) -> str:
+    """Streamed SHA-256 of one entry under ``cap`` (no whole-entry RAM copy)."""
+    try:
+        info = zf.getinfo(name)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=f"Backup archive missing {name}") from exc
+    if info.file_size > cap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Backup entry {name} exceeds size limit ({info.file_size} > {cap} bytes)",
+        )
+    hasher = hashlib.sha256()
+    total = 0
+    with zf.open(info, "r") as fh:
+        while chunk := fh.read(_ZIP_CHUNK_BYTES):
+            total += len(chunk)
+            if total > cap:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Backup entry {name} exceeds size limit ({cap} bytes)",
+                )
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 class DatabaseBackupManager:
@@ -347,21 +426,53 @@ class DatabaseBackupManager:
             raise HTTPException(status_code=404, detail="Backup archive not found")
 
         with zipfile.ZipFile(target, "r") as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Backup archive has too many entries ({len(infos)} > {MAX_ZIP_ENTRIES})",
+                )
+            names = [i.filename for i in infos]
+            if len(set(names)) != len(names):
+                raise HTTPException(status_code=400, detail="Backup archive has duplicate entries")
+            total_uncompressed = 0
+            for info in infos:
+                _check_entry_name(info.filename)
+                # Reject symlink entries (unix file type in external attrs).
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Backup archive entry is a symlink: {info.filename}",
+                    )
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Backup archive uncompressed size exceeds limit "
+                               f"({MAX_TOTAL_UNCOMPRESSED_BYTES} bytes)",
+                    )
+
             try:
-                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                manifest = json.loads(
+                    _read_entry_capped(zf, "manifest.json", MAX_MANIFEST_BYTES).decode("utf-8")
+                )
+            except HTTPException:
+                raise
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="Backup archive corrupt: missing manifest.json") from exc
+            if not isinstance(manifest, dict):
+                raise HTTPException(status_code=400, detail="Backup archive corrupt: manifest is not an object")
 
             checksums = manifest.get("checksums") or {}
             if not isinstance(checksums, dict) or not checksums:
                 raise HTTPException(status_code=400, detail="Backup archive corrupt: missing checksums")
 
+            dump_name = str(manifest.get("db_dump_file") or "")
             for arc_path, expected_hash in checksums.items():
-                try:
-                    data = zf.read(arc_path)
-                except KeyError as exc:
-                    raise HTTPException(status_code=400, detail=f"Backup archive missing {arc_path}") from exc
-                actual_hash = _sha256_bytes(data)
+                _check_entry_name(str(arc_path))
+                actual_hash = _hash_entry_capped(
+                    zf, str(arc_path), _entry_cap(str(arc_path), dump_name)
+                )
                 if actual_hash != expected_hash:
                     raise HTTPException(
                         status_code=400,
@@ -379,8 +490,87 @@ class DatabaseBackupManager:
         """Verify SHA-256 checksums, restore Project (if deleted), MediaAsset rows + file bytes, and Timelines."""
         archive_path, manifest = self._open_verified_manifest(filename)
         proj_meta = manifest.get("project") or {}
-        if proj_meta.get("user_id") and str(proj_meta["user_id"]) != str(user_id):
+        # Owner is REQUIRED: the old check skipped verification when the
+        # manifest omitted user_id, so a crafted archive with no owner
+        # restored into any caller's account.
+        if not proj_meta.get("user_id"):
+            raise HTTPException(
+                status_code=403,
+                detail="Backup manifest has no owner (project.user_id); refusing restore",
+            )
+        if str(proj_meta["user_id"]) != str(user_id):
             raise HTTPException(status_code=403, detail="Backup belongs to another user")
+        try:
+            manifest_project_id = UUID(str(proj_meta.get("id")))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(
+                status_code=400, detail="Backup manifest has no valid project id"
+            ) from exc
+
+        # Validate EVERY media entry before writing anything: storage_key
+        # must live under this manifest project's own prefix (a crafted
+        # manifest must not overwrite another project's media via
+        # storage.save), archive_path must be exactly media/<storage_key>
+        # as backup_project writes it, and the entry must be checksum-
+        # covered. Any failure aborts with nothing written.
+        media_items = manifest.get("media_assets") or []
+        if not isinstance(media_items, list):
+            raise HTTPException(status_code=400, detail="Backup manifest media_assets is not a list")
+        checksums = manifest.get("checksums") or {}
+        owned_prefix = f"projects/{manifest_project_id}/"
+        for item in media_items:
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail="Backup manifest media entry is not an object")
+            storage_key = item.get("storage_key")
+            archive_entry = item.get("archive_path")
+            if not isinstance(storage_key, str) or not storage_key:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Backup media storage_key is outside the owning project",
+                )
+            _check_entry_name(storage_key)
+            # Ownership: a projects/<uuid>/ key must be THIS manifest
+            # project's. Legacy pre-project-scoping keys (e.g.
+            # "media/clip.mp4") carry no project id, so they are allowed
+            # only when no other user's asset row claims that key --
+            # otherwise restore would overwrite their media bytes.
+            scoped_key = re.match(r"^projects/([0-9a-fA-F-]{36})/", storage_key)
+            if scoped_key and scoped_key.group(1).lower() != str(manifest_project_id).lower():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Backup media storage_key is outside the owning project",
+                )
+            if not storage_key.startswith(owned_prefix):
+                claimed = (
+                    await db.execute(
+                        select(MediaAsset)
+                        .join(Project, Project.id == MediaAsset.project_id)
+                        .where(
+                            MediaAsset.storage_key == storage_key,
+                            Project.user_id != user_id,
+                        )
+                    )
+                ).scalars().first()
+                if claimed is not None:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Backup media storage_key belongs to another user",
+                    )
+            if archive_entry != f"media/{storage_key}" or archive_entry not in checksums:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Backup media archive_path does not match its storage_key/checksum",
+                )
+            try:
+                UUID(str(item.get("id")))
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="Backup media entry has no valid id"
+                ) from exc
+            if not item.get("original_filename"):
+                raise HTTPException(
+                    status_code=400, detail="Backup media entry missing original_filename"
+                )
 
         project = target_project
         if project is None and proj_meta.get("id"):
@@ -388,8 +578,12 @@ class DatabaseBackupManager:
             project = (
                 await db.execute(select(Project).where(Project.id == orig_pid))
             ).scalar_one_or_none()
+        if project is not None and str(project.user_id) != str(user_id):
+            # Manifest claimed the caller as owner but the live project row
+            # belongs to someone else (crafted archive): never write into it.
+            raise HTTPException(status_code=403, detail="Backup project belongs to another user")
         if project is None:
-            orig_pid = UUID(str(proj_meta["id"])) if proj_meta.get("id") else None  # type: ignore[assignment]
+            orig_pid = manifest_project_id
             project = Project(
                 id=orig_pid,
                 user_id=user_id,
@@ -403,13 +597,33 @@ class DatabaseBackupManager:
         storage = get_storage_service()
         restored_media = 0
         with zipfile.ZipFile(archive_path, "r") as zf:
-            for item in manifest.get("media_assets", []):
-                arc_path = item["archive_path"]
-                media_bytes = zf.read(arc_path)
-                storage.save(item["storage_key"], io.BytesIO(media_bytes))
-
+            for item in media_items:
                 asset_uuid = UUID(str(item["id"]))
                 existing_asset = await db.get(MediaAsset, asset_uuid)
+                if existing_asset is not None:
+                    owner = await db.get(Project, existing_asset.project_id)
+                    if owner is None or str(owner.user_id) != str(user_id) \
+                            or existing_asset.storage_key != item["storage_key"]:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Backup media asset belongs to another user/project",
+                        )
+                # Streamed, capped copy (spools to disk past 8 MiB) instead
+                # of loading the whole media entry into RAM.
+                media_size = 0
+                with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as spool:
+                    with zf.open(item["archive_path"], "r") as fh:
+                        while chunk := fh.read(_ZIP_CHUNK_BYTES):
+                            media_size += len(chunk)
+                            if media_size > MAX_MEDIA_ENTRY_BYTES:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail="Backup media entry exceeds size limit "
+                                           f"({MAX_MEDIA_ENTRY_BYTES} bytes)",
+                                )
+                            spool.write(chunk)
+                    spool.seek(0)
+                    storage.save(item["storage_key"], cast(BinaryIO, spool))
                 if existing_asset is None:
                     db.add(
                         MediaAsset(
@@ -424,7 +638,7 @@ class DatabaseBackupManager:
                             duration=item.get("duration"),
                             width=item.get("width"),
                             height=item.get("height"),
-                            file_size=len(media_bytes),
+                            file_size=media_size,
                         )
                     )
                 restored_media += 1
@@ -472,8 +686,14 @@ class DatabaseBackupManager:
         dump_note = "no scoped dump in archive"
         dump_name = manifest.get("db_dump_file") or ""
         if manifest.get("dump_scope") == "project" and dump_name:
+            if dump_name not in checksums:
+                raise HTTPException(
+                    status_code=400, detail="Backup scoped dump is not checksum-covered"
+                )
             with zipfile.ZipFile(archive_path, "r") as zf:
-                scoped = json.loads(zf.read(dump_name).decode("utf-8"))
+                scoped = json.loads(
+                    _read_entry_capped(zf, dump_name, MAX_DUMP_BYTES).decode("utf-8")
+                )
             from app.core.database import Base
             import app.models  # noqa: F401
 

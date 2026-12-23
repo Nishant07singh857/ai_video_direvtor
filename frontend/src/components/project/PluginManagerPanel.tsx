@@ -39,7 +39,7 @@ export function PluginManagerPanel() {
               <div className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${p.enabled ? 'bg-green-400' : 'bg-gray-500'}`} />
                 <span className="font-medium text-xs">{p.name}</span>
-                <span className="text-gray-500 text-xs">v{p.version}</span>
+                <span className="text-gray-400 text-xs">v{p.version}</span>
                 <span className="ml-auto flex gap-1">
                   <button onClick={() => act(() => p.enabled ? pluginsApi.disable(p.name) : pluginsApi.enable(p.name))}
                     className={`px-2 py-0.5 rounded text-xs ${p.enabled ? 'bg-yellow-700 hover:bg-yellow-600' : 'bg-green-700 hover:bg-green-600'}`}>
@@ -75,7 +75,7 @@ export function PluginManagerPanel() {
       )}
 
       {data.plugins.length === 0 && data.available.length === 0 && !loading && (
-        <p className="text-gray-500 text-xs text-center py-4">No plugins found. Place .py files in the plugins/ directory.</p>
+        <p className="text-gray-400 text-xs text-center py-4">No plugins found. Place .py files in the plugins/ directory.</p>
       )}
     </div>
   );

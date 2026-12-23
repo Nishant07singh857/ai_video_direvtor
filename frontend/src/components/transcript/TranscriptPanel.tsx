@@ -307,7 +307,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             <button
               onClick={fetchTranscript}
               disabled={isLoading}
-              title="Refresh Transcript"
+              title="Refresh Transcript" aria-label="Refresh Transcript"
               className="p-1.5 bg-nle-panelLight hover:bg-nle-border text-gray-300 hover:text-white rounded border border-nle-border transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -336,7 +336,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm ${
               selectedCount > 0
                 ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-900/30'
-                : 'bg-nle-panelLight text-gray-500 border border-nle-border cursor-not-allowed'
+                : 'bg-nle-panelLight text-gray-400 border border-nle-border cursor-not-allowed'
             }`}
           >
             {isCutting ? (
@@ -397,7 +397,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         ) : words.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-nle-textMuted py-12 text-center">
             <p className="text-sm font-medium">No transcript available</p>
-            <p className="text-xs text-gray-500 mt-1 max-w-xs">
+            <p className="text-xs text-gray-400 mt-1 max-w-xs">
               {mediaId
                 ? 'Generate subtitles or audio analysis for this media asset to view and cut text.'
                 : 'Select an active media asset to view its transcript.'}
@@ -423,7 +423,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 wordClass +=
                   'bg-amber-950/40 text-amber-300 underline decoration-amber-500/60 decoration-wavy hover:bg-amber-900/50 ';
               } else if (word.isSilence) {
-                wordClass += 'text-gray-500 italic opacity-60 hover:opacity-100 ';
+                wordClass += 'text-gray-400 italic opacity-60 hover:opacity-100 ';
               } else {
                 wordClass += 'text-gray-200 hover:bg-nle-panelLight hover:text-white ';
               }

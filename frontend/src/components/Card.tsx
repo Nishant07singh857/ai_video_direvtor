@@ -12,10 +12,22 @@ export function Card({ children, className, onClick }: CardProps) {
     <div
       className={cn(
         'rounded-lg border border-gray-200 bg-white shadow-sm transition-shadow hover:shadow-md',
-        onClick && 'cursor-pointer',
+        onClick && 'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500',
         className
       )}
       onClick={onClick}
+      {...(onClick
+        ? {
+            role: 'button' as const,
+            tabIndex: 0,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick();
+              }
+            },
+          }
+        : {})}
     >
       {children}
     </div>

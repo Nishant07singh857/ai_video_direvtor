@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   Layers,
@@ -15,6 +15,7 @@ import {
   LucideIcon,
 } from 'lucide-react';
 import { addTransition } from '@/lib/api';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface TransitionOption {
   id: string;
@@ -94,6 +95,14 @@ export const TransitionPicker: React.FC<TransitionPickerProps> = ({
     currentTransition?.type || null
   );
   const [error, setError] = useState<string | null>(null);
+  const modalRef = useFocusTrap(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -120,6 +129,10 @@ export const TransitionPicker: React.FC<TransitionPickerProps> = ({
       onClick={onClose}
     >
       <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="transition-picker-title"
         className="w-full max-w-md bg-nle-panel border border-nle-border rounded-xl shadow-2xl overflow-hidden flex flex-col text-white"
         onClick={(e) => e.stopPropagation()}
       >
@@ -130,7 +143,7 @@ export const TransitionPicker: React.FC<TransitionPickerProps> = ({
               <Layers size={14} />
             </div>
             <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-200">
+              <h3 id="transition-picker-title" className="text-xs font-bold uppercase tracking-wider text-gray-200">
                 Add Transition
               </h3>
               <p className="text-[10px] text-nle-textMuted">
@@ -141,7 +154,7 @@ export const TransitionPicker: React.FC<TransitionPickerProps> = ({
           <button
             onClick={onClose}
             className="text-gray-400 hover:text-white p-1 rounded hover:bg-white/10 transition-colors"
-            title="Close"
+            title="Close" aria-label="Close"
           >
             <X size={14} />
           </button>

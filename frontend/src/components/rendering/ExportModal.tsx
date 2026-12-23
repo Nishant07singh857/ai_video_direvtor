@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Check, Download, AlertCircle, Loader2, Ban } from 'lucide-react';
 import { renderingApi } from '@/lib/api';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface ExportPresetConfig {
   id: string;
@@ -105,6 +106,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
 
+  const modalRef = useFocusTrap(isOpen);
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -119,6 +121,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       pollTimerRef.current = null;
     }
   }, []);
+
+  // Escape closes when idle; while rendering the Cancel button is the
+  // explicit path so a stray keypress cannot abandon a running job's UI.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && status !== 'starting' && status !== 'rendering') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, status, onClose]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -284,6 +297,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
       <div
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-modal-title"
@@ -292,7 +306,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 bg-neutral-950 border-b border-neutral-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <span className="text-xl">🎬</span>
+            <span aria-hidden="true" className="text-xl">🎬</span>
             <div>
               <h2 id="export-modal-title" className="text-sm font-semibold text-neutral-100">
                 Export Timeline
@@ -316,7 +330,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         <div className="p-5 overflow-y-auto flex-1 space-y-4">
           {/* Error Message */}
           {errorMessage && (
-            <div className="p-3 bg-red-950/40 border border-red-800 rounded-lg text-red-300 text-xs flex items-start gap-2.5">
+            <div role="alert" className="p-3 bg-red-950/40 border border-red-800 rounded-lg text-red-300 text-xs flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
               <div className="flex-1">
                 <span className="font-semibold block">Export Error</span>
@@ -339,6 +353,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       key={preset.id}
                       role="button"
                       tabIndex={0}
+                      aria-pressed={isSelected}
+                      aria-label={`${preset.name} preset`}
                       onClick={() => setSelectedPreset(preset.id)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -420,7 +436,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span>{progressPercent === 100 ? 'Finalized' : 'Encoding frames'}</span>
                 </div>
 
-                <div className="w-full bg-neutral-800 rounded-full h-3 overflow-hidden border border-neutral-700/60 p-0.5">
+                <div role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent} className="w-full bg-neutral-800 rounded-full h-3 overflow-hidden border border-neutral-700/60 p-0.5">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ease-out ${
                       status === 'completed'
@@ -464,7 +480,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         {/* Footer */}
         <div className="px-5 py-3.5 bg-neutral-950 border-t border-neutral-800 flex items-center justify-between">
-          <div className="text-[11px] font-mono text-neutral-500">
+          <div className="text-[11px] font-mono text-neutral-400">
             {activeJobId ? `Job ID: ${activeJobId.slice(0, 8)}` : 'Preset selected'}
           </div>
 

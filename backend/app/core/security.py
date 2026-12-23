@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -34,6 +35,22 @@ def get_password_hash(password: str) -> str:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     password_bytes = plain_password.encode("utf-8")[:72]
     return pwd_context.verify(password_bytes.decode("utf-8", "ignore"), hashed_password)
+
+
+# Precomputed bcrypt hash (rounds=12, same cost as real hashes) of a throwaway
+# string. Login verifies against this when the account does not exist so the
+# response time does not reveal whether an email is registered.
+DUMMY_PASSWORD_HASH = "$2b$12$i3yM8T/QCR8cmPeLUgtSneY.Zxj4wxPepgrGprB9k/XXN2sRN/zgK"
+
+
+async def get_password_hash_async(password: str) -> str:
+    """bcrypt hash off the event loop (~1s CPU must never block the loop)."""
+    return await asyncio.to_thread(get_password_hash, password)
+
+
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    """bcrypt verify off the event loop (~1s CPU must never block the loop)."""
+    return await asyncio.to_thread(verify_password, plain_password, hashed_password)
 
 
 def create_access_token(subject: str | Any, expires_delta: Optional[timedelta] = None) -> str:

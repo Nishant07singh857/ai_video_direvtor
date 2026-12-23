@@ -1,3 +1,4 @@
+import logging
 import os
 from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,7 @@ from app.api.projects import get_current_user, get_project
 from app.services.ai_director import get_ai_director_service, AIDirectorService
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 def _validated_caption_segments(raw) -> list:
     """Return only real timed segments ({start,end,text}); drop anything else."""
@@ -99,8 +101,13 @@ async def run_ai_director(
             max_story_candidates=request.max_story_candidates,
         )
         return result
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("AI director analysis failed for project %s", project_id)
+        raise HTTPException(
+            status_code=500, detail="AI director analysis failed"
+        ) from e
 
 @router.get("/projects/{project_id}/ai-director/status")
 async def get_ai_director_status(
@@ -114,8 +121,13 @@ async def get_ai_director_status(
         service = get_ai_director_service()
         status_info = await service.get_pipeline_status(project_id)
         return status_info
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("AI director status failed for project %s", project_id)
+        raise HTTPException(
+            status_code=500, detail="Failed to get AI director status"
+        ) from e
 
 class AIPromptEditRequest(BaseModel):
     prompt: str
@@ -321,9 +333,10 @@ async def edit_with_ai_prompt(
                 from video_engine.vision.visual_analyzer import get_visual_analyzer
                 vis = await get_visual_analyzer().analyze_video(m_path)
             except Exception as exc:
+                logger.exception("Smart-crop visual analysis failed")
                 raise HTTPException(
                     status_code=501,
-                    detail=f"smart_crop_unavailable: visual analysis failed: {exc}",
+                    detail="smart_crop_unavailable: visual analysis failed",
                 ) from exc
             vis_analysis = vis.to_dict()
             tl_json["visual_analysis"] = vis_analysis
@@ -471,8 +484,13 @@ async def get_vision_analysis(
             "analysis": vis.to_dict(),
             "recommended_smart_crop_center": vis.recommended_reframe_center,
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Vision analysis failed: {str(e)}")
+        logger.exception("Vision analysis failed for project %s", project_id)
+        raise HTTPException(
+            status_code=500, detail="Vision analysis failed"
+        ) from e
 
 
 

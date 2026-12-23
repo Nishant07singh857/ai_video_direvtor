@@ -2,7 +2,10 @@ import { useEffect } from 'react';
 import { useUndoRedoStore } from '@/store/undoRedoStore';
 
 export function useKeyboardShortcuts() {
-  const { undo, redo, canUndo, canRedo } = useUndoRedoStore();
+  const undo = useUndoRedoStore((state) => state.undo);
+  const redo = useUndoRedoStore((state) => state.redo);
+  const canUndo = useUndoRedoStore((state) => state.canUndo);
+  const canRedo = useUndoRedoStore((state) => state.canRedo);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

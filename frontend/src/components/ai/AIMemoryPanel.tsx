@@ -125,13 +125,13 @@ export function AIMemoryPanel({ projectId }: { projectId?: string }) {
           <input
             value={newPrefKey}
             onChange={e => setNewPrefKey(e.target.value)}
-            placeholder="Key (e.g. pace)"
+            aria-label="Preference key" placeholder="Key (e.g. pace)"
             className="director-input flex-1 text-[11px]"
           />
           <input
             value={newPrefVal}
             onChange={e => setNewPrefVal(e.target.value)}
-            placeholder="Value"
+            aria-label="Preference value" placeholder="Value"
             className="director-input flex-1 text-[11px]"
             onKeyDown={e => e.key === 'Enter' && void addPref()}
           />

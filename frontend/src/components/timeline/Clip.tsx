@@ -1,6 +1,6 @@
 import React from 'react';
 import { useDraggable } from '@dnd-kit/core';
-import { useTimeline } from './TimelineContext';
+import { useTimelineEditor } from './TimelineContext';
 import { AudioWaveformCanvas } from './Track';
 
 export interface ClipData {
@@ -21,13 +21,17 @@ export interface ClipData {
 
 interface ClipProps {
   clip: ClipData;
+  isAudio?: boolean;
+  trackId?: string;
 }
 
-export const Clip: React.FC<ClipProps> = ({ clip }) => {
-  const { zoom, selectedClipId, setSelectedClipId } = useTimeline();
+// Memoized: with a stable `clip` object (Track passes it through
+// unchanged) a clip only re-renders when zoom/selection changes.
+export const Clip: React.FC<ClipProps> = React.memo(function Clip({ clip, isAudio, trackId }) {
+  const { zoom, selectedClipId, setSelectedClipId } = useTimelineEditor();
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: clip.id,
-    data: { clip },
+    data: { clip: trackId && clip.trackId !== trackId ? { ...clip, trackId } : clip },
   });
 
   const isSelected = selectedClipId === clip.id;
@@ -68,7 +72,7 @@ export const Clip: React.FC<ClipProps> = ({ clip }) => {
       onKeyDown={handleKeyDown}
     >
       {/* Waveform for audio clips */}
-      {clip.isAudio && (
+      {(isAudio ?? clip.isAudio) && (
         <AudioWaveformCanvas
           mediaId={clip.mediaId}
           duration={clip.duration}
@@ -79,4 +83,4 @@ export const Clip: React.FC<ClipProps> = ({ clip }) => {
       <span className="truncate w-full font-medium text-shadow-sm relative z-10">{clip.name}</span>
     </div>
   );
-};
+});

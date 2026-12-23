@@ -6,7 +6,15 @@ import {
   Activity, ArrowLeft, ArchiveRestore, CheckCircle2, Cpu, Download,
   FolderArchive, Loader2, RefreshCw, ShieldCheck, Wrench,
 } from 'lucide-react';
-import { adminOpsApi, nleAdvancedApi, privacyApi } from '@/lib/api';
+import { adminOpsApi, errorMessage, isForbidden, nleAdvancedApi, privacyApi } from '@/lib/api';
+
+const SUPERUSER_REQUIRED_MSG =
+  'Superuser access required: this Operations Console is restricted to superuser accounts. ' +
+  'Sign in with a superuser account to view system stats, queues, backups and recovery tools.';
+
+function describeAdminError(err: unknown, fallback: string): string {
+  return isForbidden(err) ? SUPERUSER_REQUIRED_MSG : errorMessage(err, fallback);
+}
 
 export default function AdminOperationsPage() {
   const [stats, setStats] = useState<any>(null);
@@ -23,6 +31,9 @@ export default function AdminOperationsPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState('');
+  // Admin endpoints are superuser-gated (403 for regular users): show a
+  // clear notice and disable admin actions instead of crashing/erroring.
+  const [adminForbidden, setAdminForbidden] = useState(false);
 
   const loadBackups = useCallback(async (pid: string) => {
     if (!pid) return;
@@ -38,28 +49,43 @@ export default function AdminOperationsPage() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [s, m, c, p, pr, q] = await Promise.all([
+      // allSettled: a 403 from the superuser-gated admin endpoints must not
+      // take down the non-admin panels (render caps, privacy) with it.
+      const [s, m, c, p, pr, q] = await Promise.allSettled([
         adminOpsApi.stats(),
         adminOpsApi.metrics(),
         nleAdvancedApi.renderCapabilities(),
         adminOpsApi.projects(),
         privacyApi.getSettings(),
-        adminOpsApi.queues().catch(() => null),
+        adminOpsApi.queues(),
       ]);
-      setStats(s);
-      setMetrics(m);
-      setCaps(c);
-      setQueueInfo(q);
-      const list = p?.projects || [];
+      const adminResults = [s, m, p, q];
+      const forbidden = adminResults.some(
+        (r) => r.status === 'rejected' && isForbidden(r.reason)
+      );
+      setAdminForbidden(forbidden);
+      if (s.status === 'fulfilled') setStats(s.value);
+      if (m.status === 'fulfilled') setMetrics(m.value);
+      if (c.status === 'fulfilled') setCaps(c.value);
+      if (q.status === 'fulfilled') setQueueInfo(q.value);
+      if (pr.status === 'fulfilled') setPrivacy(pr.value);
+      const list = p.status === 'fulfilled' ? p.value?.projects || [] : [];
       setProjects(list);
       const firstId = list[0]?.id || '';
       setSelectedProjectId((cur) => cur || firstId);
-      setPrivacy(pr);
-      if (firstId) {
+      if (forbidden) {
+        setErrorMsg(SUPERUSER_REQUIRED_MSG);
+      } else {
+        const firstError = [s, m, c, p, pr, q].find((r) => r.status === 'rejected');
+        if (firstError && firstError.status === 'rejected') {
+          setErrorMsg(
+            errorMessage(firstError.reason, 'Sign in first to access Operations Console.')
+          );
+        }
+      }
+      if (firstId && !forbidden) {
         await loadBackups(firstId);
       }
-    } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || err?.message || 'Sign in first to access Operations Console.');
     } finally {
       setLoading(false);
     }
@@ -82,6 +108,9 @@ export default function AdminOperationsPage() {
         `Recovery complete: ${res.recovered_render_jobs} render + ${res.recovered_analysis_jobs} analysis jobs cleared, ${res.removed_files} orphan temp files removed.`
       );
       await loadAll();
+    } catch (err) {
+      if (isForbidden(err)) setAdminForbidden(true);
+      setErrorMsg(describeAdminError(err, 'Recovery failed. Please try again.'));
     } finally {
       setBusyAction('');
     }
@@ -95,6 +124,9 @@ export default function AdminOperationsPage() {
       const res = await adminOpsApi.backupProject(selectedProjectId);
       setStatusMsg(`Backup created: ${res.filename} (${res.timelines_backed_up} timelines)`);
       await loadBackups(selectedProjectId);
+    } catch (err) {
+      if (isForbidden(err)) setAdminForbidden(true);
+      setErrorMsg(describeAdminError(err, 'Backup failed. Please try again.'));
     } finally {
       setBusyAction('');
     }
@@ -107,6 +139,9 @@ export default function AdminOperationsPage() {
     try {
       const res = await adminOpsApi.restoreBackup(selectedProjectId, filename);
       setStatusMsg(`Restored ${res.timelines_restored} timeline(s) from ${filename}`);
+    } catch (err) {
+      if (isForbidden(err)) setAdminForbidden(true);
+      setErrorMsg(describeAdminError(err, 'Restore failed. Please try again.'));
     } finally {
       setBusyAction('');
     }
@@ -118,6 +153,9 @@ export default function AdminOperationsPage() {
     try {
       const res = await adminOpsApi.runEvalSuite();
       setEvalResult(res);
+    } catch (err) {
+      if (isForbidden(err)) setAdminForbidden(true);
+      setErrorMsg(describeAdminError(err, 'Eval suite failed. Please try again.'));
     } finally {
       setBusyAction('');
     }
@@ -129,6 +167,9 @@ export default function AdminOperationsPage() {
     try {
       const res = await adminOpsApi.benchmark();
       setBenchResult(res);
+    } catch (err) {
+      if (isForbidden(err)) setAdminForbidden(true);
+      setErrorMsg(describeAdminError(err, 'Benchmark failed. Please try again.'));
     } finally {
       setBusyAction('');
     }
@@ -175,8 +216,8 @@ export default function AdminOperationsPage() {
         </button>
       </header>
 
-      <main className="mx-auto max-w-6xl px-5 py-8 space-y-6">
-        {errorMsg && <div className="director-notice error">{errorMsg}</div>}
+      <main id="main-content" className="mx-auto max-w-6xl px-5 py-8 space-y-6">
+        {errorMsg && <div role="alert" className="director-notice error">{errorMsg}</div>}
         {statusMsg && <div className="director-notice"><CheckCircle2 size={15} /> {statusMsg}</div>}
 
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -210,7 +251,7 @@ export default function AdminOperationsPage() {
               <button
                 className="director-btn"
                 onClick={() => void handleRecover()}
-                disabled={busyAction === 'recover'}
+                disabled={adminForbidden || busyAction === 'recover'}
               >
                 {busyAction === 'recover' ? <Loader2 size={14} className="animate-spin" /> : <Wrench size={14} />}
                 Recover Stalled Jobs
@@ -254,7 +295,7 @@ export default function AdminOperationsPage() {
               <button
                 className="director-btn primary"
                 onClick={() => void handleRunEval()}
-                disabled={busyAction === 'eval'}
+                disabled={adminForbidden || busyAction === 'eval'}
               >
                 {busyAction === 'eval' ? <Loader2 size={14} className="animate-spin" /> : 'Run Eval Suite'}
               </button>
@@ -308,7 +349,7 @@ export default function AdminOperationsPage() {
               <button
                 className="director-btn primary"
                 onClick={() => void handleRunBenchmark()}
-                disabled={busyAction === 'benchmark'}
+                disabled={adminForbidden || busyAction === 'benchmark'}
               >
                 {busyAction === 'benchmark' ? <Loader2 size={14} className="animate-spin" /> : 'Run Benchmark'}
               </button>
@@ -338,7 +379,7 @@ export default function AdminOperationsPage() {
             </div>
             <div className="flex gap-2">
               <select
-                className="director-input flex-1"
+                aria-label="Project to back up" className="director-input flex-1"
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
               >
@@ -349,7 +390,7 @@ export default function AdminOperationsPage() {
               <button
                 className="director-btn primary"
                 onClick={() => void handleBackup()}
-                disabled={!selectedProjectId || busyAction === 'backup'}
+                disabled={adminForbidden || !selectedProjectId || busyAction === 'backup'}
               >
                 Backup ZIP
               </button>
@@ -362,7 +403,7 @@ export default function AdminOperationsPage() {
                   <button
                     className="director-btn"
                     onClick={() => void handleRestore(b.filename)}
-                    disabled={busyAction === 'restore'}
+                    disabled={adminForbidden || busyAction === 'restore'}
                   >
                     <ArchiveRestore size={12} /> Restore
                   </button>

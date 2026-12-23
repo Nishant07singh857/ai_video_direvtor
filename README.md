@@ -4,6 +4,13 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 
 [![CI](https://github.com/Nishant07singh857/ai_video_direvtor/actions/workflows/ci.yml/badge.svg)](https://github.com/Nishant07singh857/ai_video_direvtor/actions)
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — system diagram, components, data flow, scaling limits.
+- [Deployment](docs/DEPLOYMENT.md) — environment-variable reference, production Compose steps, security checklist.
+- [Runbook](docs/RUNBOOK.md) — start/stop, health checks, common failures, backup/restore, alert signals.
+- [API Overview](docs/API.md) — auth flow, versioning, error shape, rate limits (per-endpoint reference: `/openapi.json` on a running server).
+
 ## Capabilities
 
 ### Security, Storage & Operations

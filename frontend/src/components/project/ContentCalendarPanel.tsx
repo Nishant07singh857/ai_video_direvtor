@@ -70,19 +70,19 @@ export function ContentCalendarPanel({ projectId }: { projectId?: string }) {
       {showAdd && (
         <div className="border border-gray-700 rounded p-3 space-y-2">
           <input value={form.title} onChange={e => setForm(p => ({ ...p, title: e.target.value }))}
-            placeholder="Entry title…"
+            aria-label="Entry title" placeholder="Entry title…"
             className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs" />
           <div className="flex gap-2">
-            <select value={form.platform} onChange={e => setForm(p => ({ ...p, platform: e.target.value }))}
+            <select aria-label="Platform" value={form.platform} onChange={e => setForm(p => ({ ...p, platform: e.target.value }))}
               className="flex-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs">
               {PLATFORMS.map(p => <option key={p}>{p}</option>)}
             </select>
-            <input type="datetime-local" value={form.scheduled_date}
+            <input aria-label="Scheduled date and time" type="datetime-local" value={form.scheduled_date}
               onChange={e => setForm(p => ({ ...p, scheduled_date: e.target.value }))}
               className="flex-1 bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs" />
           </div>
           <textarea value={form.description} onChange={e => setForm(p => ({ ...p, description: e.target.value }))}
-            placeholder="Description…" rows={2}
+            aria-label="Entry description" placeholder="Description…" rows={2}
             className="w-full bg-gray-800 border border-gray-600 rounded px-2 py-1 text-xs" />
           <div className="flex gap-2">
             <button onClick={addEntry}
@@ -96,7 +96,7 @@ export function ContentCalendarPanel({ projectId }: { projectId?: string }) {
       {loading && <p className="text-gray-400 text-xs">Loading…</p>}
 
       {!loading && entries.length === 0 && (
-        <p className="text-gray-500 text-xs text-center py-4">No calendar entries yet.</p>
+        <p className="text-gray-400 text-xs text-center py-4">No calendar entries yet.</p>
       )}
 
       <div className="space-y-2 max-h-80 overflow-y-auto">

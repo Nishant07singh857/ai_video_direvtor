@@ -14,6 +14,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { editingApi } from '@/lib/api';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface NLCommandBarProps {
   projectId: string;
@@ -58,6 +59,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const paletteRef = useFocusTrap(isPaletteOpen);
 
   const handleClose = useCallback(() => {
     if (controlledOnClose) {
@@ -242,6 +244,10 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
           <div className="fixed inset-0 -z-10" onClick={handleClose} />
 
           <div
+            ref={paletteRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="AI command palette"
             className="w-full max-w-2xl bg-nle-panel border border-nle-border rounded-xl shadow-2xl overflow-hidden flex flex-col text-white"
             onClick={(e) => e.stopPropagation()}
           >
@@ -253,6 +259,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
 
               <input
                 ref={inputRef}
+                aria-label="AI editing command"
                 type="text"
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
@@ -263,6 +270,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
               {command && (
                 <button
                   type="button"
+                  aria-label="Clear command"
                   onClick={() => setCommand('')}
                   className="text-gray-400 hover:text-white p-1"
                 >
@@ -289,7 +297,7 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
                 type="button"
                 onClick={handleClose}
                 className="text-gray-400 hover:text-white p-1 border-l border-nle-border pl-2"
-                title="Close (Esc)"
+                title="Close (Esc)" aria-label="Close (Esc)"
               >
                 <X className="w-4 h-4" />
               </button>

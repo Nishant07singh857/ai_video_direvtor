@@ -7,6 +7,7 @@ import { Button } from '@/components/Button';
 import { Card, CardContent, CardHeader } from '@/components/Card';
 import { Input } from '@/components/Input';
 import { authApi } from '@/lib/api';
+import { errorMessage } from '@/lib/api';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -26,32 +27,33 @@ export default function RegisterPage() {
       // Redirect to login after successful registration
       router.push('/login');
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to register');
+      setError(errorMessage(err, 'Failed to register. Please try again.'));
     } finally {
       setIsLoading(false);
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
+    <main id="main-content" className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
       <Card className="w-full max-w-md">
         <CardHeader>
           <div className="text-center">
-            <h2 className="text-3xl font-bold tracking-tight text-gray-900">
+            <h1 className="text-3xl font-bold tracking-tight text-gray-900">
               Create a new account
-            </h2>
+            </h1>
           </div>
         </CardHeader>
         <CardContent>
           <form className="space-y-6" onSubmit={handleSubmit}>
             {error && (
-              <div className="rounded-md bg-red-50 p-4">
+              <div role="alert" className="rounded-md bg-red-50 p-4">
                 <p className="text-sm text-red-700">{error}</p>
               </div>
             )}
             <Input
               label="Full Name"
               type="text"
+              autoComplete="name"
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
@@ -59,6 +61,7 @@ export default function RegisterPage() {
             <Input
               label="Email address"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -66,6 +69,7 @@ export default function RegisterPage() {
             <Input
               label="Password"
               type="password"
+              autoComplete="new-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -83,6 +87,6 @@ export default function RegisterPage() {
           </form>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

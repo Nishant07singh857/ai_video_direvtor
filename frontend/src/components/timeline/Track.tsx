@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { Clip, ClipData } from './Clip';
-import { useTimeline } from './TimelineContext';
+import { useTimelineEditor } from './TimelineContext';
 import { mediaApi } from '@/lib/api';
 
 export interface TrackData {
@@ -18,12 +18,13 @@ interface TrackProps {
   transitions?: Record<string, { type: string; duration: number }>;
 }
 
+// Memoized: waveform redraw is canvas work keyed on media/duration/zoom.
 export const AudioWaveformCanvas: React.FC<{
   mediaId?: string;
   duration: number;
   zoom: number;
   height?: number;
-}> = ({ mediaId, duration, zoom, height = 76 }) => {
+}> = React.memo(function AudioWaveformCanvas({ mediaId, duration, zoom, height = 76 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [waveformData, setWaveformData] = useState<number[] | null>(null);
 
@@ -94,15 +95,16 @@ export const AudioWaveformCanvas: React.FC<{
 
   return (
     <canvas
+      aria-hidden="true"
       ref={canvasRef}
       className="absolute inset-0 pointer-events-none opacity-80"
       style={{ width: `${duration * zoom}px`, height: `${height}px` }}
     />
   );
-};
+});
 
 export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, transitions }) => {
-  const { duration, zoom } = useTimeline();
+  const { duration, zoom } = useTimelineEditor();
   const { setNodeRef, isOver } = useDroppable({
     id: track.id,
     data: { type: 'track', trackId: track.id },
@@ -137,14 +139,7 @@ export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, tra
           style={{ width: `${duration * zoom}px`, minWidth: '100%' }}
         >
           {track.clips.map((clip) => (
-            <Clip
-              key={clip.id}
-              clip={{
-                ...clip,
-                trackId: track.id,
-                isAudio: isAudioTrack,
-              }}
-            />
+            <Clip key={clip.id} clip={clip} isAudio={isAudioTrack} trackId={track.id} />
           ))}
 
           {/* Render transition drop-zones between adjacent clips */}
@@ -160,14 +155,20 @@ export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, tra
               const dropZoneLeft = nextClip.startTime * zoom - 8;
 
               return (
-                <div
+                <button
+                  type="button"
                   key={`dropzone-${clip.id}-${nextClip.id}`}
-                  className="absolute top-0 bottom-0 w-4 h-full cursor-pointer flex items-center justify-center group z-30"
+                  className="absolute top-0 bottom-0 w-4 h-full cursor-pointer flex items-center justify-center group z-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                   style={{ left: `${Math.max(0, dropZoneLeft)}px` }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onOpenTransitionPicker?.(clip.id, nextClip.id);
                   }}
+                  aria-label={
+                    applied
+                      ? `Edit transition: ${applied.type} (${applied.duration || 1}s)`
+                      : 'Add transition between clips'
+                  }
                   title={
                     applied
                       ? `Transition: ${applied.type} (${applied.duration || 1}s)`
@@ -175,7 +176,7 @@ export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, tra
                   }
                 >
                   {applied ? (
-                    <div className="px-1.5 py-0.5 rounded bg-blue-600/90 hover:bg-blue-500 border border-blue-400 text-[9px] font-bold text-white shadow-md flex items-center gap-0.5 truncate max-w-[56px] transition-transform hover:scale-105">
+                    <div className="px-1.5 py-0.5 rounded bg-blue-600/90 hover:bg-blue-500 border border-blue-400 text-[10px] font-bold text-white shadow-md flex items-center gap-0.5 truncate max-w-[56px] transition-transform hover:scale-105">
                       <span className="truncate">{applied.type.replace('_', ' ')}</span>
                     </div>
                   ) : (
@@ -185,7 +186,7 @@ export const Track: React.FC<TrackProps> = ({ track, onOpenTransitionPicker, tra
                       </span>
                     </div>
                   )}
-                </div>
+                </button>
               );
             });
           })()}

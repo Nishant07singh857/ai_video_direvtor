@@ -264,7 +264,7 @@ export function PerceptionPanel({
         )}
 
         {loading && !loaded && disabled === null && (
-          <div className="flex items-center gap-2 text-xs text-neutral-500">
+          <div className="flex items-center gap-2 text-xs text-neutral-400">
             <Loader2 size={13} className="animate-spin" /> Loading perception events…
           </div>
         )}
@@ -276,21 +276,21 @@ export function PerceptionPanel({
             </h3>
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded bg-neutral-800/60 p-2">
-                <div className="text-[10px] text-neutral-500">Total events</div>
+                <div className="text-[10px] text-neutral-400">Total events</div>
                 <div className="text-sm font-semibold">
                   {summaryTotal ?? events.length}
                 </div>
               </div>
               {typeof summary.media_count === 'number' && (
                 <div className="rounded bg-neutral-800/60 p-2">
-                  <div className="text-[10px] text-neutral-500">Media analysed</div>
+                  <div className="text-[10px] text-neutral-400">Media analysed</div>
                   <div className="text-sm font-semibold">{summary.media_count}</div>
                 </div>
               )}
               {summaryCounts &&
                 Object.entries(summaryCounts).map(([kind, count]) => (
                   <div key={kind} className="rounded bg-neutral-800/60 p-2">
-                    <div className="text-[10px] capitalize text-neutral-500">
+                    <div className="text-[10px] capitalize text-neutral-400">
                       {KIND_LABELS[kind.toLowerCase()] ?? kind}
                     </div>
                     <div className="text-sm font-semibold">{count}</div>
@@ -309,7 +309,7 @@ export function PerceptionPanel({
               </p>
             ))}
             {(summary.last_run_at || summary.updated_at) && (
-              <p className="mt-1 text-[11px] text-neutral-500">
+              <p className="mt-1 text-[11px] text-neutral-400">
                 Last run: {summary.last_run_at ?? summary.updated_at}
               </p>
             )}
@@ -317,7 +317,7 @@ export function PerceptionPanel({
         )}
 
         {loaded && disabled === null && events.length === 0 && !loading && (
-          <p className="text-center text-xs text-neutral-500">
+          <p className="text-center text-xs text-neutral-400">
             No perception events yet for this project. Run perception to analyse
             its media.
           </p>
@@ -339,7 +339,7 @@ export function PerceptionPanel({
                       {eventText(event)}
                     </span>
                     {confidence && (
-                      <span className="shrink-0 text-neutral-500">{confidence}</span>
+                      <span className="shrink-0 text-neutral-400">{confidence}</span>
                     )}
                     {time !== null && (
                       <span className="shrink-0 tabular-nums text-neutral-400">
@@ -398,11 +398,11 @@ export function PerceptionPanel({
                         <span className="shrink-0 text-blue-300">selected</span>
                       )}
                       {confidence && (
-                        <span className="shrink-0 text-neutral-500">{confidence}</span>
+                        <span className="shrink-0 text-neutral-400">{confidence}</span>
                       )}
                     </div>
                     {(mode || candidate.status || candidate.perception_event_count) && (
-                      <div className="mt-0.5 text-neutral-500">
+                      <div className="mt-0.5 text-neutral-400">
                         {mode ? `Mode: ${mode}` : `Status: ${candidate.status}`}
                         {typeof candidate.perception_event_count === 'number' &&
                           candidate.perception_event_count > 0 &&

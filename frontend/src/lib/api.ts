@@ -57,13 +57,47 @@ api.interceptors.response.use(
     }
     
     if (error.response?.status === 401) {
-      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      // Public/auth routes handle their own 401s: bouncing a shared
+      // /review/<token> visitor (or a failed login attempt) to /login
+      // destroys the page they were on.
+      const path = typeof window !== 'undefined' ? window.location.pathname : '';
+      const isPublicPath =
+        path === '/login' || path === '/register' || path.startsWith('/review/');
+      if (typeof window !== 'undefined' && !isPublicPath) {
         window.location.href = '/login';
       }
     }
     return Promise.reject(error);
   }
 );
+
+/** Single place that turns an API failure into user-facing text. */
+export function errorMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data;
+    const detail = data?.detail;
+    if (typeof detail === 'string' && detail) return detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+      return detail.map((err: any) => err?.msg || String(err)).join(', ');
+    }
+    if (typeof data?.message === 'string' && data.message) return data.message;
+    if (error.code === 'ERR_CANCELED') return fallback;
+    if (error.code === 'ECONNABORTED') return 'The request timed out. Please try again.';
+    if (error.code === 'ERR_NETWORK' || !error.response) {
+      return 'Cannot reach the editing service. Check your connection and try again.';
+    }
+    const status = error.response.status;
+    if (status === 401) return 'Your session has expired. Please sign in again.';
+    if (status === 403) return 'You do not have permission to do that.';
+    if (status === 404) return 'The requested item was not found.';
+    if (status === 409) return 'This changed since you loaded it. Reload and try again.';
+    if (status === 429) return 'Too many requests. Wait a moment and try again.';
+    if (status >= 500) return 'The editing service hit an error. Please try again shortly.';
+  }
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+export function isConflict(error: unknown) { return axios.isAxiosError(error) && error.response?.status === 409; }
+export function isForbidden(error: unknown) { return axios.isAxiosError(error) && error.response?.status === 403; }
 
 // Generic API caller returning AxiosResponse
 export async function apiCall<T = any>(
