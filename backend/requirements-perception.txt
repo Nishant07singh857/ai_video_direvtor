@@ -1,20 +1,26 @@
 # OPTIONAL perception dependencies (YOLO + OCR).  NOT installed by core CI
-# or the production image; install explicitly to enable perception:
+# or the production image; install explicitly:
 #   pip install -r backend/requirements-perception.txt
-#   PERCEPTION_ENABLED=true
-# Model weights (YOLO .pt, PaddleOCR/EasyOCR models) download on first
-# explicit perception run only -- never implicitly at import/startup.
+# Perception is ON by default but degrades gracefully (status endpoint +
+# per-kind skip notes) until a route below is actually available.
+# Model files are NEVER downloaded implicitly on the ONNX route.
 #
-# WARNING: this stack is HEAVY (torch via ultralytics, paddlepaddle).
-# Expect multiple GB on disk and slow CPU inference; a GPU is recommended
-# for anything beyond short clips.
-ultralytics>=8.3.0
-# Primary OCR engine (PERCEPTION_OCR_ENGINE=paddleocr, the default).
-paddleocr>=2.9.0
-paddlepaddle>=3.0.0
-# Light OCR alternative (PERCEPTION_OCR_ENGINE=tesseract): also requires
-# the system `tesseract` binary (apt install tesseract-ocr).  Uncomment
-# instead of the paddle pair if you only want the light path.
-# pytesseract>=0.3.13
-# Alternative OCR engine (PERCEPTION_OCR_ENGINE=easyocr); pulls torch too.
+# --- Light route (recommended, proven live 2026-12-23) ---
+# onnxruntime + a local YOLO .onnx model (yolov8n.onnx ~13MB,
+# yolov10n.onnx ~9MB; export once with ultralytics or place a trusted
+# file at PERCEPTION_YOLO_ONNX_MODEL / ./models/yolov8n.onnx).
+# CPU inference 0.10-0.27s/frame, no torch.
+onnxruntime>=1.17.0
+# Light OCR (PERCEPTION_OCR_ENGINE=tesseract, the default): also needs
+# the system tesseract binary + Hindi data
+# (apt install tesseract-ocr tesseract-ocr-hin).
+pytesseract>=0.3.13
+#
+# --- Heavy route (optional) ---
+# WARNING: multiple GB on disk (torch/paddlepaddle), slow CPU inference;
+# GPU recommended beyond short clips.  Uncomment to use
+# PERCEPTION_YOLO_BACKEND=ultralytics / PERCEPTION_OCR_ENGINE=paddleocr.
+# ultralytics>=8.3.0
+# paddleocr>=2.9.0
+# paddlepaddle>=3.0.0
 # easyocr>=1.7.2

@@ -116,12 +116,21 @@ async def test_batch_export_ignores_client_output_dir_and_base_name_traversal(
         },
         headers=auth_headers,
     )
-    assert resp.status_code == 200, resp.text
+    # Async job contract: 202 + job_id, poll until completed.
+    assert resp.status_code == 202, resp.text
     assert not evil_dir.exists()
     assert not (tmp_path / "evil_youtube_1080p.mp4").exists()
     out_dir = Path(resp.json()["output_dir"]).resolve()
     assert out_dir.is_relative_to(media_root.resolve())
-    for result in resp.json()["results"]:
+    import asyncio as _asyncio
+    job = resp.json()
+    for _ in range(100):
+        if job["status"] in {"completed", "failed"}:
+            break
+        await _asyncio.sleep(0.2)
+        job = (await client.get(f"{API}/batch-export/jobs/{job['job_id']}", headers=auth_headers)).json()
+    assert job["status"] == "completed", job
+    for result in job["results"]:
         assert Path(result["output_path"]).resolve().is_relative_to(out_dir)
 
 

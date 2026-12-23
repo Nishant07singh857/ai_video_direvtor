@@ -66,10 +66,15 @@ class ShotDetector:
         # Use FFmpeg to detect scene changes
         # The select filter with 'gt(scene,THRESHOLD)' outputs frames where
         # the scene change score exceeds the threshold
+        # -an: shot detection never needs the audio stream decoded.
+        # (Downscaling before select was benchmarked and gave no gain --
+        # decode dominates, scene scoring is cheap -- so full-res scoring
+        # and its established thresholds stay.)
         cmd = [
             self.ffmpeg_path,
             "-y",
             "-i", video_path,
+            "-an",
             "-vf", f"select=gt(scene\\,{self.threshold}),showinfo",
             "-f", "null",
             "-"

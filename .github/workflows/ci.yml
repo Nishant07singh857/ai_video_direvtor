@@ -54,8 +54,8 @@ jobs:
         run: |
           python - <<'PY'
           from app.main import app
-          from tests.test_gap3_ci_contract import EXPECTED_ROUTE_COUNT
-          actual = len(app.routes)
+          from tests.test_gap3_ci_contract import EXPECTED_ROUTE_COUNT, count_routes
+          actual = count_routes(app.routes)
           print(f"routes: actual={actual} expected={EXPECTED_ROUTE_COUNT}")
           assert actual == EXPECTED_ROUTE_COUNT, (
               "Route count changed. If intentional, update "

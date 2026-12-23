@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from jose import jwt
+import jwt
 from passlib.context import CryptContext
 
 from app.core.config import settings
@@ -69,8 +69,12 @@ def create_access_token(subject: str | Any, expires_delta: Optional[timedelta] =
 def verify_token(token: str) -> Optional[dict[str, Any]]:
     """Verify a JWT access token signature & expiry and return its payload."""
     try:
+        # PyJWT (replaced python-jose 2026-12-23: jose pulled the
+        # unmaintained ecdsa/pyasn1 chain with no fixes). HS* tokens are
+        # plain JWS, so tokens issued before the migration still verify.
+        # algorithms= is an allowlist: alg=none / RS256 confusion rejected.
         return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-    except jwt.JWTError:
+    except jwt.PyJWTError:
         return None
 
 

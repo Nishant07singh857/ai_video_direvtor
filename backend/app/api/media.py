@@ -1,19 +1,28 @@
-import asyncio
 import hashlib
 import logging
 import uuid
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import BackgroundTasks, APIRouter, Depends, File, HTTPException, Request, UploadFile, status, Query
+from fastapi import BackgroundTasks, APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status, Query
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import db_error_http_exception, get_db
 from app.core.dependencies import get_current_user
+from app.core.idempotency import (
+    claim_or_replay,
+    complete_claim,
+    normalize_key,
+    release_claim,
+    request_fingerprint,
+)
 from app.models import MediaAsset, MediaStatus, MediaType, Project, User
+from pydantic import BaseModel
+
 from app.schemas import MediaAssetResponse, MediaAssetListResponse
+from app.services import media_pipeline as _pipeline
 from app.services.storage import get_storage_service
 
 router = APIRouter()
@@ -21,14 +30,13 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-# Bounded background work: uploads must not spawn unbounded ffmpeg/analysis
-# (load report: background DB writes co-caused "database is locked" 500s).
-# Execution is semaphore-capped; excess proxy/thumbnail jobs are dropped
-# (regenerable) once the pending cap is hit instead of queueing forever.
-_PROXY_THUMBNAIL_SEMAPHORE = asyncio.Semaphore(settings.MEDIA_PROXY_CONCURRENCY)
-_ANALYSIS_SEMAPHORE = asyncio.Semaphore(settings.MEDIA_ANALYSIS_CONCURRENCY)
+# Bounded background work lives in app.services.media_pipeline (semaphore-
+# capped, deduplicated, restart-recoverable). These aliases keep the old
+# names importable for load-hardening checks.
+
+_PROXY_THUMBNAIL_SEMAPHORE = _pipeline.PROXY_SEMAPHORE
+_ANALYSIS_SEMAPHORE = _pipeline.ANALYSIS_SEMAPHORE
 _BACKGROUND_MAX_PENDING = settings.MEDIA_BACKGROUND_MAX_PENDING
-_background_tasks: set[asyncio.Task] = set()
 
 
 async def get_project(
@@ -145,8 +153,57 @@ async def upload_media(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    """Upload a media file to a project."""
+    """Upload a media file to a project.
+
+    With an Idempotency-Key, a retry replays the first upload's asset
+    instead of storing a duplicate.  The fingerprint is project +
+    filename + content type (bytes are not hashed before streaming, so
+    the key must identify one upload intent -- standard practice).
+    """
+    key = normalize_key(idempotency_key)
+    endpoint = "media.upload"
+    replay = await claim_or_replay(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {
+                "project_id": str(project_id),
+                "filename": file.filename or "",
+                "content_type": file.content_type or "",
+            }
+        ),
+    )
+    if replay is not None:
+        return replay
+    try:
+        media_asset = await _upload_media_impl(
+            project_id, background_tasks, file, db, current_user
+        )
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        response_status=201,
+        response=MediaAssetResponse.model_validate(media_asset).model_dump(mode="json"),
+    )
+    return media_asset
+
+
+async def _upload_media_impl(
+    project_id: UUID,
+    background_tasks: BackgroundTasks,
+    file: UploadFile,
+    db: AsyncSession,
+    current_user: User,
+):
     # Verify project ownership
     project = await get_project(project_id, db, current_user)
     
@@ -173,7 +230,7 @@ async def upload_media(
     temporary_file_path = f"{final_file_path}.uploading"
     try:
         async with aiofiles.open(temporary_file_path, "wb") as out_file:
-            while chunk := await file.read(64 * 1024):  # 64 KB buffer limits RAM usage
+            while chunk := await file.read(1024 * 1024):  # 1 MB chunks: fewer syscalls, still bounded RAM
                 file_size += len(chunk)
                 if file_size > settings.MAX_UPLOAD_SIZE:
                     raise HTTPException(
@@ -211,89 +268,11 @@ async def upload_media(
         await db.rollback()
         raise db_error_http_exception(exc, "media upload") from exc
     
-    # After a successful video upload, trigger proxy + thumbnail generation as a background task using asyncio.create_task()
-    if media_type == MediaType.VIDEO:
-        async def run_proxy_and_thumbnail():
-            import logging
-            from app.services.media_processing import generate_proxy, generate_thumbnail
-            logger = logging.getLogger(__name__)
-            p_id = str(project_id)
-            m_id = str(media_asset.id)
-            proxy_dir = Path(settings.MEDIA_STORAGE_ROOT) / "projects" / p_id / "proxy"
-            async with _PROXY_THUMBNAIL_SEMAPHORE:
-                try:
-                    await generate_thumbnail(final_file_path, time_offset=1.0, media_id=m_id, project_id=p_id)
-                    await generate_proxy(m_id, final_file_path, str(proxy_dir))
-                except Exception as e:
-                    logger.warning("Background proxy/thumbnail generation failed for %s: %s", m_id, e)
-
-        if len(_background_tasks) >= _BACKGROUND_MAX_PENDING:
-            logger.warning(
-                "Dropping proxy/thumbnail job for %s: %d background jobs pending",
-                media_asset.id, len(_background_tasks),
-            )
-        else:
-            task = asyncio.create_task(run_proxy_and_thumbnail())
-            _background_tasks.add(task)
-            task.add_done_callback(_background_tasks.discard)
-
-    # Metadata/analysis is intentionally a background step.  The API returns
-    # immediately, while the media row transitions to FAILED with a useful
-    # error instead of reporting READY for an unverified file.
-    async def process_media_bounded() -> None:
-        async with _ANALYSIS_SEMAPHORE:
-            await process_media()
-
-    async def process_media() -> None:
-        from app.core import database
-        from app.services.media_analysis import get_media_analysis_service
-
-        try:
-            async with database.async_session_maker() as session:
-                media = await session.get(MediaAsset, media_asset.id)
-                if media:
-                    media.status = MediaStatus.PROCESSING
-                    await session.commit()
-            if media_type == MediaType.VIDEO:
-                analysis_result = await get_media_analysis_service().analyze_media(media_asset.id)
-                failed_jobs = [
-                    analysis_type
-                    for analysis_type, job_result in analysis_result.get("jobs", {}).items()
-                    if not job_result.get("success")
-                ]
-                if failed_jobs:
-                    raise RuntimeError(
-                        "Media analysis failed for: " + ", ".join(sorted(failed_jobs))
-                    )
-            else:
-                from video_engine.ingestion.processor import MediaProcessor
-                metadata = await MediaProcessor().extract_metadata(storage.get_path(storage_key))
-                async with database.async_session_maker() as session:
-                    media = await session.get(MediaAsset, media_asset.id)
-                    if media:
-                        media.duration = metadata.duration
-                        media.width = metadata.width
-                        media.height = metadata.height
-                        media.fps = metadata.fps
-                        media.video_codec = metadata.video_codec
-                        media.audio_codec = metadata.audio_codec
-                        media.bitrate = metadata.bitrate
-                        media.status = MediaStatus.READY
-                        await session.commit()
-            async with database.async_session_maker() as session:
-                media = await session.get(MediaAsset, media_asset.id)
-                if media and media.status != MediaStatus.FAILED:
-                    media.status = MediaStatus.READY
-                    await session.commit()
-        except Exception as exc:
-            async with database.async_session_maker() as session:
-                media = await session.get(MediaAsset, media_asset.id)
-                if media:
-                    media.status = MediaStatus.FAILED
-                    media.error_message = str(exc)[:2000]
-                    await session.commit()
-
-    background_tasks.add_task(process_media_bounded)
+    # Queue bounded, deduplicated processing (analysis + proxy/thumbnail).
+    # If the server restarts before this finishes, startup recovery
+    # requeues the media from its UPLOADED/PROCESSING status -- no
+    # delete + re-upload needed.
+    _pipeline.enqueue_media_processing(media_asset.id)
     
     return media_asset
 
@@ -663,3 +642,193 @@ async def get_media_waveform(
 
     return response_data
 
+
+
+# ============================================================
+# Processing status / retry (batch polling for large uploads)
+# ============================================================
+
+@router.get("/media/{media_id}/processing-status")
+async def get_processing_status(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Status + progress + proxy/thumbnail readiness for one media asset."""
+    media = await get_media(media_id, db, current_user)
+    return await _pipeline.processing_status(media)
+
+
+@router.get("/projects/{project_id}/media/processing-status")
+async def get_project_processing_status(
+    project_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """One poll for a whole batch upload instead of N per-file polls."""
+    await get_project(project_id, db, current_user)
+    rows = (
+        await db.execute(
+            select(MediaAsset)
+            .where(MediaAsset.project_id == project_id)
+            .order_by(MediaAsset.created_at.asc())
+        )
+    ).scalars().all()
+    items = [await _pipeline.processing_status(media) for media in rows]
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return {
+        "project_id": str(project_id),
+        "total": len(items),
+        "counts_by_status": counts,
+        "queue": _pipeline.pending_counts(),
+        "media": items,
+    }
+
+
+@router.post("/media/{media_id}/retry-processing")
+async def retry_processing(
+    media_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Requeue FAILED/stuck media without delete + re-upload. Idempotent:
+    already-queued media reports queued=false instead of double-running."""
+    media = await get_media(media_id, db, current_user)
+    if media.status == MediaStatus.READY:
+        queued_derivatives = _pipeline.enqueue_derivatives(media)
+        return {
+            "media_id": str(media.id),
+            "status": media.status.value,
+            "queued": False,
+            "derivatives_queued": queued_derivatives,
+        }
+    queued = _pipeline.enqueue_media_processing(media.id, force=True)
+    return {
+        "media_id": str(media.id),
+        "status": media.status.value,
+        "queued": queued,
+        "derivatives_queued": [],
+    }
+
+
+# ============================================================
+# Resumable chunked upload (see app.services.chunked_upload)
+# ============================================================
+
+class ChunkedUploadInit(BaseModel):
+    filename: str
+    content_type: str = ""
+    total_size: int
+
+
+class ChunkedUploadComplete(BaseModel):
+    checksum: str | None = None
+
+
+@router.post(
+    "/projects/{project_id}/media/uploads",
+    status_code=status.HTTP_201_CREATED,
+)
+async def init_chunked_upload(
+    project_id: UUID,
+    payload: ChunkedUploadInit,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Start a resumable upload session; returns upload_id + chunk_size."""
+    from app.services import chunked_upload
+
+    await get_project(project_id, db, current_user)
+    media_type, mime_type = validate_media_file(payload.filename, payload.content_type)
+    return chunked_upload.init_upload(
+        project_id,
+        filename=payload.filename,
+        media_type=media_type,
+        mime_type=mime_type,
+        total_size=payload.total_size,
+    )
+
+
+@router.get("/projects/{project_id}/media/uploads/{upload_id}")
+async def get_chunked_upload(
+    project_id: UUID,
+    upload_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Resume discovery: how many bytes the server already has."""
+    from app.services import chunked_upload
+
+    await get_project(project_id, db, current_user)
+    return chunked_upload.get_upload_state(project_id, upload_id)
+
+
+@router.put("/projects/{project_id}/media/uploads/{upload_id}/chunk")
+async def put_chunked_upload_chunk(
+    project_id: UUID,
+    upload_id: str,
+    request: Request,
+    offset: int = Query(..., ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Append raw bytes at `offset`. Duplicate/overlapping retries are
+    acknowledged without rewriting; a gap returns 409 + received_bytes."""
+    from app.services import chunked_upload
+
+    await get_project(project_id, db, current_user)
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty chunk")
+    if len(data) > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Chunk too large (max 64 MB)")
+    return await chunked_upload.append_chunk(
+        project_id, upload_id, offset=offset, data=data
+    )
+
+
+@router.post(
+    "/projects/{project_id}/media/uploads/{upload_id}/complete",
+    response_model=MediaAssetResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def complete_chunked_upload(
+    project_id: UUID,
+    upload_id: str,
+    payload: ChunkedUploadComplete | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Publish the assembled file as media and queue processing.
+    Completing twice returns the same media asset."""
+    from app.services import chunked_upload
+
+    await get_project(project_id, db, current_user)
+    media = await chunked_upload.complete_upload(
+        db,
+        project_id,
+        upload_id,
+        expected_checksum=payload.checksum if payload else None,
+    )
+    if media.status != MediaStatus.READY:
+        _pipeline.enqueue_media_processing(media.id)
+    return media
+
+
+@router.delete(
+    "/projects/{project_id}/media/uploads/{upload_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def abort_chunked_upload(
+    project_id: UUID,
+    upload_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services import chunked_upload
+
+    await get_project(project_id, db, current_user)
+    await chunked_upload.abort_upload(project_id, upload_id)
+    return None

@@ -80,3 +80,55 @@ def get_batch_export_service() -> BatchExportService:
     if _svc is None:
         _svc = BatchExportService()
     return _svc
+
+
+async def run_batch_export_job(job_id) -> dict:
+    """Execute one durable BatchExportJob (Celery or in-process fallback).
+
+    Claims queued -> running atomically so a duplicate delivery cannot
+    run the same batch twice; terminal state + per-preset results are
+    written back to the row for ``GET /batch-export/jobs/{id}`` polling.
+    """
+    import uuid as _uuid
+
+    from sqlalchemy import update
+
+    from app.core import database
+    from app.models.reliability import BatchExportJob
+
+    jid = job_id if isinstance(job_id, _uuid.UUID) else _uuid.UUID(str(job_id))
+    async with database.async_session_maker() as db:
+        claim = await db.execute(
+            update(BatchExportJob)
+            .where(BatchExportJob.id == jid, BatchExportJob.status == "queued")
+            .values(status="running")
+        )
+        await db.commit()
+        if claim.rowcount != 1:
+            return {"job_id": str(jid), "status": "not_queued"}
+        job = await db.get(BatchExportJob, jid)
+        assert job is not None  # claim above matched this row
+        input_path, output_dir = str(job.input_path), str(job.output_dir)
+        presets, base_name = list(job.presets or []), str(job.base_name)
+    try:
+        results = await get_batch_export_service().batch_export(
+            input_path, output_dir, presets, base_name
+        )
+    except Exception as exc:
+        logger.exception("Batch export job %s failed", jid)
+        async with database.async_session_maker() as db:
+            await db.execute(
+                update(BatchExportJob)
+                .where(BatchExportJob.id == jid)
+                .values(status="failed", error=str(exc)[:2000])
+            )
+            await db.commit()
+        raise
+    async with database.async_session_maker() as db:
+        await db.execute(
+            update(BatchExportJob)
+            .where(BatchExportJob.id == jid)
+            .values(status="completed", results=results)
+        )
+        await db.commit()
+    return {"job_id": str(jid), "status": "completed", "total": len(results)}

@@ -42,6 +42,7 @@ WORKER_QUEUE_TOPOLOGY = {
         "tasks": [
             "app.workers.render_tasks.render_preview_job",
             "app.workers.render_tasks.render_export_job",
+            "app.workers.render_tasks.batch_export_job",
         ],
     },
     "ai_analysis": {
@@ -59,6 +60,7 @@ WORKER_QUEUE_TOPOLOGY = {
             "app.workers.render_tasks.cleanup_old_renders",
             "app.workers.render_tasks.retry_failed_renders",
             "app.workers.maintenance_tasks.autosave_timelines",
+            "app.workers.maintenance_tasks.relay_outbox",
         ],
     },
 }
@@ -115,6 +117,11 @@ celery_app.conf.update(
         "autosave-timelines-every-5-minutes": {
             "task": "app.workers.maintenance_tasks.autosave_timelines",
             "schedule": 300.0,
+            "options": {"queue": "maintenance"},
+        },
+        "relay-outbox-every-minute": {
+            "task": "app.workers.maintenance_tasks.relay_outbox",
+            "schedule": 60.0,
             "options": {"queue": "maintenance"},
         },
         # retry_failed_renders is intentionally NOT scheduled: it is a

@@ -11,23 +11,31 @@ POST /projects/{id}/auto-editor/blender -> real 3D scene render route;
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.idempotency import (
+    claim_or_replay,
+    complete_claim,
+    normalize_key,
+    release_claim,
+    request_fingerprint,
+)
 from app.models import User
 from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
+    resolve_blender,
 )
+from app.services.editing_rulebook import rulebook_summary
 from app.services.template_catalog_service import catalog_count
 
 router = APIRouter()
@@ -47,12 +55,24 @@ async def auto_editor_capabilities(
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     llm = bool(settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL)
+    hf = bool(settings.HF_MODEL_ID and settings.HF_API_TOKEN)
+    from app.services.music_bed_service import list_music_beds
+    from app.services.perception_service import perception_status
+
     return {
-        "instruction_mode": "llm_planner" if llm else "deterministic_parser",
-        "parser_scope": None if llm else PARSER_SCOPE,
+        "instruction_mode": ("llm_planner" if llm else
+                             "hf_model_planner" if hf else
+                             "deterministic_parser"),
+        "parser_scope": None if (llm or hf) else PARSER_SCOPE,
+        "llm": settings.llm_config_status(),
+        "hf_model": settings.hf_config_status(),
         "perception_enabled": bool(settings.PERCEPTION_ENABLED),
+        "perception": perception_status(),
         "transcription_enabled": bool(settings.TRANSCRIPTION_ENABLED),
+        "music_beds": list_music_beds(),
+        "music_bed_enabled": bool(settings.MUSIC_BED_ENABLED),
         "template_catalog_count": catalog_count(),
+        "editing_rulebook": rulebook_summary(),
         "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
                             "cube_flip", "page_turn", "perspective_zoom",
                             "3d_text"],
@@ -69,6 +89,38 @@ async def run_auto_editor(
     body: AutoEditorRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> Dict[str, Any]:
+    key = normalize_key(idempotency_key)
+    endpoint = "auto-editor"
+    replay = await claim_or_replay(
+        db,
+        user_id=current_user.id,
+        endpoint=endpoint,
+        key=key,
+        fingerprint=request_fingerprint(
+            {"project_id": str(project_id), "body": body.model_dump(mode="json")}
+        ),
+    )
+    if replay is not None:
+        return replay
+    try:
+        result = await _run_auto_editor_impl(project_id, body, current_user, db)
+    except Exception:
+        await release_claim(db, user_id=current_user.id, endpoint=endpoint, key=key)
+        raise
+    await complete_claim(
+        db, user_id=current_user.id, endpoint=endpoint, key=key,
+        response_status=201, response=result,
+    )
+    return result
+
+
+async def _run_auto_editor_impl(
+    project_id: uuid.UUID,
+    body: AutoEditorRequest,
+    current_user: User,
+    db: AsyncSession,
 ) -> Dict[str, Any]:
     try:
         result = await build_auto_edit(
@@ -85,11 +137,10 @@ async def run_auto_editor(
     result["render_job_id"] = None
     result["render_status"] = None
     if body.render != "none":
-        from app.api.rendering import _enforce_render_queue_caps
+        from app.api.rendering import _queue_admission
         from app.workers.dispatch import (
             RenderDispatchError, dispatch_export_render, dispatch_preview_render,
         )
-        await _enforce_render_queue_caps(db, current_user.id)
         timeline_id = uuid.UUID(result["timeline_id"])
         try:
             if body.render == "export":
@@ -106,10 +157,11 @@ async def run_auto_editor(
                     abs(pr.width / pr.height - want[0] / want[1]),
                     abs(pr.width - want[0]))) if presets else None
                 svc = get_export_service()
-                job = await svc.create_export_job(
-                    project_id=project_id, timeline_id=timeline_id,
-                    user_id=current_user.id,
-                    preset_id=preset.id if preset else None)
+                async with _queue_admission(db, current_user.id):
+                    job = await svc.create_export_job(
+                        project_id=project_id, timeline_id=timeline_id,
+                        user_id=current_user.id,
+                        preset_id=preset.id if preset else None)
                 if not job.success:
                     raise HTTPException(status_code=400, detail=job.error)
                 dispatch = await dispatch_export_render(
@@ -119,9 +171,10 @@ async def run_auto_editor(
             else:
                 from app.services.preview_service import get_preview_service
                 svc = get_preview_service()
-                job = await svc.create_preview_job(
-                    project_id=project_id, timeline_id=timeline_id,
-                    user_id=current_user.id)
+                async with _queue_admission(db, current_user.id):
+                    job = await svc.create_preview_job(
+                        project_id=project_id, timeline_id=timeline_id,
+                        user_id=current_user.id)
                 if not job.success:
                     raise HTTPException(status_code=400, detail=job.error)
                 dispatch = await dispatch_preview_render(
@@ -159,7 +212,7 @@ async def blender_3d_render(
         await _owned_project(db, project_id, current_user)
     except AutoEditorError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-    blender = shutil.which("blender")
+    blender = resolve_blender()
     if not blender:
         raise HTTPException(status_code=501, detail={
             "message": "Blender is machine par installed nahi hai; asal 3D "

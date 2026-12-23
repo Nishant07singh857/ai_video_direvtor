@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, update
 
 from app.core import database
+from app.core.outbox import stage_render_dispatch
 from app.models import Project, Timeline, TimelineStatus, RenderJob, RenderPreset, RenderJobType, RenderJobStatus, MediaAsset
 from app.models.rendering import RenderCache
 from video_engine.rendering.ffmpeg_renderer import create_ffmpeg_renderer, RenderResult
@@ -409,6 +410,7 @@ class PreviewService:
                 progress=0,
             )
             db.add(render_job)
+            stage_render_dispatch(db, render_job)
             await db.commit()
             await db.refresh(render_job)
 

@@ -20,10 +20,29 @@ class ProcessingTaskType(str, PyEnum):
     PROXY_GENERATION = "proxy_generation"
 
 
+def _is_ready_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _temp_sibling(final: Path) -> Path:
+    """Temp path next to the final file: encode there, publish atomically.
+
+    A restart mid-encode must never leave a partial file at the final path
+    (proxy-status would report it ready and the player would choke).
+    """
+    return final.with_name(f".{final.stem}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}{final.suffix}")
+
+
 async def generate_proxy(media_id: str, source_path: str, output_dir: str) -> str:
-    """Uses FFmpeg to create a low-res 720p proxy:
-    -vf scale=1280:720 -c:v libx264 -crf 28 -preset fast -c:a aac -b:a 128k
-    Saves to media/projects/{project_id}/proxy/{media_id}_proxy.mp4 and returns the proxy file path.
+    """Create a 720p-wide proxy (aspect preserved), or return the existing one.
+
+    Fast paths: an existing non-empty proxy is returned without re-encoding
+    (recovery/retry stay cheap), and the encode uses the configured preset
+    (default veryfast). Output is written to a temp sibling and atomically
+    renamed into place.
     """
     ffmpeg_path = settings.FFMPEG_PATH or os.getenv("FFMPEG_PATH", "ffmpeg") or "ffmpeg"
 
@@ -35,57 +54,54 @@ async def generate_proxy(media_id: str, source_path: str, output_dir: str) -> st
     else:
         proxy_file = out_p / "proxy" / f"{media_id}_proxy.mp4"
 
+    if _is_ready_file(proxy_file):
+        return str(proxy_file)
+
     proxy_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = _temp_sibling(proxy_file)
+    preset = settings.MEDIA_PROXY_PRESET or "veryfast"
 
-    cmd = [
-        ffmpeg_path,
-        "-y",
-        "-i", str(source_path),
-        "-vf", "scale=1280:720",
-        "-c:v", "libx264",
-        "-crf", "28",
-        "-preset", "fast",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        str(proxy_file),
-    ]
+    def _cmd(with_audio: bool) -> list[str]:
+        cmd = [
+            ffmpeg_path,
+            "-y",
+            "-i", str(source_path),
+            "-vf", "scale=1280:-2",
+            "-c:v", "libx264",
+            "-crf", "28",
+            "-preset", preset,
+            "-pix_fmt", "yuv420p",
+        ]
+        cmd += ["-c:a", "aac", "-b:a", "128k"] if with_audio else ["-an"]
+        cmd += ["-movflags", "+faststart", str(tmp_file)]
+        return cmd
 
-    process = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await process.communicate()
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *_cmd(with_audio=True),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await process.communicate()
 
-    if process.returncode != 0:
-        err_msg = stderr.decode(errors="replace")
-        # Retry without audio if audio mapping failed (e.g., input has no audio stream)
-        if "audio" in err_msg.lower() or "aac" in err_msg.lower():
-            cmd_no_audio = [
-                ffmpeg_path,
-                "-y",
-                "-i", str(source_path),
-                "-vf", "scale=1280:720",
-                "-c:v", "libx264",
-                "-crf", "28",
-                "-preset", "fast",
-                "-pix_fmt", "yuv420p",
-                "-an",
-                "-movflags", "+faststart",
-                str(proxy_file),
-            ]
+        if process.returncode != 0:
+            err_msg = stderr.decode(errors="replace")
+            # Retry without audio if audio mapping failed (e.g. no audio stream)
+            if "audio" not in err_msg.lower() and "aac" not in err_msg.lower():
+                raise RuntimeError(f"FFmpeg proxy generation failed: {err_msg}")
             process_retry = await asyncio.create_subprocess_exec(
-                *cmd_no_audio,
+                *_cmd(with_audio=False),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _, stderr_retry = await process_retry.communicate()
             if process_retry.returncode != 0:
-                raise RuntimeError(f"FFmpeg proxy generation failed: {stderr_retry.decode(errors='replace')}")
-        else:
-            raise RuntimeError(f"FFmpeg proxy generation failed: {err_msg}")
+                raise RuntimeError(
+                    f"FFmpeg proxy generation failed: {stderr_retry.decode(errors='replace')}"
+                )
+        os.replace(tmp_file, proxy_file)
+    finally:
+        tmp_file.unlink(missing_ok=True)
 
     return str(proxy_file)
 
@@ -111,46 +127,49 @@ async def generate_thumbnail(
         media_root = Path(settings.MEDIA_STORAGE_ROOT)
         thumb_file = media_root / "projects" / p_id / "thumbnails" / f"{m_id}.jpg"
 
+    if _is_ready_file(thumb_file):
+        return str(thumb_file)
+
     thumb_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = _temp_sibling(thumb_file)
 
-    cmd = [
-        ffmpeg_path,
-        "-y",
-        "-ss", str(time_offset),
-        "-i", str(source_path),
-        "-vframes", "1",
-        "-q:v", "2",
-        "-update", "1",
-        str(thumb_file),
-    ]
-
-    process = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await process.communicate()
-
-    if process.returncode != 0:
-        # Retry at 0.0 seconds if video is shorter than time_offset
-        cmd_fallback = [
+    def _cmd(offset: float) -> list[str]:
+        return [
             ffmpeg_path,
             "-y",
-            "-ss", "0.0",
+            "-ss", str(offset),
             "-i", str(source_path),
             "-vframes", "1",
-            "-q:v", "2",
+            # Poster-sized, not full-res: faster encode + smaller payload.
+            "-vf", "scale=640:-2",
+            "-q:v", "3",
             "-update", "1",
-            str(thumb_file),
+            str(tmp_file),
         ]
-        process_fb = await asyncio.create_subprocess_exec(
-            *cmd_fallback,
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *_cmd(time_offset),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr_fb = await process_fb.communicate()
-        if process_fb.returncode != 0:
-            raise RuntimeError(f"FFmpeg thumbnail generation failed: {stderr_fb.decode(errors='replace')}")
+        await process.communicate()
+
+        if process.returncode != 0 or not _is_ready_file(tmp_file):
+            # Retry at 0.0 seconds if video is shorter than time_offset
+            process_fb = await asyncio.create_subprocess_exec(
+                *_cmd(0.0),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr_fb = await process_fb.communicate()
+            if process_fb.returncode != 0 or not _is_ready_file(tmp_file):
+                raise RuntimeError(
+                    f"FFmpeg thumbnail generation failed: {stderr_fb.decode(errors='replace')}"
+                )
+        os.replace(tmp_file, thumb_file)
+    finally:
+        tmp_file.unlink(missing_ok=True)
 
     return str(thumb_file)
 

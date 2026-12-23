@@ -164,3 +164,16 @@ async def test_timeline(db_session, test_project):
     await db_session.commit()
     await db_session.refresh(tl)
     return tl
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Dispose the global engine so pooled aiosqlite threads cannot keep
+    the test process alive after the summary (outbox/dispatch paths use
+    database.async_session_maker directly, outside the per-test engine
+    fixture)."""
+    from app.core import database
+
+    try:
+        asyncio.run(database.engine.dispose())
+    except Exception:
+        pass

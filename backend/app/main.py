@@ -9,7 +9,6 @@ for _path in [str(_ROOT_DIR), str(_BACKEND_DIR)]:
 
 import hmac
 import time
-from collections import defaultdict, deque
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -45,12 +44,52 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         logger.warning("Autosave service failed to start: %s", exc)
 
+    # Restart recovery: requeue media left UPLOADED/PROCESSING by a previous
+    # process (and regenerate missing proxies/thumbnails) instead of leaving
+    # it stuck until delete + re-upload. Runs in the background so boot is
+    # not blocked; enqueue is deduplicated and analysis is idempotent.
+    recovery_task = None
+    if settings.MEDIA_RECOVERY_ON_STARTUP:
+        async def _recover_media() -> None:
+            try:
+                from app.core.recovery import FailureRecoveryManager
+                from app.services import media_pipeline
+
+                summary = await media_pipeline.recover_stuck_media()
+                if summary["scanned"] or summary["derivatives_queued"]:
+                    logger.info("startup media recovery: %s", summary)
+                cleaned = FailureRecoveryManager().cleanup_orphaned_temp_files()
+                if cleaned["removed_files"]:
+                    logger.info("startup temp cleanup: %s", cleaned)
+            except Exception as exc:
+                logger.warning("startup media recovery skipped: %s", exc)
+
+        import asyncio
+
+        recovery_task = asyncio.create_task(_recover_media())
+
     yield
+
+    if recovery_task is not None and not recovery_task.done():
+        recovery_task.cancel()
 
     # Shutdown autosave
     try:
         from app.services.autosave_service import get_autosave_service
         get_autosave_service().stop()
+    except Exception:
+        pass
+
+    # Release pooled DB/Redis connections: aiosqlite pool threads are
+    # non-daemon, so an undisposed engine keeps the process alive.
+    try:
+        from app.core import database
+        await database.engine.dispose()
+    except Exception:
+        pass
+    try:
+        from app.core.redis import close_redis
+        await close_redis()
     except Exception:
         pass
 
@@ -65,13 +104,15 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token"],
+    allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token", "Idempotency-Key"],
 )
 from app.core.security_headers import install_security
 install_security(app, environment=settings.ENVIRONMENT)
 
 _request_logger = StructuredLogger("api.request")
-_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+# Global limit is Redis-backed (shared across workers) via
+# app.core.rate_limit, with an in-process fallback while Redis is down.
+from app.core.rate_limit import shared_rate_limiter as _rate_limiter
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX = 240
 _CSRF_EXEMPT_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
@@ -168,17 +209,18 @@ async def _dispatch(request: Request, call_next, request_id: str):
     env = settings.ENVIRONMENT.strip().lower()
     if env not in {"test", "testing"} and request.url.path not in _PROBE_PATHS:
         client_ip = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        bucket = _rate_buckets[client_ip]
-        while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
-            bucket.popleft()
-        if len(bucket) >= _RATE_LIMIT_MAX:
+        retry_after = await _rate_limiter.check(
+            f"global|{client_ip}", _RATE_LIMIT_MAX, _RATE_WINDOW_SECONDS
+        )
+        if retry_after is not None:
             metrics.record_rate_limited()
             _request_logger.warning(
                 "rate limit exceeded", event="rate_limited",
                 method=request.method, path=request.url.path)
-            return _error_response(429, "Rate limit exceeded. Retry shortly.", request_id)
-        bucket.append(now)
+            return _error_response(
+                429, "Rate limit exceeded. Retry shortly.", request_id,
+                headers={"Retry-After": str(int(retry_after) + 1)},
+            )
 
     # Double-submit CSRF guard for browser cookie-authenticated state mutations
     if (
@@ -221,6 +263,7 @@ from app.api import plugins, motion_tracking
 from app.api import interchange, privacy
 from app.api import perception
 from app.api import auto_editor
+from app.api import integrations
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -275,6 +318,7 @@ app.include_router(interchange.router, prefix='/api/v1/interchange', tags=['Inte
 app.include_router(privacy.router, prefix='/api/v1/privacy', tags=['Privacy'])
 app.include_router(perception.router, prefix='/api/v1', tags=['Perception'])
 app.include_router(auto_editor.router, prefix='/api/v1', tags=['Auto Pro Editor'])
+app.include_router(integrations.router, prefix='/api/v1', tags=['Integrations'])
 
 @app.get("/")
 def root():

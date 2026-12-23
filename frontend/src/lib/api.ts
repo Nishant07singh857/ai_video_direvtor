@@ -815,14 +815,44 @@ export const speedRampApi = {
     }),
 };
 
-// Batch Export API (Phase 23)
+// Batch Export API (Phase 23) — async job: POST returns 202 + job_id,
+// poll GET /jobs/{id} until completed/failed.
+export interface BatchExportJob {
+  job_id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  total: number;
+  succeeded: number;
+  failed: number;
+  output_dir: string;
+  results: any[];
+  error?: string | null;
+  dispatch?: string;
+}
 export const batchExportApi = {
   getPresets: () => apiJson<{ presets: string[] }>('/api/v1/batch-export/presets'),
   start: (project_id: string, presets: string[], media_id?: string) =>
-    apiJson<{ total: number; succeeded: number; failed: number; output_dir: string; results: any[] }>(
-      '/api/v1/batch-export/start',
-      { method: 'POST', body: JSON.stringify({ project_id, presets, media_id }) }
-    ),
+    apiJson<BatchExportJob>('/api/v1/batch-export/start', {
+      method: 'POST',
+      body: JSON.stringify({ project_id, presets, media_id }),
+    }),
+  getJob: (job_id: string) =>
+    apiJson<BatchExportJob>(`/api/v1/batch-export/jobs/${job_id}`),
+  startAndWait: async (
+    project_id: string,
+    presets: string[],
+    media_id?: string,
+    pollMs = 2000,
+    timeoutMs = 30 * 60 * 1000,
+  ): Promise<BatchExportJob> => {
+    let job = await batchExportApi.start(project_id, presets, media_id);
+    const deadline = Date.now() + timeoutMs;
+    while (job.status === 'queued' || job.status === 'running') {
+      if (Date.now() > deadline) throw new Error('Batch export timed out');
+      await new Promise((r) => setTimeout(r, pollMs));
+      job = await batchExportApi.getJob(job.job_id);
+    }
+    return job;
+  },
 };
 
 // Chapters API (Phase 35)
@@ -1467,6 +1497,24 @@ export interface AutoEditorResult {
 }
 export function runAutoEditor(projectId: string, body: AutoEditorRequest) {
   return api.post<AutoEditorResult>(`/projects/${projectId}/auto-editor`, body);
+}
+
+// External-integration availability (honest status, no fake success).
+// GET /integrations/status -> per-integration status/detail/setup.
+export type IntegrationState =
+  | 'available' | 'disabled' | 'not_configured' | 'unavailable' | 'not_supported';
+export interface IntegrationEntry {
+  status: IntegrationState;
+  detail: string;
+  setup: string;
+  [key: string]: unknown;
+}
+export interface IntegrationsStatus {
+  integrations: Record<string, IntegrationEntry>;
+  note: string;
+}
+export function getIntegrationsStatus() {
+  return api.get<IntegrationsStatus>('/integrations/status');
 }
 export interface CatalogTemplate {
   slug: string;

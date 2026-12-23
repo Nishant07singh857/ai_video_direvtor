@@ -22,20 +22,20 @@ leaves two gaps this module closes without touching ``main.py``:
 Both middlewares are pure ASGI (not ``BaseHTTPMiddleware``) so streaming
 ``FileResponse`` media downloads are not buffered or broken.
 
-Honest limits: the rate limiter is process-local (like the existing one
-in ``main.py``).  With N uvicorn workers the effective limit is N x the
-configured value; a shared Redis-backed limiter is the production-grade
-follow-up.  ``X-Forwarded-For`` is NOT trusted by default (it is
-spoofable when the app is directly exposed); pass ``trust_proxy=True``
-only behind a proxy that strips/overwrites that header.
+Rate limiting is Redis-backed via ``app.core.rate_limit`` (one shared
+budget across workers, atomic Lua sliding window), degrading to a
+per-process limiter only while Redis is unreachable.  ``X-Forwarded-For``
+is NOT trusted by default (it is spoofable when the app is directly
+exposed); pass ``trust_proxy=True`` only behind a proxy that
+strips/overwrites that header.
 """
 
 from __future__ import annotations
 
 import json
-import time
-from collections import defaultdict, deque
 from typing import Any, Awaitable, Callable, MutableMapping, Optional
+
+from app.core.rate_limit import SlidingWindowRateLimiter, shared_rate_limiter
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -135,16 +135,12 @@ DEFAULT_AUTH_LIMITS: tuple[tuple[str, Optional[frozenset[str]], int, float], ...
     ("/api/v1/collaboration/review/", None, 20, 60.0),
 )
 
-_MAX_TRACKED_KEYS = 10_000
-
-
 class AuthRateLimitMiddleware:
     """Per-IP sliding-window limiter for credential-bearing endpoints.
 
-    Returns ``429`` with ``Retry-After`` once a bucket is full.  Memory
-    is bounded: expired timestamps are pruned on every hit and the key
-    table is capped (oldest keys evicted) so an IP-spoofing flood
-    cannot grow it without bound.
+    Returns ``429`` with ``Retry-After`` once a bucket is full.  Buckets
+    live in Redis (shared across workers) via ``SlidingWindowRateLimiter``,
+    with its bounded in-process fallback while Redis is unreachable.
     """
 
     def __init__(
@@ -154,13 +150,19 @@ class AuthRateLimitMiddleware:
         limits: tuple[tuple[str, Optional[frozenset[str]], int, float], ...]
         = DEFAULT_AUTH_LIMITS,
         trust_proxy: bool = False,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Optional[Callable[[], float]] = None,
+        limiter: Optional[SlidingWindowRateLimiter] = None,
     ) -> None:
         self.app = app
         self.limits = limits
         self.trust_proxy = trust_proxy
-        self._clock = clock
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        if limiter is not None:
+            self._limiter = limiter
+        elif clock is not None:
+            # Explicit clock (tests): dedicated limiter on that clock.
+            self._limiter = SlidingWindowRateLimiter(clock=clock, monotonic=clock)
+        else:
+            self._limiter = shared_rate_limiter
 
     def _client_ip(self, scope: Scope) -> str:
         if self.trust_proxy:
@@ -172,24 +174,6 @@ class AuthRateLimitMiddleware:
         client = scope.get("client")
         return str(client[0]) if client else "unknown"
 
-    def _check(self, key: str, limit: int, window: float) -> Optional[float]:
-        """Record a hit; return retry-after seconds if over the limit."""
-        now = self._clock()
-        if len(self._buckets) >= _MAX_TRACKED_KEYS and key not in self._buckets:
-            # Evict fully-expired buckets first, then oldest-inserted.
-            for stale in [k for k, b in self._buckets.items()
-                          if not b or now - b[-1] > window]:
-                del self._buckets[stale]
-            while len(self._buckets) >= _MAX_TRACKED_KEYS:
-                del self._buckets[next(iter(self._buckets))]
-        bucket = self._buckets[key]
-        while bucket and now - bucket[0] > window:
-            bucket.popleft()
-        if len(bucket) >= limit:
-            return max(1.0, window - (now - bucket[0]))
-        bucket.append(now)
-        return None
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
@@ -198,8 +182,8 @@ class AuthRateLimitMiddleware:
         method = str(scope.get("method") or "")
         for prefix, methods, limit, window in self.limits:
             if path.startswith(prefix) and (methods is None or method in methods):
-                retry_after = self._check(
-                    f"{prefix}|{self._client_ip(scope)}", limit, window
+                retry_after = await self._limiter.check(
+                    f"auth:{prefix}|{self._client_ip(scope)}", limit, window
                 )
                 if retry_after is not None:
                     body = json.dumps(
@@ -246,7 +230,12 @@ def validate_cors_origins(
     return origins
 
 
-def install_security(app: Any, *, environment: str = "development") -> None:
+def install_security(
+    app: Any,
+    *,
+    environment: str = "development",
+    limiter: Optional[SlidingWindowRateLimiter] = None,
+) -> None:
     """Install headers + auth rate limiting (the 1-line wiring for main.py).
 
     In production HSTS is forced (TLS is expected to terminate at the
@@ -256,7 +245,7 @@ def install_security(app: Any, *, environment: str = "development") -> None:
     """
     env = environment.strip().lower()
     if env not in {"test", "testing"}:
-        app.add_middleware(AuthRateLimitMiddleware)
+        app.add_middleware(AuthRateLimitMiddleware, limiter=limiter)
     app.add_middleware(
         SecurityHeadersMiddleware,
         force_hsts=env in {"production", "prod"},

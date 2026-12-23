@@ -3,15 +3,26 @@ merged into grounded, timestamped storyline evidence.
 
 Honesty / opt-in contract
 -------------------------
-* Nothing runs unless ``PERCEPTION_ENABLED=true`` (or detectors are
-  explicitly injected, which is how tests exercise this boundary).
+* Perception is ON by default (``PERCEPTION_ENABLED=true``) but only
+  ever runs on an explicit perception request, and only through a route
+  that is actually available: lightweight ONNX YOLO first (onnxruntime +
+  a local .onnx model; proven live 2026-12-23 at 0.10-0.27s/frame CPU,
+  no torch), ultralytics when installed, tesseract OCR by default.
+  ``PERCEPTION_ENABLED=false`` forces it off.  ``perception_status()``
+  reports exactly what is/isn't available and how to enable the rest.
 * Heavy deps (ultralytics/torch, paddleocr/paddlepaddle) are imported
   lazily inside the detector that needs them -- never at module import,
-  never at startup.  Model weights download only on the first explicit
-  perception run, which is exactly what enabling + running means.
-* If perception is disabled, or an enabled detector's package/binary is
-  missing, :class:`PerceptionUnavailable` is raised and the API returns
-  501 with an install hint.  Detections are never fabricated.
+  never at startup.  Model weights are never downloaded implicitly: the
+  ONNX route needs a local model file, ultralytics downloads on its
+  first explicit run (that is what choosing that backend means).
+* Graceful degradation: an unavailable kind is skipped with a clear
+  note when other requested kinds can run; :class:`PerceptionUnavailable`
+  (API 501) is raised only when perception is forced off or nothing
+  requested can run.  Detections are never fabricated.
+* Generic COCO labels can be renamed by the user
+  (``PERCEPTION_LABEL_MAP="teddy bear=Monto"``); the original label is
+  preserved in ``bbox.original_label``.  That is a declared rename, not
+  custom training -- the model still does not know who Monto is.
 * Transcript events reuse the existing faster-whisper transcription
   (``video_engine.audio.speech.transcribe_video``) and only when
   ``TRANSCRIPTION_ENABLED=true``; otherwise the run/summary says so.
@@ -48,8 +59,10 @@ from app.models.project import Project
 logger = logging.getLogger(__name__)
 
 INSTALL_HINT = (
-    "pip install -r backend/requirements-perception.txt and set "
-    "PERCEPTION_ENABLED=true (model weights download on first explicit run)"
+    "light route: pip install -r backend/requirements-perception.txt "
+    "(onnxruntime) + rakho ek YOLO .onnx model PERCEPTION_YOLO_ONNX_MODEL "
+    "path par (ya ./models/yolov8n.onnx); heavy route: ultralytics/torch. "
+    "PERCEPTION_ENABLED=false se perception band hota hai"
 )
 
 # Requested kind -> (stored kind, source).  "dialogue" is an alias for
@@ -82,6 +95,47 @@ class Detection:
     start_time: float = 0.0
     end_time: float = 0.0
     model_name: Optional[str] = None
+    # Set when PERCEPTION_LABEL_MAP renamed the generic COCO label
+    # (e.g. original "teddy bear" -> label "Monto"); persisted into
+    # bbox.original_label so the rename stays auditable.
+    original_label: Optional[str] = None
+
+
+# COCO 80 class names in YOLO order (the ONNX exports carry no names).
+COCO_LABELS = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
+    "truck", "boat", "traffic light", "fire hydrant", "stop sign",
+    "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep",
+    "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
+    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard",
+    "sports ball", "kite", "baseball bat", "baseball glove", "skateboard",
+    "surfboard", "tennis racket", "bottle", "wine glass", "cup", "fork",
+    "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv",
+    "laptop", "mouse", "remote", "keyboard", "cell phone", "microwave",
+    "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase",
+    "scissors", "teddy bear", "hair drier", "toothbrush",
+]
+
+
+def apply_label_map(
+    detections: Iterable[Detection], mapping: Optional[dict[str, str]] = None
+) -> list[Detection]:
+    """Rename generic labels per user mapping (declared rename, not training)."""
+    label_map = mapping if mapping is not None else settings.perception_label_map
+    out: list[Detection] = []
+    for det in detections:
+        mapped = label_map.get((det.label or "").strip().lower())
+        if mapped and mapped != det.label:
+            det = Detection(
+                label=mapped, text=det.text, confidence=det.confidence,
+                bbox=det.bbox, start_time=det.start_time,
+                end_time=det.end_time, model_name=det.model_name,
+                original_label=det.original_label or det.label,
+            )
+        out.append(det)
+    return out
 
 
 class ObjectDetector(Protocol):
@@ -224,6 +278,277 @@ class YoloDetector:
                     model_name=self.model_name,
                 ))
         return detections
+
+
+def onnx_model_candidates() -> list[Path]:
+    """Conventional local locations searched for a YOLO .onnx model."""
+    names = ("yolov8n.onnx", "yolov10n.onnx", "yolo11n.onnx", "yolo.onnx")
+    roots = [
+        Path.cwd() / "models",
+        Path(settings.MEDIA_STORAGE_ROOT) / "models",
+        Path.home() / ".cache" / "ai-video-director" / "models",
+    ]
+    return [root / name for root in roots for name in names]
+
+
+def resolve_onnx_model_path(explicit: Optional[str] = None) -> Optional[Path]:
+    """Configured ONNX model path if it exists, else first candidate found."""
+    configured = explicit if explicit is not None else settings.PERCEPTION_YOLO_ONNX_MODEL
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.is_file() else None
+    for candidate in onnx_model_candidates():
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _nms(boxes: Any, scores: Any, iou_threshold: float = 0.45) -> list[int]:
+    """Greedy NMS over xyxy boxes (numpy arrays); returns kept indices."""
+    import numpy as np
+
+    order = np.argsort(-scores)
+    keep: list[int] = []
+    while len(order):
+        i = int(order[0])
+        keep.append(i)
+        rest = order[1:]
+        if not len(rest):
+            break
+        a, b = boxes[i], boxes[rest]
+        xx1 = np.maximum(a[0], b[:, 0])
+        yy1 = np.maximum(a[1], b[:, 1])
+        xx2 = np.minimum(a[2], b[:, 2])
+        yy2 = np.minimum(a[3], b[:, 3])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        area_a = (a[2] - a[0]) * (a[3] - a[1])
+        area_b = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+        iou = inter / (area_a + area_b - inter + 1e-9)
+        order = rest[iou <= iou_threshold]
+    return keep
+
+
+def parse_yolo_onnx_output(
+    output: Any,
+    *,
+    scale: float,
+    pad_x: float,
+    pad_y: float,
+    orig_width: int,
+    orig_height: int,
+    confidence_threshold: float,
+    labels: Optional[Sequence[str]] = None,
+) -> list[tuple[str, float, dict]]:
+    """Parse a YOLO ONNX output tensor into (label, conf, normalized bbox).
+
+    Supports the two proven export shapes: YOLOv8/v11 ``[1, 84, 8400]``
+    (cx, cy, w, h + 80 class scores; NMS applied here) and YOLOv10
+    ``[1, 300, 6]`` (x1, y1, x2, y2, conf, class; NMS-free).  Coordinates
+    are letterbox-space pixels; ``scale``/``pad_*`` map them back to the
+    original frame, then normalize to 0..1.
+    """
+    import numpy as np
+
+    names = list(labels) if labels else COCO_LABELS
+    arr = np.asarray(output, dtype=np.float64)
+    raw: list[tuple[float, float, float, float, float, int]] = []
+    if arr.ndim == 3 and arr.shape[1] == 4 + len(names):
+        pred = arr[0].T  # [8400, 84]
+        class_scores = pred[:, 4:]
+        class_ids = np.argmax(class_scores, axis=1)
+        confs = np.max(class_scores, axis=1)
+        mask = confs >= confidence_threshold
+        pred, class_ids, confs = pred[mask], class_ids[mask], confs[mask]
+        if len(pred):
+            boxes = np.stack([
+                pred[:, 0] - pred[:, 2] / 2, pred[:, 1] - pred[:, 3] / 2,
+                pred[:, 0] + pred[:, 2] / 2, pred[:, 1] + pred[:, 3] / 2,
+            ], axis=1)
+            for idx in _nms(boxes, confs):
+                b = boxes[idx]
+                raw.append((b[0], b[1], b[2], b[3],
+                            float(confs[idx]), int(class_ids[idx])))
+    elif arr.ndim == 3 and arr.shape[2] == 6:
+        for row in arr[0]:
+            if float(row[4]) >= confidence_threshold:
+                raw.append((float(row[0]), float(row[1]), float(row[2]),
+                            float(row[3]), float(row[4]), int(row[5])))
+    else:
+        raise PerceptionUnavailable(
+            f"Unsupported YOLO ONNX output shape {arr.shape}; expected "
+            "YOLOv8/v11 [1,84,8400] or YOLOv10 [1,300,6] export"
+        )
+    out: list[tuple[str, float, dict]] = []
+    for x1, y1, x2, y2, conf, class_id in raw:
+        def norm_x(v: float) -> float:
+            return round(min(1.0, max(0.0, (v - pad_x) / scale / orig_width)), 4)
+
+        def norm_y(v: float) -> float:
+            return round(min(1.0, max(0.0, (v - pad_y) / scale / orig_height)), 4)
+
+        label = names[class_id] if 0 <= class_id < len(names) else str(class_id)
+        out.append((label, round(conf, 4), {
+            "x_min": norm_x(x1), "y_min": norm_y(y1),
+            "x_max": norm_x(x2), "y_max": norm_y(y2),
+        }))
+    return sorted(out, key=lambda d: -d[1])
+
+
+class OnnxYoloDetector:
+    """Lightweight YOLO via onnxruntime (no torch).
+
+    Proven live 2026-12-23: yolov8n/yolov10n ONNX on CPU detected the
+    cartoon characters at 0.65-0.87 confidence, 0.10-0.27s/frame.  The
+    model file is local-only (never downloaded implicitly); export one
+    with ultralytics once (``yolo export model=yolov8n.pt format=onnx``)
+    or place a trusted .onnx at PERCEPTION_YOLO_ONNX_MODEL.
+    """
+
+    def __init__(self, model_path: Optional[str] = None,
+                 confidence_threshold: Optional[float] = None):
+        self._explicit_path = model_path
+        self.confidence_threshold = (
+            settings.PERCEPTION_CONFIDENCE_THRESHOLD
+            if confidence_threshold is None else confidence_threshold
+        )
+        self._session = None
+        resolved = resolve_onnx_model_path(model_path)
+        self.model_name = resolved.name if resolved else "yolo-onnx (missing)"
+
+    @property
+    def model_path(self) -> Optional[Path]:
+        return resolve_onnx_model_path(self._explicit_path)
+
+    def ensure_available(self) -> None:
+        if not _module_available("onnxruntime"):
+            raise PerceptionUnavailable(
+                "onnxruntime is not installed; lightweight YOLO is "
+                f"unavailable. Install the optional stack: {INSTALL_HINT}"
+            )
+        if self.model_path is None:
+            raise PerceptionUnavailable(
+                "YOLO ONNX model file nahi mila (PERCEPTION_YOLO_ONNX_MODEL "
+                "set karo ya ./models/yolov8n.onnx rakho; model kabhi "
+                f"khud download nahi hota). {INSTALL_HINT}"
+            )
+
+    def _load(self):
+        self.ensure_available()
+        if self._session is None:
+            import onnxruntime as ort
+
+            self._session = ort.InferenceSession(
+                str(self.model_path), providers=["CPUExecutionProvider"])
+            self.model_name = self.model_path.name  # type: ignore[union-attr]
+        return self._session
+
+    def detect(self, frames: Sequence[SampledFrame]) -> list[Detection]:
+        if not frames:
+            return []
+        import numpy as np
+        from PIL import Image
+
+        session = self._load()
+        input_name = session.get_inputs()[0].name
+        interval = settings.PERCEPTION_SAMPLE_INTERVAL_SECONDS
+        detections: list[Detection] = []
+        for frame in frames:
+            with Image.open(frame.path) as image:
+                rgb = image.convert("RGB")
+            orig_w, orig_h = rgb.size
+            size = 640
+            scale = min(size / orig_w, size / orig_h)
+            new_w, new_h = int(orig_w * scale), int(orig_h * scale)
+            pad_x, pad_y = (size - new_w) // 2, (size - new_h) // 2
+            canvas = Image.new("RGB", (size, size), (114, 114, 114))
+            canvas.paste(rgb.resize((new_w, new_h)), (pad_x, pad_y))
+            tensor = (
+                np.asarray(canvas, dtype=np.float32) / 255.0
+            ).transpose(2, 0, 1)[None]
+            output = session.run(None, {input_name: tensor})[0]
+            for label, conf, bbox in parse_yolo_onnx_output(
+                output, scale=scale, pad_x=pad_x, pad_y=pad_y,
+                orig_width=orig_w, orig_height=orig_h,
+                confidence_threshold=self.confidence_threshold,
+            ):
+                detections.append(Detection(
+                    label=label, confidence=conf, bbox=bbox,
+                    start_time=frame.timestamp,
+                    end_time=frame.timestamp + interval,
+                    model_name=self.model_name,
+                ))
+        return detections
+
+
+def default_object_detector() -> ObjectDetector:
+    """Backend selection: auto = ONNX (light) first, ultralytics fallback."""
+    backend = (settings.PERCEPTION_YOLO_BACKEND or "auto").strip().lower()
+    if backend == "onnx":
+        return OnnxYoloDetector()
+    if backend == "ultralytics":
+        return YoloDetector()
+    onnx = OnnxYoloDetector()
+    if _module_available("onnxruntime") and onnx.model_path is not None:
+        return onnx
+    if _module_available("ultralytics"):
+        return YoloDetector()
+    return onnx  # ensure_available() gives the light-route hint
+
+
+def perception_status() -> dict:
+    """Clear, honest perception availability status (no model loading)."""
+    onnx_path = resolve_onnx_model_path()
+    ocr_engine = (settings.PERCEPTION_OCR_ENGINE or "tesseract").strip().lower()
+    ocr_available = {
+        "tesseract": _module_available("pytesseract") and bool(shutil.which("tesseract")),
+        "paddleocr": _module_available("paddleocr"),
+        "easyocr": _module_available("easyocr"),
+    }.get(ocr_engine, False)
+    yolo_available = bool(
+        (_module_available("onnxruntime") and onnx_path is not None)
+        or _module_available("ultralytics")
+    )
+    enabled = bool(settings.PERCEPTION_ENABLED)
+    notes: list[str] = []
+    if not enabled:
+        notes.append("perception band hai (PERCEPTION_ENABLED=false)")
+    elif not yolo_available:
+        notes.append(
+            "YOLO route available nahi hai: onnxruntime + local .onnx model "
+            "rakho (light) ya ultralytics install karo (heavy); tab tak "
+            "object_detection skip hoga, baki kinds chalenge")
+    if enabled and not ocr_available:
+        notes.append(
+            f"OCR ({ocr_engine}) available nahi hai; ocr_text skip hoga "
+            "(tesseract binary + pytesseract sabse halka route hai)")
+    if not settings.TRANSCRIPTION_ENABLED:
+        notes.append(
+            "transcript band hai (TRANSCRIPTION_ENABLED=false; Whisper "
+            f"model '{settings.TRANSCRIPTION_MODEL_SIZE}' pehle use par "
+            "download hoga)")
+    return {
+        "enabled": enabled,
+        "effective_available": bool(enabled and (yolo_available or ocr_available)),
+        "yolo": {
+            "backend": settings.PERCEPTION_YOLO_BACKEND,
+            "available": yolo_available,
+            "onnxruntime_installed": _module_available("onnxruntime"),
+            "onnx_model_path": str(onnx_path) if onnx_path else None,
+            "ultralytics_installed": _module_available("ultralytics"),
+        },
+        "ocr": {"engine": ocr_engine, "available": bool(ocr_available)},
+        "transcription": {
+            "enabled": bool(settings.TRANSCRIPTION_ENABLED),
+            "model_size": settings.TRANSCRIPTION_MODEL_SIZE,
+            "language": settings.TRANSCRIPTION_LANGUAGE or None,
+            "normalize_hindi_script": bool(
+                settings.TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT),
+            "faster_whisper_installed": _module_available("faster_whisper"),
+        },
+        "label_map": settings.perception_label_map,
+        "notes": notes,
+        "install_hint": INSTALL_HINT,
+    }
 
 
 def _polygon_bbox(points: Any) -> Optional[dict]:
@@ -445,7 +770,7 @@ def merge_detections(
             merged.append(Detection(
                 label=det.label, text=det.text, confidence=det.confidence,
                 bbox=det.bbox, start_time=det.start_time, end_time=det.end_time,
-                model_name=det.model_name,
+                model_name=det.model_name, original_label=det.original_label,
             ))
     return sorted(merged, key=lambda d: (d.start_time, d.label, d.text or ""))
 
@@ -521,13 +846,13 @@ class PerceptionService:
     def _require_enabled(self) -> None:
         if not self.is_enabled:
             raise PerceptionUnavailable(
-                "Perception is disabled (PERCEPTION_ENABLED=false). Enable "
-                f"it explicitly to run YOLO/OCR: {INSTALL_HINT}"
+                "Perception is disabled (PERCEPTION_ENABLED=false). "
+                f"PERCEPTION_ENABLED=true karo YOLO/OCR ke liye: {INSTALL_HINT}"
             )
 
     def _detector_for(self, kind: str):
         if kind == "object_detection":
-            return self.object_detector or YoloDetector()
+            return self.object_detector or default_object_detector()
         if kind == "ocr_text":
             return self.ocr_detector or default_ocr_detector()
         raise ValueError(kind)
@@ -559,17 +884,31 @@ class PerceptionService:
                 f"Media file not found in storage: {media.storage_key}"
             )
 
-        # Fail fast on missing optional deps before sampling any frames.
+        # Graceful per-kind availability: a kind whose optional deps are
+        # missing is skipped with a clear note when other requested kinds
+        # can run; only when nothing requested can run do we 501.
         detectors = {}
+        unavailable: dict[str, str] = {}
         for kind in requested:
             if kind in _VISUAL_KINDS:
                 detector = self._detector_for(kind)
                 ensure = getattr(detector, "ensure_available", None)
                 if callable(ensure):
-                    ensure()
+                    try:
+                        ensure()
+                    except PerceptionUnavailable as exc:
+                        unavailable[kind] = str(exc)
+                        continue
                 detectors[kind] = detector
-
-        visual = [k for k in requested if k in _VISUAL_KINDS]
+        visual = [k for k in requested if k in detectors]
+        can_transcribe = "transcript" in requested and (
+            self.transcriber is not None or settings.TRANSCRIPTION_ENABLED)
+        if unavailable and not visual and not can_transcribe:
+            raise PerceptionUnavailable(
+                "; ".join(f"{k}: {v}" for k, v in unavailable.items()))
+        for kind, reason in unavailable.items():
+            notes.append(f"{kind} skip hua (route available nahi): {reason}")
+            counts[kind] = 0
         detections_by_kind: dict[str, list[Detection]] = {}
         if visual:
             if (media.media_type and str(media.media_type.value) == "audio"):
@@ -625,6 +964,8 @@ class PerceptionService:
                 d for d in detections_by_kind.get(kind, [])
                 if d.confidence is None or d.confidence >= threshold
             ]
+            if kind == "object_detection":
+                dets = apply_label_map(dets)
             plan.append((kind, source, merge_detections(dets, gap_tolerance=gap)))
         if transcript_detections is not None:
             plan.append(("transcript", "whisper", transcript_detections))
@@ -643,6 +984,9 @@ class PerceptionService:
                 end = max(start, float(det.end_time))
                 if media.duration:
                     end = min(end, float(media.duration))
+                bbox = det.bbox
+                if det.original_label and det.original_label != det.label:
+                    bbox = {**(bbox or {}), "original_label": det.original_label}
                 db.add(PerceptionEvent(
                     project_id=project.id,
                     media_asset_id=media.id,
@@ -651,7 +995,7 @@ class PerceptionService:
                     label=(det.label or "")[:255],
                     text=det.text,
                     confidence=det.confidence,
-                    bbox=det.bbox,
+                    bbox=bbox,
                     start_time=round(start, 3),
                     end_time=round(end, 3),
                     source=source,
@@ -729,6 +1073,13 @@ class PerceptionService:
             except (TypeError, ValueError):
                 continue
             if text and end >= start >= 0:
+                from app.services.hindi_script import normalize_hindi_script
+
+                text = normalize_hindi_script(
+                    text,
+                    str(seg.get("language") or settings.TRANSCRIPTION_LANGUAGE or "") or None,
+                    enabled=settings.TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT,
+                )
                 label = str(seg.get("speaker_id") or seg.get("language") or "dialogue")
                 conf = seg.get("confidence")
                 out.append(Detection(
@@ -825,12 +1176,15 @@ async def build_perception_summary(db: AsyncSession, project_id: UUID) -> dict:
         })
     timeline.sort(key=lambda e: (e["start_time"], e["kind"], e["label"]))
 
+    status = perception_status()
     notes: list[str] = []
     if not settings.PERCEPTION_ENABLED:
         notes.append(
             "perception is disabled (PERCEPTION_ENABLED=false); stored "
             "events (if any) are shown, but no new YOLO/OCR run will start"
         )
+    else:
+        notes.extend(status["notes"])
     has_dialogue = any(e["kind"] in ("transcript", "dialogue") for e in timeline)
     if not has_dialogue and not settings.TRANSCRIPTION_ENABLED:
         notes.append(
@@ -887,6 +1241,7 @@ async def build_perception_summary(db: AsyncSession, project_id: UUID) -> dict:
     return {
         "project_id": str(project_id),
         "perception_enabled": bool(settings.PERCEPTION_ENABLED),
+        "perception_status": status,
         "transcription_enabled": bool(settings.TRANSCRIPTION_ENABLED),
         "event_count": len(timeline),
         "counts_by_kind": dict(Counter(e["kind"] for e in timeline)),
