@@ -32,6 +32,7 @@ async def get_redis() -> redis.Redis:
             socket_timeout=0.5,
         )
         _redis_loop = loop
+    assert _redis_client is not None
     return _redis_client
 
 

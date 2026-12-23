@@ -212,7 +212,9 @@ def test_compiler_rulebook_filters():
     assert "volume='if(lt(t,1),0.45" in graph                  # envelope
     assert "sidechaincompress" not in graph  # envelope = no double duck
     assert "sfx_audio" in graph                                # sfx stream
-    assert "fontsize='84*(0.6+0.4" in graph                    # text pop
+    # Text pop = alpha ramp at final size (animated fontsize expr
+    # segfaults ffmpeg 6.1 drawtext in CI).
+    assert "fontsize=84" in graph
     assert "alpha='if(lt(t,0.25)" in graph
 
 

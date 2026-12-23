@@ -1362,10 +1362,9 @@ class TimelineCompiler:
                     anim_dur = max(0.05, min(2.0, anim_dur))
                     alpha_param = (":alpha='if(lt(t," f"{start_time + anim_dur:g}"
                                    f"),(t-{start_time:g})/{anim_dur:g},1)'")
-                    if anim.get("type") == "pop":
-                        fontsize_expr = (
-                            f"'{font_size}*(0.6+0.4*min(1,"
-                            f"max(0,(t-{start_time:g})/{anim_dur:g})))'")
+                    # NOTE: animated fontsize expressions segfault
+                    # ffmpeg 6.1 drawtext (CI exit -11); pop is the
+                    # alpha ramp above at the final font size.
                 drawtext = (
                     f"drawtext={font_param}"
                     f":fontsize={fontsize_expr}"
