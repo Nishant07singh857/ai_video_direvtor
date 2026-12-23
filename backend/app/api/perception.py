@@ -25,6 +25,7 @@ from app.services.perception_service import (
     PerceptionUnavailable,
     build_perception_summary,
     get_perception_service,
+    perception_status,
     serialize_event,
 )
 
@@ -36,6 +37,14 @@ class PerceptionRunRequest(BaseModel):
     # Subset of object_detection / ocr_text / transcript (alias: dialogue).
     # Omitted = all three.
     kinds: Optional[list[str]] = Field(default=None)
+
+
+@router.get("/perception/status")
+async def perception_status_route(
+    current_user: User = Depends(get_current_user),
+):
+    """What perception routes are actually available + how to enable rest."""
+    return perception_status()
 
 
 @router.post("/projects/{project_id}/perception/run")

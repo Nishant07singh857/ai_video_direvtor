@@ -46,8 +46,12 @@ PARSER_SCOPE = (
     "LLM off: deterministic Hinglish/English parser samajhta hai duration, "
     "aspect (reel/youtube/square), mood, pace (tez/dheere), colour style, "
     "order cues (pehle/phir/aakhir me), quoted text/title, music mood, "
-    "captions, speed aur 3D keywords. Poori kahani ki samajh ke liye LLM "
-    "configure karo (LLM_ENABLED=true)."
+    "captions, speed aur 3D keywords. Storyline phir bhi content-aware "
+    "hai: perception detections/OCR/transcript segment ke hisaab se "
+    "hook/climax/order tay hota hai (evidence na ho to chronological). "
+    "Poori kahani ki samajh ke liye LLM configure karo "
+    "(LLM_ENABLED=true + LLM_API_URL + LLM_MODEL) ya HF model "
+    "(HF_MODEL_ID + HF_API_TOKEN)."
 )
 
 ASPECTS = {
@@ -258,10 +262,48 @@ def validate_llm_plan(plan: Any, asset_ids: set[str]) -> Optional[dict[str, Any]
     }
 
 
-async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
-    if not (settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL):
+async def _hf_plan(prompt: str, asset_ids: set[str]) -> Optional[dict]:
+    """Opt-in Hugging Face model planner (HF_MODEL_ID + HF_API_TOKEN).
+
+    Calls the HF router's OpenAI-compatible chat completions with the
+    configured model (e.g. Julmi45/AIVideoDirector-Model, a fine-tuned
+    Llama-3.1-8B GGUF).  Any failure returns None so the deterministic
+    content-aware parser takes over -- never a hard error, never a
+    fabricated plan.  The token comes from env/secret config only.
+    """
+    if not (settings.HF_MODEL_ID and settings.HF_API_TOKEN):
         return None
-    from app.services.swarm_orchestrator import call_llm
+    import json as _json
+
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+            resp = await client.post(
+                settings.HF_API_URL,
+                headers={"Authorization": f"Bearer {settings.HF_API_TOKEN}"},
+                json={
+                    "model": settings.HF_MODEL_ID,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                },
+            )
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"]
+        start, end = content.find("{"), content.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        return validate_llm_plan(_json.loads(content[start:end + 1]), asset_ids)
+    except Exception:
+        return None
+
+
+async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
+    llm_ready = bool(
+        settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL)
+    hf_ready = bool(settings.HF_MODEL_ID and settings.HF_API_TOKEN)
+    if not (llm_ready or hf_ready):
+        return None
     prompt = (
         "You are a pro video editor. User instruction (Hindi/Hinglish/English): "
         f"{instruction!r}\nAvailable assets (ONLY these ids may be used): {assets}\n"
@@ -271,11 +313,20 @@ async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
         "\"mood\":\"happy\",\"title\":null}. Hook first 3s strongest. "
         "Never invent assets or footage."
     )
-    try:
-        raw = await call_llm(prompt)
-    except Exception:
-        return None
-    return validate_llm_plan(raw, {a["id"] for a in assets})
+    asset_ids = {a["id"] for a in assets}
+    if llm_ready:
+        from app.services.swarm_orchestrator import call_llm
+
+        try:
+            raw = await call_llm(prompt)
+        except Exception:
+            raw = None
+        plan = validate_llm_plan(raw, asset_ids)
+        if plan is not None:
+            return plan
+    if hf_ready:
+        return await _hf_plan(prompt, asset_ids)
+    return None
 
 
 def blender_status() -> dict[str, Any]:
@@ -364,6 +415,57 @@ async def build_auto_edit(
         [a.original_filename.lower() for a in visual]
         + [t for v in labels_by_asset.values() for t in v]
         + [t.text.lower() for t in transcripts])
+    # Per-segment content evidence: perception events + transcript lines
+    # that actually overlap the segment's source window.  This is what
+    # makes storyline decisions content-aware even with the LLM off --
+    # hook/climax/order come from what is IN the footage, not position.
+    events_by_asset: dict[uuid.UUID, list[PerceptionEvent]] = {}
+    for e in events:
+        events_by_asset.setdefault(e.media_asset_id, []).append(e)
+    transcripts_by_asset: dict[uuid.UUID, list[TranscriptSegment]] = {}
+    for t in transcripts:
+        transcripts_by_asset.setdefault(t.media_asset_id, []).append(t)
+
+    def segment_evidence(asset_id: uuid.UUID, start: float, end: float) -> dict:
+        objects: list[str] = []
+        ocr: list[str] = []
+        dialogue: list[str] = []
+        max_conf = 0.0
+        subject_area = 0.0
+        for e in events_by_asset.get(asset_id, []):
+            if e.end_time < start or e.start_time > end:
+                continue
+            if e.kind == "object_detection" and e.label:
+                if e.label not in objects:
+                    objects.append(e.label)
+                max_conf = max(max_conf, float(e.confidence or 0.0))
+                bbox = e.bbox or {}
+                try:
+                    subject_area = max(subject_area, (
+                        float(bbox["x_max"]) - float(bbox["x_min"])) * (
+                        float(bbox["y_max"]) - float(bbox["y_min"])))
+                except (KeyError, TypeError, ValueError):
+                    pass
+            elif e.kind == "ocr_text" and e.text:
+                ocr.append(e.text)
+            elif e.kind in ("transcript", "dialogue") and e.text:
+                dialogue.append(e.text)
+        for t in transcripts_by_asset.get(asset_id, []):
+            if t.end_time >= start and t.start_time <= end and t.text:
+                if t.text not in dialogue:
+                    dialogue.append(t.text)
+        text = " ".join(objects + ocr + dialogue).lower()
+        # Richness: how much verified story material this segment carries.
+        richness = (
+            min(len(objects), 4) * 0.4
+            + (0.5 if ocr else 0.0)
+            + (0.5 if dialogue else 0.0)
+            + max_conf * 0.5
+            + min(subject_area, 0.6)
+        )
+        return {"objects": objects, "ocr": ocr, "dialogue": dialogue,
+                "text": text, "richness": round(richness, 3),
+                "max_confidence": round(max_conf, 3)}
 
     # Candidate segments: real shots when analysed, else whole asset.
     segments: list[dict[str, Any]] = []
@@ -377,6 +479,8 @@ async def build_auto_edit(
                     "source_end": float(s.end_time),
                     "confidence": float(s.confidence or 0.5),
                     "labels": " ".join(labels_by_asset.get(a.id, [])),
+                    "evidence": segment_evidence(
+                        a.id, float(s.start_time), float(s.end_time)),
                 })
         else:
             dur = float(a.duration or 5.0) if a.media_type == MediaType.VIDEO else 5.0
@@ -385,23 +489,64 @@ async def build_auto_edit(
                 "source_start": 0.0, "source_end": dur,
                 "confidence": 0.5,
                 "labels": " ".join(labels_by_asset.get(a.id, [])),
+                "evidence": segment_evidence(a.id, 0.0, dur),
             })
 
     def seg_score(seg: dict, beat: str = "") -> float:
-        score = seg["confidence"]
-        hay = f"{seg['asset'].original_filename.lower()} {seg['labels']}"
+        score = seg["confidence"] + seg["evidence"]["richness"] * 0.3
+        hay = (f"{seg['asset'].original_filename.lower()} {seg['labels']} "
+               f"{seg['evidence']['text']}")
         for canon in intent["requested_entities"]:
-            if _contains(beat, _ENTITY_WORDS[canon]) and _contains(hay, _ENTITY_WORDS[canon]):
-                score += 2.0
+            if _contains(beat, _ENTITY_WORDS[canon]):
+                if _contains(seg["evidence"]["text"], _ENTITY_WORDS[canon]):
+                    score += 2.5  # verified in this segment's footage
+                elif _contains(hay, _ENTITY_WORDS[canon]):
+                    score += 1.0  # only filename/asset-level evidence
         for word in re.findall(r"[a-z]{4,}", beat):
-            if word in hay:
-                score += 0.3
+            if word in seg["evidence"]["text"]:
+                score += 0.4
+            elif word in hay:
+                score += 0.2
         if seg["asset"].width and seg["asset"].height:
             want = intent["aspect_ratio"] or "9:16"
             w, h = ASPECTS[want]
             if (seg["asset"].width / seg["asset"].height - w / h) ** 2 < 0.05:
                 score += 0.2
         return score
+
+    def evidence_citation(seg: dict) -> str:
+        ev = seg["evidence"]
+        parts = []
+        if ev["objects"]:
+            parts.append("perception: " + ", ".join(ev["objects"][:4]))
+        if ev["ocr"]:
+            parts.append(f"OCR: {ev['ocr'][0][:40]!r}")
+        if ev["dialogue"]:
+            parts.append(f"dialogue: {ev['dialogue'][0][:40]!r}")
+        return "; ".join(parts)
+
+    has_evidence = any(
+        seg["evidence"]["objects"] or seg["evidence"]["ocr"]
+        or seg["evidence"]["dialogue"] for seg in segments)
+    content_awareness = {
+        "mode": ("content_aware" if has_evidence else
+                 "filename_and_position_only"),
+        "evidence_segments": sum(
+            1 for seg in segments if seg["evidence"]["text"]),
+        "objects_seen": sorted({
+            o for seg in segments for o in seg["evidence"]["objects"]}),
+        "ocr_lines": sum(len(seg["evidence"]["ocr"]) for seg in segments),
+        "dialogue_lines": sum(
+            len(seg["evidence"]["dialogue"]) for seg in segments),
+        "note": (
+            "Hook/climax/order perception+OCR+transcript evidence se tay "
+            "hua (LLM off par bhi)."
+            if has_evidence else
+            "Perception/transcript evidence nahi hai, isliye kram "
+            "chronological/positional hai. Content-aware storyline ke "
+            "liye perception chalao (POST /projects/{id}/perception/run) "
+            "aur transcription on karo."),
+    }
 
     total_source = sum(max(s["source_end"] - s["source_start"], 0.5) for s in segments)
     target = intent["duration_seconds"] or min(30.0, max(8.0, total_source))
@@ -444,23 +589,70 @@ async def build_auto_edit(
                 k = min((target + overlap) / total_source, 1.0 / speed)
             durations = [length * k for length in seg_lens]
         n = len(ordered)
+        # Content-aware roles when perception/transcript evidence exists:
+        # hook = strongest verified opening beat (moved first only when it
+        # clearly beats the chronological opener), climax = richest
+        # evidence segment in the latter half.  Without evidence this is
+        # honestly positional (first / 75% / last), as before.
+        hook_seg = None
+        if has_evidence and n > 2:
+            first_beat = (intent["beats"] or [instruction.lower()])[0]
+            hook_ranked = sorted(
+                ordered, key=lambda seg: seg_score(seg, first_beat),
+                reverse=True)
+            if (hook_ranked[0] is not ordered[0]
+                    and seg_score(hook_ranked[0], first_beat)
+                    > seg_score(ordered[0], first_beat) + 1.0):
+                hook_seg = hook_ranked[0]
+                ordered = [hook_seg] + [seg for seg in ordered
+                                         if seg is not hook_seg]
+                # Durations were computed per original position; recompute
+                # proportionally for the new order from segment lengths.
+                new_lens = [max(seg["source_end"] - seg["source_start"], 0.1)
+                            for seg in ordered]
+                if target >= effective_total:
+                    durations = [length / speed for length in new_lens]
+                else:
+                    scale = sum(durations) / sum(new_lens)
+                    durations = [length * scale for length in new_lens]
         climax_i = round(0.75 * (n - 1)) if n > 2 else -1
+        if has_evidence and n > 2:
+            latter = list(range(max(1, n // 2), n - 1)) or [climax_i]
+            climax_i = max(
+                latter,
+                key=lambda i: ordered[i]["evidence"]["richness"]
+                + seg_score(ordered[i], instruction.lower()) * 0.1)
         for i, (seg, dur) in enumerate(zip(ordered, durations)):
             role = ("hook" if i == 0 else
                     "resolution" if i == n - 1 else
                     "climax" if i == climax_i else "scene")
+            citation = evidence_citation(seg)
+            if role == "hook" and hook_seg is not None:
+                reason = (f"Content-aware hook: sabse strong verified moment "
+                          f"pehle rakha — {seg['asset'].original_filename}"
+                          + (f" ({citation})" if citation else ""))
+            elif role == "climax" and has_evidence:
+                reason = (f"Content-aware climax: sabse zyada story evidence "
+                          f"wala segment — {seg['asset'].original_filename}"
+                          + (f" ({citation})" if citation else ""))
+            else:
+                reason = (f"Long-form chronological storyline: clip {i + 1}/{n} "
+                           f"asli kram me — {seg['asset'].original_filename}"
+                           + (f" ({citation})" if citation else ""))
             plan_clips.append({
                 "asset": seg["asset"], "source_start": seg["source_start"],
                 "source_end": seg["source_end"], "duration": dur,
                 "role": role, "beat": None,
-                "reason": (f"Long-form chronological storyline: clip {i + 1}/{n} "
-                           f"asli kram me — {seg['asset'].original_filename}"),
+                "reason": reason,
                 "text_overlay": None,
             })
         decisions.append({"time": 0.0, "decision":
                           f"Long-form mode: {n} segment ek-ek baar, chronological "
-                          f"storyline kram me (asset order, phir shot start); "
-                          f"total footage {total_source:.0f}s, target {target:.0f}s"
+                          f"storyline kram me (asset order, phir shot start)"
+                          + ("; hook/climax content evidence se chuna"
+                             if has_evidence else
+                             "; evidence nahi hai isliye hook/climax positional hai")
+                          + f"; total footage {total_source:.0f}s, target {target:.0f}s"
                           + (" — poori footage full length" if target >= effective_total
                              else " — har segment proportionally scale kiya")})
     elif llm:
@@ -499,7 +691,9 @@ async def build_auto_edit(
                 "source_end": seg["source_end"], "duration": per_clip,
                 "role": role, "beat": beat,
                 "reason": (f"{'Sabse strong moment pehle (hook)' if i == 0 else 'Storyline beat ke hisaab se chuna'}: "
-                           f"{seg['asset'].original_filename}"),
+                           f"{seg['asset'].original_filename}"
+                           + (f" ({evidence_citation(seg)})"
+                              if evidence_citation(seg) else "")),
                 "text_overlay": None,
             })
 
@@ -657,40 +851,117 @@ async def build_auto_edit(
                                "fade_in": 0.1, "fade_out": 0.2,
                                **({"speed": speed} if speed != 1.0 else {})},
             })
+    music_info: dict[str, Any] = {"requested": bool(intent["music_requested"]),
+                                  "source": None}
     if audio_assets:
         m = audio_assets[0]
-        audio_clips.append({
-            "id": str(uuid.uuid4()), "type": "audio",
-            "source": {"media_asset_id": str(m.id), "storage_key": m.storage_key},
-            "source_start": 0.0, "source_end": round(total_duration, 3),
-            "source_duration": round(total_duration, 3),
-            "timeline_start": 0.0,
-            "timeline_duration": round(total_duration, 3),
-            "timeline_end": round(total_duration, 3),
-            "sequence_order": 99,
-            "properties": {"role": "background_music", "volume": 0.18,
-                           "fade_in": 0.5, "fade_out": 1.0},
-        })
+        # Loop a short uploaded track to fill the timeline (the render
+        # compiler rejects source ranges beyond the asset duration).
+        track_len = float(m.duration or total_duration)
+        cursor_music = 0.0
+        loop_i = 0
+        while cursor_music < total_duration - 0.01 and loop_i < 100:
+            seg_len = min(track_len, total_duration - cursor_music)
+            audio_clips.append({
+                "id": str(uuid.uuid4()), "type": "audio",
+                "source": {"media_asset_id": str(m.id),
+                           "storage_key": m.storage_key},
+                "source_start": 0.0, "source_end": round(seg_len, 3),
+                "source_duration": round(seg_len, 3),
+                "timeline_start": round(cursor_music, 3),
+                "timeline_duration": round(seg_len, 3),
+                "timeline_end": round(cursor_music + seg_len, 3),
+                "sequence_order": 99 + loop_i,
+                "properties": {"role": "background_music", "volume": 0.18,
+                               "fade_in": 0.5 if loop_i == 0 else 0.0,
+                               "fade_out": 1.0},
+            })
+            cursor_music += seg_len
+            loop_i += 1
+        music_info.update({"source": "uploaded", "filename": m.original_filename,
+                           "loops": loop_i})
         decisions.append({"time": 0.0, "decision":
                           f"Background music {m.original_filename} awaaz ke neeche "
-                          "duck karke lagaya (volume 0.18)"})
+                          "duck karke lagaya (volume 0.18)"
+                          + (f", {loop_i} baar loop karke" if loop_i > 1 else "")})
     elif intent["music_requested"]:
-        warnings.append("music manga gaya par koi audio file upload nahi hai; "
-                        "music file daalo to lag jayega (fake music nahi lagaya)")
+        # Built-in royalty-free synthesized bed (generated tones, clearly
+        # labelled) so a music request works without an upload.
+        try:
+            from app.services.music_bed_service import ensure_music_bed_asset
+
+            bed = await ensure_music_bed_asset(
+                db, project_id=project.id,
+                mood=intent["music_mood"] or intent["mood"],
+                duration_seconds=total_duration)
+            audio_clips.append({
+                "id": str(uuid.uuid4()), "type": "audio",
+                "source": {"media_asset_id": str(bed.id),
+                           "storage_key": bed.storage_key},
+                "source_start": 0.0,
+                "source_end": round(total_duration, 3),
+                "source_duration": round(total_duration, 3),
+                "timeline_start": 0.0,
+                "timeline_duration": round(total_duration, 3),
+                "timeline_end": round(total_duration, 3),
+                "sequence_order": 99,
+                "properties": {"role": "background_music", "volume": 0.18,
+                               "fade_in": 0.5, "fade_out": 1.0,
+                               "synthesized": True,
+                               "music_bed_mood": intent["music_mood"] or intent["mood"]},
+            })
+            music_info.update({
+                "source": "synthesized_bed",
+                "mood": intent["music_mood"] or intent["mood"] or "happy",
+                "filename": bed.original_filename,
+                "synthesized": True, "royalty_free": True,
+            })
+            decisions.append({"time": 0.0, "decision":
+                              "Music upload nahi tha, isliye built-in "
+                              "royalty-free synthesized music bed lagaya "
+                              f"({music_info['mood']} mood, generated tones — "
+                              "asal gaana nahi hai; apna music upload karoge "
+                              "to wo lagega), awaaz ke neeche volume 0.18"})
+        except Exception as exc:
+            warnings.append(
+                "music manga gaya par koi audio file upload nahi hai aur "
+                f"synthesized bed bhi nahi ban paya ({exc}); music file "
+                "upload karo to lag jayega")
     if audio_clips:
         tracks.append({"id": "audio-1", "type": "audio", "track_index": 1,
                        "clips": audio_clips})
 
     missing: list[dict[str, Any]] = []
+    generic_labels = sorted({
+        o for seg in segments for o in seg["evidence"]["objects"]})
     for canon in intent["requested_entities"]:
         if not _contains(evidence_text, _ENTITY_WORDS[canon]):
+            guidance = (
+                f"'{canon}' saaf dikhai/sunai dene wala 3-5 second ka shot "
+                "upload karo (subject frame me bada aur roshni me ho), phir "
+                "perception chalakar dobara Video Banao dabao — shot apne "
+                "aap sahi beat par lag jayega.")
+            if not has_evidence:
+                guidance += (
+                    " Abhi perception/transcript evidence hi nahi hai: pehle "
+                    "POST /projects/{id}/perception/run chalao (YOLO ONNX "
+                    "route) aur TRANSCRIPTION_ENABLED=true karo, ho sakta "
+                    "hai shot pehle se footage me ho.")
+            elif generic_labels:
+                guidance += (
+                    f" Perception ko generic label mile hain {generic_labels} "
+                    "— agar inme se koi asal me "
+                    f"'{canon}' hai to PERCEPTION_LABEL_MAP me map karo, "
+                    f'jaise PERCEPTION_LABEL_MAP="{generic_labels[0]}={canon.title()}" '
+                    "(ye tumhara declared rename hai, custom training nahi).")
             missing.append({
                 "requested": canon,
                 "status": "not_verified_in_assets",
                 "note": (f"'{canon}' instruction me manga gaya par upload assets me "
                          "verify nahi hua (perception/OCR/transcript/filename me "
-                         "nahi mila). Shot invent nahi kiya; aisa shot hai to "
-                         "upload karo ya perception chalao."),
+                         "nahi mila). Shot invent nahi kiya."),
+                "guidance": guidance,
+                "suggested_shot": f"{canon} ka 3-5s clear shot",
             })
     decisions.extend([
         {"time": 0.0, "decision": f"Size {aspect} ({width}x{height}) rakha"},
@@ -722,6 +993,8 @@ async def build_auto_edit(
             "target_seconds": target,
             "total_source_seconds": round(total_source, 3),
             "decisions": decisions, "missing_requests": missing,
+            "content_awareness": content_awareness,
+            "music": music_info,
         }},
     }
     if grade:
@@ -748,6 +1021,10 @@ async def build_auto_edit(
         "version_number": version,
         "mode": mode,
         "parser_scope": None if llm else PARSER_SCOPE,
+        "llm": settings.llm_config_status(),
+        "hf_model": settings.hf_config_status(),
+        "content_awareness": content_awareness,
+        "music": music_info,
         "intent": intent,
         "aspect_ratio": aspect,
         "duration_seconds": round(total_duration, 3),

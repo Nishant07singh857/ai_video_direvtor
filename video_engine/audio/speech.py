@@ -1,8 +1,40 @@
 import os
 from abc import ABC, abstractmethod
+from typing import Optional
 
 def _transcription_enabled() -> bool:
     return os.getenv('TRANSCRIPTION_ENABLED','false').strip().lower() in ('1','true','yes','on')
+
+def _transcription_model_size(default: str = "small") -> str:
+    """Configured Whisper model size/path (TRANSCRIPTION_MODEL_SIZE).
+
+    Default "small": live evidence 2026-12-23 showed tiny Hindi garbled
+    and base Hindi in Urdu script; small/medium is the usable Hindi
+    range.  A local model directory path is accepted as-is.
+    """
+    return os.getenv('TRANSCRIPTION_MODEL_SIZE', '').strip() or default
+
+
+def _transcription_language() -> Optional[str]:
+    return os.getenv('TRANSCRIPTION_LANGUAGE', '').strip() or None
+
+
+def _normalize_segment_text(text: str, language: Optional[str] = None) -> str:
+    """Urdu-script Hindi -> Devanagari (opt-out env), else unchanged."""
+    if os.getenv('TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT', 'true').strip().lower() in ('0', 'false', 'no', 'off'):
+        return text
+    try:
+        from video_engine.audio.hindi_script import normalize_hindi_script
+    except ImportError:  # standalone file load without package context
+        import importlib.util
+        from pathlib import Path
+        path = Path(__file__).resolve().parent / "hindi_script.py"
+        spec = importlib.util.spec_from_file_location("hindi_script", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        normalize_hindi_script = mod.normalize_hindi_script
+    return normalize_hindi_script(text, language or _transcription_language())
+
 
 def _transcription_timeout() -> float:
     try:
@@ -90,7 +122,7 @@ class SpeechAnalyzer(ABC):
 @dataclass
 class WhisperConfig:
     """Configuration for Whisper-based speech recognition."""
-    model_size: str = "base"  # tiny, base, small, medium, large
+    model_size: str = "small"  # tiny, base, small, medium, large (Hindi: small+)
     device: str = "cpu"  # cpu, cuda
     compute_type: str = "float32"  # float32, float16, int8
     language: Optional[str] = None
@@ -112,7 +144,9 @@ class WhisperSpeechAnalyzer:
     """
     
     def __init__(self, config: Optional[dict] = None):
-        config = config or {}
+        config = dict(config or {})
+        config.setdefault("model_size", _transcription_model_size())
+        config.setdefault("language", _transcription_language())
         self.config = WhisperConfig(**config)
         self._model = None
         self._analyzer_name = f"Whisper ({self.config.model_size})"
@@ -235,7 +269,7 @@ class WhisperSpeechAnalyzer:
                 segments.append({
                     "start_time": segment["start"],
                     "end_time": segment["end"],
-                    "text": segment["text"].strip(),
+                    "text": _normalize_segment_text(segment["text"].strip(), result.get("language")),
                     "confidence": segment.get("avg_logprob", 0.0),
                     "speaker_id": None,
                     "words": segment.get("words", []),
@@ -390,7 +424,9 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
     """faster-whisper speech analyzer using CTranslate2."""
 
     def __init__(self, config: Optional[dict] = None):
-        config = config or {}
+        config = dict(config or {})
+        config.setdefault("model_size", _transcription_model_size())
+        config.setdefault("language", _transcription_language())
         self.config = WhisperConfig(**config)
         self._model = None
         self._analyzer_name = f"Faster-Whisper ({self.config.model_size})"
@@ -473,7 +509,7 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
                 segments.append({
                     "start_time": seg.start,
                     "end_time": seg.end,
-                    "text": seg.text.strip(),
+                    "text": _normalize_segment_text(seg.text.strip(), info.language),
                     "confidence": getattr(seg, "avg_logprob", 0.0),
                     "speaker_id": None,
                     "words": words,
@@ -583,7 +619,7 @@ async def transcribe_video(
     video_path: str,
     srt_output_path: Optional[str] = None,
     language: Optional[str] = None,
-    model_size: str = "base",
+    model_size: Optional[str] = None,
 ) -> dict:
     """Extract audio from *video_path* with FFmpeg then transcribe with Whisper.
 
@@ -617,6 +653,8 @@ async def transcribe_video(
     # ------------------------------------------------------------------
     # 1. Extract audio track to a temporary WAV file using FFmpeg
     # ------------------------------------------------------------------
+    model_size = model_size or _transcription_model_size()
+    language = language or _transcription_language()
     if not _transcription_enabled() and not _os.path.isdir(str(model_size)):
         return {"segments": [], "language": None, "srt_path": None,
                 "status": "unavailable",
@@ -687,7 +725,7 @@ async def transcribe_video(
                 segments_out.append({
                     "start": seg.start,
                     "end": seg.end,
-                    "text": seg.text.strip(),
+                    "text": _normalize_segment_text(seg.text.strip(), info.language),
                     "words": words,
                 })
             return {"segments": segments_out, "language": info.language, "backend": "faster-whisper"}
@@ -709,7 +747,7 @@ async def transcribe_video(
                 segments_out.append({
                     "start": seg["start"],
                     "end": seg["end"],
-                    "text": seg["text"].strip(),
+                    "text": _normalize_segment_text(seg["text"].strip(), result.get("language")),
                     "words": words,
                 })
             return {
