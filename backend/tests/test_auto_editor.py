@@ -224,3 +224,112 @@ def test_compiler_3d_effects_and_transitions():
         {"effects": [{"type": "PARALLAX_3D"}, {"type": "PERSPECTIVE_TILT"}]})
     assert any("perspective" in f and "crop" in f for f in filters)
     assert any(f.startswith("perspective") for f in filters)
+
+
+@pytest.mark.asyncio
+async def test_long_form_uses_all_footage_chronological_with_warning(
+        client, auth_headers, db_session, test_project):
+    # 10 assets x 20s = 200s footage, 600s (10 minute) target: every
+    # segment once, chronological, full length, honest shortfall warning.
+    assets = [await _asset(db_session, test_project, f"clip-{i:02d}.mp4",
+                           duration=20.0) for i in range(10)]
+    resp = await client.post(
+        f"/api/v1/projects/{test_project.id}/auto-editor",
+        headers=auth_headers,
+        json={"instruction": "10 minute ki proper kahani wali video banao",
+              "media_asset_ids": [str(a.id) for a in assets],
+              "render": "none"})
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    clips = data["timeline"]["tracks"][0]["clips"]
+    assert len(clips) == 10
+    assert [c["source"]["media_asset_id"] for c in clips] == \
+        [str(a.id) for a in assets]  # chronological, no repeats
+    assert all(abs(c["timeline_duration"] - 20.0) < 0.01 for c in clips)
+    # 200s minus 9 x 0.5s transition overlap.
+    assert abs(data["duration_seconds"] - 195.5) < 0.6
+    assert clips[0]["properties"]["role"] == "hook"
+    assert clips[-1]["properties"]["role"] == "resolution"
+    assert any(c["properties"]["role"] == "climax" for c in clips)
+    assert any("Footage kam hai" in w and "400s kam" in w
+               for w in data["warnings"]), data["warnings"]
+    assert any("Footage kam hai" in e for e in data["explanations"])
+    assert any("Long-form" in e and "chronological" in e
+               for e in data["explanations"])
+
+
+@pytest.mark.asyncio
+async def test_long_form_proportional_scale_hits_target(
+        client, auth_headers, db_session, test_project):
+    assets = [await _asset(db_session, test_project, f"scene-{i:02d}.mp4",
+                           duration=20.0) for i in range(10)]
+    resp = await client.post(
+        f"/api/v1/projects/{test_project.id}/auto-editor",
+        headers=auth_headers,
+        json={"instruction": "150 second ki video, saari footage kram se",
+              "media_asset_ids": [str(a.id) for a in assets],
+              "render": "none"})
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    clips = data["timeline"]["tracks"][0]["clips"]
+    assert len(clips) == 10
+    assert abs(data["duration_seconds"] - 150.0) < 1.0
+    assert not any("Footage kam hai" in w for w in data["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_slow_motion_speed_written_to_clip_properties(
+        client, auth_headers, db_session, test_project):
+    asset = await _asset(db_session, test_project, "slow.mp4", duration=20.0)
+    resp = await client.post(
+        f"/api/v1/projects/{test_project.id}/auto-editor",
+        headers=auth_headers,
+        json={"instruction": "slow motion me 10 second ki video",
+              "media_asset_ids": [str(asset.id)], "render": "none"})
+    assert resp.status_code == 201, resp.text
+    clips = resp.json()["timeline"]["tracks"][0]["clips"]
+    assert clips and all(c["properties"].get("speed") == 0.5 for c in clips)
+    # Source span stays the real footage span (not inflated to timeline).
+    for c in clips:
+        assert abs(c["source_duration"]
+                   - (c["source_end"] - c["source_start"])) < 0.01
+        assert c["timeline_duration"] > c["source_duration"]
+
+
+def test_compiler_honours_speed_property_setpts_and_atempo():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from video_engine.rendering.timeline_to_ffmpeg import (
+        ResolvedClip, TimelineCompiler,
+    )
+    # Speed only in properties, durations equal: compiler must still
+    # slow video (setpts=2*PTS) and audio (atempo=0.5).
+    video = ResolvedClip(
+        clip_id="v1", track_type="video", source_path="in.mp4",
+        source_start=0, source_end=10, source_duration=10,
+        timeline_start=0, timeline_end=10, timeline_duration=10,
+        sequence_order=0, properties={"speed": 0.5})
+    audio = ResolvedClip(
+        clip_id="a1", track_type="audio", source_path="in.mp4",
+        source_start=0, source_end=10, source_duration=10,
+        timeline_start=0, timeline_end=10, timeline_duration=10,
+        sequence_order=0, properties={"speed": 0.5, "role": "primary"},
+        track_index=1)
+    result = TimelineCompiler().compile(
+        {"total_duration": 10}, [video, audio],
+        {"width": 160, "height": 90, "fps": 24})
+    graph = result.ffmpeg_inputs.filter_complex
+    assert "setpts=2*PTS" in graph
+    assert "atempo=0.5" in graph
+    # Auto-editor shape (speed + matching durations) must not double-apply.
+    video2 = ResolvedClip(
+        clip_id="v2", track_type="video", source_path="in.mp4",
+        source_start=0, source_end=5, source_duration=5,
+        timeline_start=0, timeline_end=10, timeline_duration=10,
+        sequence_order=0, properties={"speed": 0.5})
+    result2 = TimelineCompiler().compile(
+        {"total_duration": 10}, [video2],
+        {"width": 160, "height": 90, "fps": 24})
+    graph2 = result2.ffmpeg_inputs.filter_complex
+    assert "setpts=2*PTS" in graph2 and "setpts=4*PTS" not in graph2

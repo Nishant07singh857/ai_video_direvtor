@@ -36,7 +36,7 @@ router = APIRouter()
 class AutoEditorRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=2000)
     media_asset_ids: Optional[List[uuid.UUID]] = Field(default=None, max_length=100)
-    duration_seconds: Optional[float] = Field(default=None, gt=0, le=600)
+    duration_seconds: Optional[float] = Field(default=None, gt=0, le=3600)
     aspect_ratio: Optional[str] = None
     template_slug: Optional[str] = None
     render: str = Field(default="preview", pattern="^(preview|export|none)$")
