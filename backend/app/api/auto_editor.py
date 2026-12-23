@@ -47,11 +47,22 @@ async def auto_editor_capabilities(
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     llm = bool(settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL)
+    hf = bool(settings.HF_MODEL_ID and settings.HF_API_TOKEN)
+    from app.services.music_bed_service import list_music_beds
+    from app.services.perception_service import perception_status
+
     return {
-        "instruction_mode": "llm_planner" if llm else "deterministic_parser",
-        "parser_scope": None if llm else PARSER_SCOPE,
+        "instruction_mode": ("llm_planner" if llm else
+                             "hf_model_planner" if hf else
+                             "deterministic_parser"),
+        "parser_scope": None if (llm or hf) else PARSER_SCOPE,
+        "llm": settings.llm_config_status(),
+        "hf_model": settings.hf_config_status(),
         "perception_enabled": bool(settings.PERCEPTION_ENABLED),
+        "perception": perception_status(),
         "transcription_enabled": bool(settings.TRANSCRIPTION_ENABLED),
+        "music_beds": list_music_beds(),
+        "music_bed_enabled": bool(settings.MUSIC_BED_ENABLED),
         "template_catalog_count": catalog_count(),
         "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
                             "cube_flip", "page_turn", "perspective_zoom",

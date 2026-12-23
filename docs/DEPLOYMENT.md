@@ -59,11 +59,11 @@ until you add them to the compose `environment:` lists (see §4).
 | `LLM_MODEL` | *(empty)* | Exact provider model id. |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM HTTP timeout. (`.env.example` comments mention 30 as an example override; code default is 60.) |
 | `ALLOW_MOCK_AI` | `false` | Allows mock AI responses where implemented. Keep `false` in production — honesty rule: no fabricated AI output. |
-| `TRANSCRIPTION_ENABLED` | `false` in code | Opt-in faster-whisper; first use downloads `base` model (~145 MB) to `HF_HOME`. **Prod compose defaults it to `true`** (`${TRANSCRIPTION_ENABLED:-true}`) — set `TRANSCRIPTION_ENABLED=false` explicitly if you do not want that. |
+| `TRANSCRIPTION_ENABLED` | `false` in code | Opt-in faster-whisper; first use downloads the `TRANSCRIPTION_MODEL_SIZE` model (default `small`, ~244 MB; Hindi-usable — tiny garbled, base Urdu-script auto-normalized to Devanagari) to `HF_HOME`. Also `TRANSCRIPTION_LANGUAGE`, `TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT`. **Prod compose defaults it to `true`** — set `false` explicitly if you do not want that. |
 | `TRANSCRIPTION_TIMEOUT_SECONDS` | `600` | Transcription job timeout. |
-| `PERCEPTION_ENABLED` | `false` | Opt-in YOLO+OCR storyline perception; also needs `pip install -r backend/requirements-perception.txt` (not in the prod image) — enabling the flag alone returns honest `501`. Not in `.env.example`, not forwarded by prod compose. |
+| `PERCEPTION_ENABLED` | `true` | YOLO+OCR storyline perception ON by default, graceful when routes are missing (per-kind skip notes; `501` only when nothing requested can run; `GET /perception/status` explains). Light route: `onnxruntime` + local YOLO `.onnx` (`PERCEPTION_YOLO_ONNX_MODEL`, never auto-downloaded) via `backend/requirements-perception.txt` (not in the prod image). `PERCEPTION_LABEL_MAP="teddy bear=Monto"` renames generic COCO labels. See `docs/PERCEPTION_STORYLINE_MUSIC.md`. Prod compose still defaults it `false` — flip there to enable in prod. |
 | `PERCEPTION_YOLO_MODEL` | `yolo11n.pt` | Weights identifier; downloads on first explicit perception run. |
-| `PERCEPTION_OCR_ENGINE` | `paddleocr` | `paddleocr` \| `easyocr` \| `tesseract` (needs tesseract binary + pytesseract). |
+| `PERCEPTION_OCR_ENGINE` | `tesseract` | `tesseract` (light; binary + pytesseract) \| `paddleocr` \| `easyocr` (heavy). Also `PERCEPTION_YOLO_BACKEND=auto\|onnx\|ultralytics`, `HF_MODEL_ID`/`HF_API_TOKEN` (opt-in HF planner), `MUSIC_BED_ENABLED` (synthesized beds). |
 | `PERCEPTION_SAMPLE_INTERVAL_SECONDS` | `2.0` | Frame sampling interval. |
 | `PERCEPTION_CONFIDENCE_THRESHOLD` | `0.25` | Detection confidence floor. |
 | `PERCEPTION_MAX_FRAMES` | `300` | Hard cap on sampled frames per run. |
@@ -82,8 +82,7 @@ until you add them to the compose `environment:` lists (see §4).
 
 `.env.example` (repo root) is the template for prod compose; `backend/.env.example`
 and `docker/.env.example` cover local/dev-compose runs. Never commit a filled
-`.env`. Note `.env.example` does not list the `PERCEPTION_*` variables (§2.1)
-even though config supports them.
+`.env`. `.env.example` lists the `PERCEPTION_*`, `HF_*` and music-bed variables (§2.1).
 
 ## 3. Production deploy (Compose)
 

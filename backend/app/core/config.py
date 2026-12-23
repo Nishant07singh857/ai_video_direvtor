@@ -89,24 +89,60 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_ENABLED: bool = False
     ALLOW_MOCK_AI: bool = False
+    # Optional Hugging Face model route for the LLM planner (e.g. the
+    # fine-tuned GGUF Julmi45/AIVideoDirector-Model).  Opt-in only: set
+    # HF_MODEL_ID + HF_API_TOKEN (env/secret store, never hardcode) to let
+    # the auto-editor planner call the HF router; unset = deterministic
+    # parser / configured LLM only.  The token is never logged or echoed.
+    HF_MODEL_ID: str = ""
+    HF_API_TOKEN: Optional[str] = None
+    HF_API_URL: str = "https://router.huggingface.co/v1/chat/completions"
     # Speech-to-text is opt-in: enabling downloads the faster-whisper model
-    # on first use (~145MB for base) into the HF cache. Never implicit.
+    # on first use into the HF cache. Never implicit.
     TRANSCRIPTION_ENABLED: bool = False
     TRANSCRIPTION_TIMEOUT_SECONDS: float = 600.0
+    # Model size: tiny/base Hindi is poor (live evidence 2026-12-23: tiny
+    # garbled romanized, base right words in Urdu script).  "small"
+    # (~244MB) is the Hindi-usable default; "medium" is better still on a
+    # disk-rich machine, "base"/"tiny" only for English/quick drafts.  A
+    # local model directory path is also accepted.
+    TRANSCRIPTION_MODEL_SIZE: str = "small"
+    # Optional forced language (e.g. "hi"); empty = Whisper auto-detect.
+    TRANSCRIPTION_LANGUAGE: str = ""
+    # Convert Urdu-script Hindi transcript output to Devanagari.
+    TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT: bool = True
 
-    # Perception (YOLO object detection + OCR) is opt-in and heavy: enabling
-    # it and explicitly running perception downloads the YOLO weights on
-    # first use.  Optional deps live in requirements-perception.txt, never
-    # in core requirements.  When disabled (or deps missing) the API
-    # returns an honest 501 instead of fabricating detections.
-    PERCEPTION_ENABLED: bool = False
+    # Perception (YOLO object detection + OCR).  ON by default in "auto"
+    # spirit: a run uses the lightweight ONNX YOLO route when
+    # onnxruntime + a local .onnx model are present (proven live
+    # 2026-12-23, 0.10-0.27s/frame CPU, no torch), else ultralytics when
+    # installed, else it degrades gracefully -- per-kind skip notes, and
+    # an honest 501 only when nothing requested can run.  Nothing is
+    # downloaded implicitly; set PERCEPTION_ENABLED=false to force off.
+    # Optional deps live in requirements-perception.txt, never in core.
+    PERCEPTION_ENABLED: bool = True
+    # auto = ONNX first, ultralytics fallback | onnx | ultralytics
+    PERCEPTION_YOLO_BACKEND: Literal["auto", "onnx", "ultralytics"] = "auto"
     PERCEPTION_YOLO_MODEL: str = "yolo11n.pt"
-    # paddleocr (primary, heavy) | easyocr | tesseract (light, needs the
-    # tesseract binary + pytesseract)
-    PERCEPTION_OCR_ENGINE: Literal["paddleocr", "easyocr", "tesseract"] = "paddleocr"
+    # Path to a local YOLO .onnx export (yolov8n/yolov10n/yolo11n).
+    # Empty = search conventional locations (./models/, media root,
+    # ~/.cache/ai-video-director/).  Never auto-downloaded.
+    PERCEPTION_YOLO_ONNX_MODEL: str = ""
+    # tesseract (light default: binary + pytesseract, eng+hin proven) |
+    # paddleocr (heavy) | easyocr (heavy)
+    PERCEPTION_OCR_ENGINE: Literal["paddleocr", "easyocr", "tesseract"] = "tesseract"
     PERCEPTION_SAMPLE_INTERVAL_SECONDS: float = 2.0
     PERCEPTION_CONFIDENCE_THRESHOLD: float = 0.25
     PERCEPTION_MAX_FRAMES: int = 300
+    # Custom class label mapping for generic COCO detections, e.g.
+    # PERCEPTION_LABEL_MAP="teddy bear=Monto,person=Anchor".  This is a
+    # user-declared rename, NOT custom training: every "teddy bear" box
+    # becomes "Monto" (original label kept in bbox.original_label).
+    PERCEPTION_LABEL_MAP: str = ""
+
+    # Built-in royalty-free synthesized music beds for the auto-editor
+    # (generated tones, labelled synthesized).  Uploaded music wins.
+    MUSIC_BED_ENABLED: bool = True
 
     # Queue/render behaviour.
     RENDER_SYNC_FALLBACK: bool = True
@@ -128,7 +164,10 @@ class Settings(BaseSettings):
     # 0 = auto: min(4, cpu_count), the previous BATCH_EXPORT_* semantics.
     BATCH_EXPORT_FFMPEG_CONCURRENCY: int = Field(default=0, ge=0)
 
-    @field_validator("STORAGE_PROVIDER", "PERCEPTION_OCR_ENGINE", mode="before")
+    @field_validator(
+        "STORAGE_PROVIDER", "PERCEPTION_OCR_ENGINE", "PERCEPTION_YOLO_BACKEND",
+        mode="before",
+    )
     @classmethod
     def _lower_literal(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
@@ -143,6 +182,71 @@ class Settings(BaseSettings):
         if isinstance(self.BACKEND_CORS_ORIGINS, list):
             return [origin.strip() for origin in self.BACKEND_CORS_ORIGINS if origin.strip()]
         return [origin.strip() for origin in self.BACKEND_CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def perception_label_map(self) -> dict[str, str]:
+        """Parsed PERCEPTION_LABEL_MAP ("teddy bear=Monto,person=Anchor").
+
+        Keys are lower-cased for case-insensitive matching; malformed
+        entries are ignored rather than failing startup.
+        """
+        mapping: dict[str, str] = {}
+        for entry in (self.PERCEPTION_LABEL_MAP or "").split(","):
+            if "=" not in entry:
+                continue
+            src, dst = entry.split("=", 1)
+            src, dst = src.strip().lower(), dst.strip()
+            if src and dst:
+                mapping[src] = dst
+        return mapping
+
+    def llm_config_status(self) -> dict[str, object]:
+        """Graceful LLM config status for UX/docs (never echoes secrets).
+
+        ``missing`` names exactly which env vars to set; the deterministic
+        parser keeps working meanwhile, so this is guidance, not an error.
+        """
+        missing: list[str] = []
+        if not self.LLM_ENABLED:
+            missing.append("LLM_ENABLED=true")
+        if not self.LLM_API_URL:
+            missing.append("LLM_API_URL")
+        if not self.LLM_MODEL:
+            missing.append("LLM_MODEL")
+        configured = not missing
+        return {
+            "configured": configured,
+            "enabled": bool(self.LLM_ENABLED),
+            "endpoint_configured": bool(self.LLM_API_URL),
+            "model": self.LLM_MODEL or None,
+            "api_key_present": bool(self.LLM_API_KEY),
+            "missing": missing,
+            "hint": (
+                "LLM planner ready hai."
+                if configured
+                else "Poori kahani-samajh ke liye OpenAI-compatible LLM "
+                "configure karo: " + ", ".join(missing) +
+                " (.env me set karo, server restart karo). Tab tak "
+                "deterministic Hinglish parser + perception evidence "
+                "se storyline banegi."
+            ),
+        }
+
+    def hf_config_status(self) -> dict[str, object]:
+        """Hugging Face model route status (token presence only)."""
+        configured = bool(self.HF_MODEL_ID and self.HF_API_TOKEN)
+        return {
+            "configured": configured,
+            "model_id": self.HF_MODEL_ID or None,
+            "token_present": bool(self.HF_API_TOKEN),
+            "hint": (
+                "HF model planner ready hai (router chat completions)."
+                if configured
+                else "HF model use karne ke liye HF_MODEL_ID + HF_API_TOKEN "
+                "set karo (token sirf env/secret store me, code me kabhi "
+                "nahi). Bina iske deterministic parser chalega."
+            ),
+        }
 
     def model_post_init(self, __context: object) -> None:
         environment = self.ENVIRONMENT.strip().lower()
