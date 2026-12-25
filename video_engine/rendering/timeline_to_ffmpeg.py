@@ -1179,9 +1179,13 @@ class TimelineCompiler:
                     filter_parts.append(
                         f"[{input_idx}:v]{pre_chain}split=2"
                         f"[fillbg{i}][fillfg{i}];"
-                        f"[fillbg{i}]scale={w}:{h}:"
+                        # Downscale before blur: full-res gblur on
+                        # 1080x1920 x many clips OOM/timeout karta hai;
+                        # chhota blur upscale par waisa hi dikhta hai.
+                        f"[fillbg{i}]scale={max(2,w//4)}:{max(2,h//4)}:"
                         f"force_original_aspect_ratio=increase,"
-                        f"crop={w}:{h},gblur=sigma=40,"
+                        f"crop={max(2,w//4)}:{max(2,h//4)},gblur=sigma=12,"
+                        f"scale={w}:{h},"
                         f"eq=brightness=-0.08:saturation=1.1[fillbgb{i}];"
                         f"[fillfg{i}]scale={w}:{h}:"
                         f"force_original_aspect_ratio=decrease[fillfgs{i}];"

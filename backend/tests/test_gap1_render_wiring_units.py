@@ -289,7 +289,7 @@ def test_compiler_blurred_fill_and_text_wrap_no_black_bars():
              "position_x": 0.5, "position_y": 0.16}]},
         [clip], {"width": 1080, "height": 1920, "fps": 30})
     graph = result.ffmpeg_inputs.filter_complex
-    assert "gblur=sigma=40" in graph  # blurred fill, black bars nahi
+    assert "gblur=sigma=12" in graph  # blurred fill, black bars nahi
     assert "pad=1080:1920" not in graph
     # Lamba title wrap hota hai, ek line me kata nahi jaata.
     assert graph.count("drawtext=") >= 2
