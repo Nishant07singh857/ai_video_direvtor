@@ -294,6 +294,18 @@ def test_compiler_blurred_fill_and_text_wrap_no_black_bars():
     assert "pad=1080:1920" not in graph
     # Lamba title wrap hota hai, ek line me kata nahi jaata.
     assert graph.count("drawtext=") >= 2
+    # xfade chain exact-end truncate na ho: clone-pad hona chahiye.
+    clip2 = ResolvedClip(
+        clip_id="c2", track_type="video", source_path="in2.mp4",
+        source_start=0, source_end=2, source_duration=2,
+        timeline_start=1.967, timeline_end=3.967, timeline_duration=2,
+        sequence_order=1, properties={}, track_index=0)
+    clip.properties = {"transition": {"type": "hard_cut", "duration": 0.033}}
+    graph2 = TimelineCompiler().compile(
+        {"total_duration": 3.967}, [clip, clip2],
+        {"width": 1080, "height": 1920, "fps": 30}
+    ).ffmpeg_inputs.filter_complex
+    assert "tpad=stop_mode=clone" in graph2
     lines, fitted = wrap_text_for_frame(
         "STEM Coaching - Admission Open Demo Offer", 1080, 72)
     assert len(lines) >= 2 and fitted <= 72

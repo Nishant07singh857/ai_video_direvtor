@@ -1115,8 +1115,17 @@ class TimelineCompiler:
                 if color_filter:
                     prep_filters.append(color_filter.rstrip(","))
                     
-                # 3. Format & Opacity (add alpha channel before rotate/effects)
-                prep_filters.append("format=yuva420p")
+                # 3. Format & Opacity.  Alpha sirf tab jab sach me chahiye
+                # (opacity/chroma/rotate/blend): yuva420p par chained xfade
+                # fade alpha ko 0 kar deta hai aur baaki video kaala ho
+                # jaata hai (business-ad image clips par pakda gaya).
+                needs_alpha = (
+                    "opacity" in props or "rotate" in props
+                    or "rotation" in props or props.get("chroma_key")
+                    or props.get("chromakey") or props.get("chroma_key_color")
+                    or str(props.get("blend_mode") or "normal").lower() != "normal")
+                prep_filters.append(
+                    "format=yuva420p" if needs_alpha else "format=yuv420p")
 
                 if "opacity" in props:
                     try:
@@ -1162,10 +1171,20 @@ class TimelineCompiler:
 
                 # Shift timestamps to match timeline_start (if not handled by xfade)
                 prep_filters.append(f"trim=duration={clip.timeline_duration}")
-                if not (has_xfade and getattr(clip, "track_index", 0) == 0):
-                    prep_filters.append(f"setpts=PTS-STARTPTS+{clip.timeline_start}/TB")
-                else:
-                    prep_filters.append("setpts=PTS-STARTPTS")
+                # xfade dusre input ke PTS ko absolute timeline maanta hai:
+                # clip ko uske timeline_start par rakho, warna dusra clip
+                # apni duration par khatm ho jaata hai aur baaki video
+                # kaala pad jaata hai (business-ad par pakda gaya).
+                prep_filters.append(
+                    f"setpts=PTS-STARTPTS+{clip.timeline_start}/TB")
+                if has_xfade and getattr(clip, "track_index", 0) == 0:
+                    prep_filters.append(f"fps={fps}")
+                    prep_filters.append("settb=AVTB")
+                    # xfade ko pehle stream me offset+duration se aage
+                    # frames chahiye; exact-end par chain truncate hokar
+                    # baaki video kaala pad jaata hai.  Clone-pad do.
+                    prep_filters.append(
+                        "tpad=stop_mode=clone:stop_duration=1")
 
                 # Combine prep filters (splice blurred-fill graph if marked)
                 fill_at = next((j for j, f in enumerate(prep_filters)
@@ -1192,7 +1211,7 @@ class TimelineCompiler:
                         f"[fillfg{i}]scale={w}:{h}:"
                         f"force_original_aspect_ratio=decrease[fillfgs{i}];"
                         f"[fillbgb{i}][fillfgs{i}]"
-                        f"overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps}"
+                        f"overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,fps={fps},settb=AVTB"
                         f"{post_chain}[{label}]")
 
             # A full-length background preserves leading, internal and trailing gaps.
