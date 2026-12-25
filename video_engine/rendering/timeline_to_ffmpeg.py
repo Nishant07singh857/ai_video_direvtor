@@ -587,7 +587,9 @@ class TimelineCompiler:
         """
         Escape text for FFmpeg drawtext filter.
 
-        FFmpeg drawtext requires escaping of: \\ : '
+        FFmpeg drawtext requires escaping of: \\ : ' and % (expansion:
+        a stray % in "50% OFF" kills the render; drawtext is built
+        with expansion=none so % stays literal).
         The escaping order matters — backslashes first.
         """
         text = text.replace("\\", "\\\\")
@@ -1427,7 +1429,7 @@ class TimelineCompiler:
                         f"drawtext={font_param}"
                         f":fontsize={fitted}"
                         f":fontcolor={font_color}"
-                        f":text='{esc_line}'"
+                        f":text='{esc_line}':expansion=none"
                         f":x={x_expr}:y={y_line}"
                         f":enable='between(t,{start_time},{end_time})'"
                         f"{box_params}"
