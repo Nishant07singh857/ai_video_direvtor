@@ -269,3 +269,44 @@ async def test_batch_export_service_real_file(tmp_path: Path):
     assert all(r["success"] for r in results), results
     for r in results:
         assert Path(r["output_path"]).stat().st_size > 0
+
+
+def test_compiler_blurred_fill_and_text_wrap_no_black_bars():
+    from video_engine.rendering.timeline_to_ffmpeg import (
+        ResolvedClip, TimelineCompiler, wrap_text_for_frame)
+
+    clip = ResolvedClip(
+        clip_id="c1", track_type="video", source_path="in.mp4",
+        source_start=0, source_end=2, source_duration=2,
+        timeline_start=0, timeline_end=2, timeline_duration=2,
+        sequence_order=0, properties={}, track_index=0)
+    result = TimelineCompiler().compile(
+        {"total_duration": 2,
+         "graphics_layers": [{
+             "layer_type": "text",
+             "content": "STEM Coaching - Admission Open Demo Offer",
+             "start_time": 0, "duration": 2, "font_size": 72,
+             "position_x": 0.5, "position_y": 0.16}]},
+        [clip], {"width": 1080, "height": 1920, "fps": 30})
+    graph = result.ffmpeg_inputs.filter_complex
+    assert "gblur=sigma=12" in graph  # blurred fill, black bars nahi
+    assert "expansion=none" in graph  # 50% OFF jaisa text render na giraye
+    assert "pad=1080:1920" not in graph
+    # Lamba title wrap hota hai, ek line me kata nahi jaata.
+    assert graph.count("drawtext=") >= 2
+    # xfade chain exact-end truncate na ho: clone-pad hona chahiye.
+    clip2 = ResolvedClip(
+        clip_id="c2", track_type="video", source_path="in2.mp4",
+        source_start=0, source_end=2, source_duration=2,
+        timeline_start=1.967, timeline_end=3.967, timeline_duration=2,
+        sequence_order=1, properties={}, track_index=0)
+    clip.properties = {"transition": {"type": "hard_cut", "duration": 0.033}}
+    graph2 = TimelineCompiler().compile(
+        {"total_duration": 3.967}, [clip, clip2],
+        {"width": 1080, "height": 1920, "fps": 30}
+    ).ffmpeg_inputs.filter_complex
+    assert "tpad=stop_mode=clone" in graph2
+    lines, fitted = wrap_text_for_frame(
+        "STEM Coaching - Admission Open Demo Offer", 1080, 72)
+    assert len(lines) >= 2 and fitted <= 72
+    assert all(len(line) * 0.58 * fitted <= 1080 for line in lines)
