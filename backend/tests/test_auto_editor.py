@@ -338,3 +338,13 @@ def test_compiler_honours_speed_property_setpts_and_atempo():
         {"width": 160, "height": 90, "fps": 24})
     graph2 = result2.ffmpeg_inputs.filter_complex
     assert "setpts=2*PTS" in graph2 and "setpts=4*PTS" not in graph2
+
+
+def test_parse_offer_price_cta_business_ad():
+    intent = parse_instruction(
+        "business sale ad banao, 25 second vertical reel, "
+        "offer 50% off sirf is hafte, price Rs 499, "
+        "aakhir me WhatsApp par order karo")
+    assert intent["offer_text"] and "50%" in intent["offer_text"]
+    assert intent["price_text"] == "Rs 499"
+    assert intent["cta_text"] == "WhatsApp Par Order Karo"

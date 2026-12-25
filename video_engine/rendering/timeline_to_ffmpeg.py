@@ -5,6 +5,7 @@ Converts Phase 4 timeline JSON into FFmpeg filter_complex and arguments.
 
 import os
 import math
+import textwrap
 import platform
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -50,6 +51,29 @@ class CompileResult:
     video_track_count: int
     audio_track_count: int
     warnings: List[str] = field(default_factory=list)
+
+
+
+def wrap_text_for_frame(text: str, frame_width: int, font_size: float,
+                        max_lines: int = 3) -> tuple[list[str], int]:
+    """Wrap overlay text so it never runs off-frame; shrink font if needed.
+
+    Approx glyph width 0.58*fontsize (Arial bold-ish).  Returns
+    (lines, fitted_font_size).  Long single words shrink the font
+    instead of being cut.
+    """
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return [], int(font_size)
+    size = max(18, int(font_size))
+    while size > 18:
+        max_chars = max(6, int((frame_width * 0.92) / (0.58 * size)))
+        lines = textwrap.wrap(clean, width=max_chars) or [clean]
+        if len(lines) <= max_lines and all(len(line) <= max_chars for line in lines):
+            return lines, size
+        size = int(size * 0.88)
+    max_chars = max(6, int((frame_width * 0.92) / (0.58 * size)))
+    return (textwrap.wrap(clean, width=max_chars) or [clean])[:max_lines], size
 
 
 TRANSITION_MAP: Dict[str, str] = {
@@ -1059,12 +1083,11 @@ class TimelineCompiler:
                             f"fps={fps}"
                         ])
                     else:
-                        prep_filters.extend([
-                            f"scale={w}:{h}:force_original_aspect_ratio=decrease",
-                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
-                            "setsar=1",
-                            f"fps={fps}"
-                        ])
+                        # Full-frame fill (business-ad fix): blurred
+                        # background fill instead of black letterbox bars.
+                        # Marker is spliced into a split/overlay graph at
+                        # combine time below.
+                        prep_filters.append(f"__BLUR_FILL_{w}x{h}_{fps}__")
                 
                 # Rulebook punch-in zoom (properties.punch_in {from,to,
                 # seconds}): scale expression per frame, centre crop.
@@ -1142,8 +1165,29 @@ class TimelineCompiler:
                 else:
                     prep_filters.append("setpts=PTS-STARTPTS")
 
-                # Combine prep filters
-                filter_parts.append(f"[{input_idx}:v]{','.join(prep_filters)}[{label}]")
+                # Combine prep filters (splice blurred-fill graph if marked)
+                fill_at = next((j for j, f in enumerate(prep_filters)
+                                if f.startswith("__BLUR_FILL_")), None)
+                if fill_at is None:
+                    filter_parts.append(
+                        f"[{input_idx}:v]{','.join(prep_filters)}[{label}]")
+                else:
+                    pre = prep_filters[:fill_at]
+                    post = prep_filters[fill_at + 1:]
+                    pre_chain = (",".join(pre) + ",") if pre else ""
+                    post_chain = ("," + ",".join(post)) if post else ""
+                    filter_parts.append(
+                        f"[{input_idx}:v]{pre_chain}split=2"
+                        f"[fillbg{i}][fillfg{i}];"
+                        f"[fillbg{i}]scale={w}:{h}:"
+                        f"force_original_aspect_ratio=increase,"
+                        f"crop={w}:{h},gblur=sigma=40,"
+                        f"eq=brightness=-0.08:saturation=1.1[fillbgb{i}];"
+                        f"[fillfg{i}]scale={w}:{h}:"
+                        f"force_original_aspect_ratio=decrease[fillfgs{i}];"
+                        f"[fillbgb{i}][fillfgs{i}]"
+                        f"overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps}"
+                        f"{post_chain}[{label}]")
 
             # A full-length background preserves leading, internal and trailing gaps.
             filter_parts.append(
@@ -1288,7 +1332,6 @@ class TimelineCompiler:
 
             for t_idx, layer in enumerate(text_layers):
                 content = _get_val(layer, "content") or _get_val(layer, "text_content") or _get_val(layer, "text") or ""
-                escaped_text = self._escape_drawtext(str(content))
                 font_size = _get_val(layer, "font_size", 48)
                 font_color = _get_val(layer, "font_color", "#FFFFFF")
                 start_time = float(_get_val(layer, "start_time", 0.0) or 0.0)
@@ -1365,21 +1408,32 @@ class TimelineCompiler:
                     # NOTE: animated fontsize expressions segfault
                     # ffmpeg 6.1 drawtext (CI exit -11); pop is the
                     # alpha ramp above at the final font size.
-                drawtext = (
-                    f"drawtext={font_param}"
-                    f":fontsize={fontsize_expr}"
-                    f":fontcolor={font_color}"
-                    f":text='{escaped_text}'"
-                    f":x={x_expr}:y={y_expr}"
-                    f":enable='between(t,{start_time},{end_time})'"
-                    f"{box_params}"
-                    f"{alpha_param}"
-                    f"{shadow_params}"
-                )
-
-                next_label = f"txt_{t_idx}"
-                filter_parts.append(f"[{current_bg}]{drawtext}[{next_label}]")
-                current_bg = next_label
+                # Wrap + auto-fit: title kabhi frame se bahar kata na ho.
+                try:
+                    req_size = float(fontsize_expr)
+                except (TypeError, ValueError):
+                    req_size = 48.0
+                lines, fitted = wrap_text_for_frame(
+                    str(content), int(output_settings['width']), req_size)
+                line_h = fitted * 1.22
+                for li, line in enumerate(lines or [str(content)]):
+                    esc_line = self._escape_drawtext(line)
+                    y_line = f"({y_expr})+{(li - (len(lines) - 1) / 2) * line_h:g}"
+                    drawtext = (
+                        f"drawtext={font_param}"
+                        f":fontsize={fitted}"
+                        f":fontcolor={font_color}"
+                        f":text='{esc_line}'"
+                        f":x={x_expr}:y={y_line}"
+                        f":enable='between(t,{start_time},{end_time})'"
+                        f"{box_params}"
+                        f"{alpha_param}"
+                        f"{shadow_params}"
+                    )
+                    next_label = f"txt_{t_idx}_{li}"
+                    filter_parts.append(
+                        f"[{current_bg}]{drawtext}[{next_label}]")
+                    current_bg = next_label
 
             # Global color correction
             global_eq = []

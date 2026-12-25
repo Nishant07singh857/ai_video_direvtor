@@ -157,6 +157,9 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
         "three_d": False,
         "beats": [],
         "requested_entities": [],
+        "offer_text": None,
+        "price_text": None,
+        "cta_text": None,
     }
     m = re.search(r"(\d+(?:\.\d+)?)\s*(second|sec|seconds|s\b|minute|min|minutes)", low)
     if m:
@@ -212,6 +215,26 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
         intent["text_overlays"] = texts
         if not intent["title"]:
             intent["title"] = texts[0]
+
+    # Offer / price / CTA extraction (business ad): instruction ka offer
+    # screen par aana chahiye, template placeholder nahi.
+    offer_m = re.search(
+        r"(\d{1,3}\s*%\s*(?:off|discount|chhoot|छूट))"
+        r"(?:\s+(?:sirf\s+)?(?:is\s+hafte|aaj\s+hi|aaj|limited\s+time))?",
+        low)
+    if offer_m:
+        intent["offer_text"] = offer_m.group(0).strip().title().replace("Off", "OFF")
+    elif _contains(low, ("buy one get one", "ek ke saath ek free", "bogo")):
+        intent["offer_text"] = "Ek Ke Saath Ek FREE"
+    price_m = re.search(r"(?:₹|rs\.?|inr|price|daam|keemat)\s*([\d,]{2,7})", low)
+    if price_m:
+        intent["price_text"] = f"Rs {price_m.group(1).strip(',')}"
+    if _contains(low, ("whatsapp", "व्हाट्सएप")):
+        intent["cta_text"] = "WhatsApp Par Order Karo"
+    elif _contains(low, ("call karo", "call kar", "phone karo")):
+        intent["cta_text"] = "Abhi Call Karo"
+    elif _contains(low, ("order karo", "book karo", "booking")):
+        intent["cta_text"] = "Abhi Order Karo"
     # Story beats: split on order cues / commas / 'aur phir'.
     beat_text = re.sub(r"\b(aur phir|phir|uske baad|then|aakhir me|aakhir mein|"
                        r"akhir me|finally|last me|last mein|end me|ant me|"
@@ -862,12 +885,27 @@ async def build_auto_edit(
         elif intent["text_overlays"] and i < len(intent["text_overlays"]):
             text = text or intent["text_overlays"][i]
         if template and i < len(template["slots"]):
-            slot_text = template["slots"][i].get("text_placeholder")
-            if slot_text and not text:
+            slot = template["slots"][i]
+            slot_text = slot.get("text_placeholder")
+            # Instruction offer/price/CTA template placeholder ko haraata hai.
+            if slot.get("slot_kind") == "offer_price" and (
+                    intent.get("offer_text") or intent.get("price_text")):
+                text = " - ".join(x for x in (intent.get("offer_text"),
+                                               intent.get("price_text")) if x)
+            elif slot.get("slot_kind") == "cta" and intent.get("cta_text"):
+                text = intent["cta_text"]
+            elif slot_text and not text:
                 text = slot_text
+        elif i == len(plan_clips) - 2 and intent.get("offer_text"):
+            text = intent["offer_text"]
+        elif i == len(plan_clips) - 1 and intent.get("cta_text"):
+            text = intent["cta_text"]
         if text:
             tp = rb.text_plan(text, genre=genre, role=pc["role"],
                               calm=intent["pace"] == "slow")
+            if text in (intent.get("title"), intent.get("offer_text"),
+                        intent.get("cta_text")) or " - Rs " in str(text):
+                tp = {**tp, "text": text, "truncated": False}
             graphics.append({
                 "id": str(uuid.uuid4()),
                 "layer_type": "lower_third" if i else "text",
