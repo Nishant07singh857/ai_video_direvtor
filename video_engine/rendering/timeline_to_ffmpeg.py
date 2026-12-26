@@ -1050,6 +1050,16 @@ class TimelineCompiler:
                     total_frames = int(clip.timeline_duration * fps)
                     # Linear zoom interpolation across the clip duration
                     zoom_expr = f"{zoom_start}+({zoom_end}-{zoom_start})*on/{max(total_frames, 1)}"
+                    # Cover-crop to the output aspect BEFORE zoompan:
+                    # zoompan's s=WxH otherwise stretches a landscape
+                    # still into a vertical frame (circles -> ellipses).
+                    # Scale so both dims cover 2x output, centre-crop to
+                    # exactly 2x, then zoompan down to WxH.
+                    prep_filters.append(
+                        f"scale=w='if(gt(iw/ih,{w}/{h}),-2,{2 * w})'"
+                        f":h='if(gt(iw/ih,{w}/{h}),{2 * h},-2)',"
+                        f"crop={2 * w}:{2 * h}"
+                    )
                     prep_filters.append(
                         f"zoompan=z='{zoom_expr}':x='{pan_x}':y='{pan_y}'"
                         f":d={total_frames}:s={w}x{h}:fps={fps}"

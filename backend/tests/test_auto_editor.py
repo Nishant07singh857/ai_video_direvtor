@@ -348,3 +348,23 @@ def test_parse_offer_price_cta_business_ad():
     assert intent["offer_text"] and "50%" in intent["offer_text"]
     assert intent["price_text"] == "Rs 499"
     assert intent["cta_text"] == "WhatsApp Par Order Karo"
+
+
+def test_instagram_trending_templates():
+    """Research 2026-12-26 formats: vertical reel, hook-first, searchable."""
+    ig = [t for t in build_catalog() if t["group"] == "instagram_trending"]
+    assert len(ig) >= 40
+    assert all(t["aspect_ratio"] == "9:16" for t in ig)
+    cats = {t["category"] for t in ig}
+    for needed in ("ig-grwm", "ig-pov-walk", "ig-day-in-life",
+                   "ig-before-after-rewind", "ig-beat-sync", "ig-photo-dump",
+                   "ig-myth-vs-fact", "ig-silent-text-story",
+                   "ig-delayed-payoff", "ig-comedy-skit", "ig-carousel-reel",
+                   "ig-year-recap", "ig-photo-inside-photo"):
+        assert needed in cats, needed
+    assert search_catalog(group="instagram_trending")["total"] == len(ig)
+    assert search_catalog(q="instagram")["total"] >= len(ig)
+    assert search_catalog(q="grwm")["total"] >= 2
+    for tpl in ig:
+        assert tpl["slots"][0]["role"] == "hook"
+        assert tpl["slots"][-1]["role"] == "resolution"

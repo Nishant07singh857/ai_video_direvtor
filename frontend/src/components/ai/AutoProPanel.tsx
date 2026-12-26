@@ -18,7 +18,7 @@ interface AutoProPanelProps {
 }
 
 const GROUPS = [
-  ['', 'Sab'], ['business', 'Business'], ['marketing', 'Ads'],
+  ['', 'Sab'], ['instagram_trending', 'Instagram'], ['business', 'Business'], ['marketing', 'Ads'],
   ['travel', 'Travel'], ['personal', 'Personal'], ['3d_animation', '3D'],
 ] as const;
 
@@ -214,7 +214,7 @@ export function AutoProPanel({
             3 · Ready template chuno ({catalogTotal} templates)
           </h3>
           <input className="director-input w-full" value={search}
-            aria-label="Template khojo" placeholder="Template khojo — sale, shaadi, travel…"
+            aria-label="Template khojo" placeholder="Template khojo — instagram, grwm, sale, shaadi…"
             onChange={(e) => setSearch(e.target.value)} />
           <div className="director-tabs mt-2 flex flex-wrap gap-1" role="group" aria-label="Template category">
             {GROUPS.map(([v, label]) => (
