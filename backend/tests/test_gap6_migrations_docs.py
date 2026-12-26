@@ -52,9 +52,8 @@ def test_stale_docs_marked_and_tb_status_real():
         "docs/deep_inspection/backend_dead_code.md",
     ):
         assert "STALE / HISTORICAL" in (ROOT / rel).read_text(errors="replace"), rel
-    status = (ROOT / "teams/tb/STATUS.md").read_text().strip()
-    assert status != "DONE"
-    assert "Gap" in status
+    # Stale team status files removed in cleanup (2026-12-26).
+    assert not (ROOT / "teams").exists()
 
 
 @pytest.mark.skipif(

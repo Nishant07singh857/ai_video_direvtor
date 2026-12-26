@@ -1,5 +1,4 @@
-import uuid
-from typing import Optional, List, Dict, Any
+from typing import List, Dict, Any
 from datetime import datetime, UTC
 from dataclasses import dataclass
 

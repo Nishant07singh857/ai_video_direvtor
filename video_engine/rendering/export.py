@@ -8,7 +8,7 @@ FFmpeg args from that. Do not add a second hardcoded preset list anywhere.
 """
 
 from typing import Dict, Any, Optional, List
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 
 

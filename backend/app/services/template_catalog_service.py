@@ -106,6 +106,33 @@ _CATEGORIES: list[tuple[str, str, str, str, str, list[str]]] = [
     ("3d-product-spin", "3D Product Spin", "3d_animation", "business", "energetic", ["3D Me Dekho", "Har Angle", "Order Karo"]),
     ("3d-photo-parallax", "3D Photo Parallax", "3d_animation", "cinematic", "calm", ["Photo Zinda Ho Gayi", "3D Effect", "Yaadein"]),
     ("3d-title-intro", "3D Title Intro", "3d_animation", "cinematic", "energetic", ["Channel Naam", "3D Intro", "Shuru Karte Hain"]),
+    # Instagram trending formats (research 2026-12-26: TrendRundown
+    # Dec 25 2026 reel trends, UGC format guides, viral-format studies.
+    # Formats/structures only — no copied audio/assets/text.)
+    ("ig-year-recap", "IG Year Recap 12 Months", "instagram_trending", "happy", "happy", ["Is Saal Kuch Khaas Nahi Kiya?", "Har Mahina Ek Pal", "Saal Bhar Gaya"]),
+    ("ig-photo-inside-photo", "IG Photo Inside Photo Zoom", "instagram_trending", "cinematic", "calm", ["Ek Photo Ke Andar", "Aur Andar", "Loop Wapas Shuru"]),
+    ("ig-beat-sync", "IG Beat Sync Best Work", "instagram_trending", "happy", "energetic", ["Best Kaam", "Beat Par Cut", "Sabse Best Aakhir Me"]),
+    ("ig-grwm", "IG GRWM Get Ready", "instagram_trending", "happy", "happy", ["Taiyaar Hote Hain", "Step By Step", "Final Look"]),
+    ("ig-pov-walk", "IG POV Walkthrough", "instagram_trending", "travel", "happy", ["POV: Tum Yahan Ho", "Chalte Chalte", "Ye Jagah Dekho"]),
+    ("ig-day-in-life", "IG Day In My Life", "instagram_trending", "happy", "happy", ["Mera Ek Din", "Subah Se Raat", "Kal Phir Milte Hain"]),
+    ("ig-before-after-rewind", "IG Before After Rewind", "instagram_trending", "motivational", "energetic", ["Result Pehle Dekho", "Ab Shuruaat Se", "Badlav Saaf Hai"]),
+    ("ig-stop-doing-this", "IG Stop Doing This", "instagram_trending", "business", "energetic", ["Ye Galti Band Karo", "Iske Badle Ye Karo", "Farak Dekho"]),
+    ("ig-myth-vs-fact", "IG Myth Vs Fact", "instagram_trending", "business", "corporate", ["Ye Baat Jhooth Hai", "Asli Sach Ye Hai", "Ab Samjhe?"]),
+    ("ig-comment-reply", "IG Comment Reply", "instagram_trending", "happy", "happy", ["Tumne Poochha Tha", "Jawab Ye Raha", "Aur Sawal Bhejo"]),
+    ("ig-ranking-countdown", "IG Ranking Countdown", "instagram_trending", "happy", "energetic", ["Top 5 Ranking", "Number 3 Par", "Number 1 Ye Hai"]),
+    ("ig-this-vs-that", "IG This Vs That", "instagram_trending", "happy", "energetic", ["Ye Ya Wo?", "Dono Ka Farak", "Tum Kya Chunoge?"]),
+    ("ig-silent-text-story", "IG Silent Text Story", "instagram_trending", "cinematic", "calm", ["Bina Bole Kahani", "Text Hi Sab Kahega", "Aakhir Tak Dekho"]),
+    ("ig-delayed-payoff", "IG Delayed Payoff Reveal", "instagram_trending", "happy", "energetic", ["Aakhir Me Dhamaka", "Thoda Ruko", "Ye Raha Reveal"]),
+    ("ig-award-best-of", "IG Award Best Of", "instagram_trending", "happy", "festive", ["Best Of Award", "Teesra Sthan", "Pehla Sthan Ye"]),
+    ("ig-3-step-tutorial", "IG 3 Step Tutorial", "instagram_trending", "business", "happy", ["3 Step Me Seekho", "Step 2 Dhyaan Se", "Ho Gaya!"]),
+    ("ig-problem-solution", "IG Problem Solution UGC", "instagram_trending", "business", "energetic", ["Ye Pareshani Hai?", "Hal Ye Raha", "Ab Aaram Hai"]),
+    ("ig-pack-order", "IG Pack An Order", "instagram_trending", "happy", "happy", ["Order Pack Karte Hain", "Dhyaan Se Bandha", "Bhej Diya!"]),
+    ("ig-photo-dump", "IG Photo Dump", "instagram_trending", "happy", "happy", ["Photo Dump", "Kuch Yaadein", "Sabse Pyaari Wali"]),
+    ("ig-lyric-text", "IG Lyric Text Reel", "instagram_trending", "romantic", "romantic", ["Dil Ki Baat", "Shabd Shabd", "Mehsoos Karo"]),
+    ("ig-comedy-skit", "IG Comedy Skit POV", "instagram_trending", "happy", "energetic", ["POV: Jab Aisa Hota Hai", "Phir Kya Hua", "Hansi Rukegi Nahi"]),
+    ("ig-carousel-reel", "IG Educational Carousel Reel", "instagram_trending", "business", "corporate", ["5 Baatein Seekho", "Teesri Baat Khaas", "Save Kar Lo"]),
+    ("ig-faceless-voiceover", "IG Faceless Voiceover", "instagram_trending", "cinematic", "calm", ["Bina Chehre Kahani", "Awaaz Suno", "Seekh Ye Mili"]),
+    ("ig-timelapse", "IG Timelapse Transformation", "instagram_trending", "motivational", "energetic", ["2 Ghante 15 Second Me", "Badlav Dekho", "Final Result"]),
 ]
 
 # Style variants: (suffix, aspect, duration, slot_count, pace, transition, grade, three_d)
@@ -146,6 +173,9 @@ def build_catalog() -> list[dict[str, Any]]:
         # YouTube/square so every aspect is covered across the library.
         if group == "3d_animation":
             variants = [_3D_VARIANTS[0], _3D_VARIANTS[1 + ci % 2]]
+        elif group == "instagram_trending":
+            # Instagram = vertical reel dono variants (fast 15s / story 30s)
+            variants = [_VARIANTS[0], _VARIANTS[1]]
         else:
             variants = [_VARIANTS[ci % 2], _VARIANTS[2 + ci % 2]]
         for vi, (suffix, aspect, duration, slot_count, pace, transition,
@@ -209,6 +239,7 @@ def build_catalog() -> list[dict[str, Any]]:
                 "category": cat_slug,
                 "category_name": name,
                 "group": group,
+                "section": ("instagram" if group == "instagram_trending" else "library"),
                 "description": f"{name} ke liye ready template ({aspect}, "
                                f"{int(duration)}s, {pace} pace)",
                 "aspect_ratio": aspect,
@@ -233,7 +264,7 @@ def build_catalog() -> list[dict[str, Any]]:
                                 "hook_text": " ".join(texts[0].split()[:3]),
                                 "why": "Cover peak/climax slot se, 2-3 shabd"},
                 "preview_gradient": _GRADIENTS[(ci + vi) % len(_GRADIENTS)],
-                "tags": [cat_slug, group, mood, aspect, suffix],
+                "tags": [cat_slug, group, mood, aspect, suffix] + (["instagram", "reel", "trending"] if group == "instagram_trending" else []),
             })
     return catalog
 
@@ -251,9 +282,12 @@ def get_catalog_template(slug: str) -> Optional[dict[str, Any]]:
 
 
 def search_catalog(q: str = "", category: str = "", group: str = "",
+                   section: str = "",
                    aspect_ratio: str = "", limit: int = 60,
                    offset: int = 0) -> dict[str, Any]:
     items = _CATALOG
+    if section:
+        items = [t for t in items if t["section"] == section]
     if group:
         items = [t for t in items if t["group"] == group]
     if category:
@@ -274,6 +308,7 @@ def search_catalog(q: str = "", category: str = "", group: str = "",
         "catalog_total": len(_CATALOG),
         "categories": sorted({t["category"] for t in _CATALOG}),
         "groups": sorted({t["group"] for t in _CATALOG}),
+        "sections": sorted({t["section"] for t in _CATALOG}),
     }
 
 
