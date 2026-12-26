@@ -239,6 +239,7 @@ def build_catalog() -> list[dict[str, Any]]:
                 "category": cat_slug,
                 "category_name": name,
                 "group": group,
+                "section": ("instagram" if group == "instagram_trending" else "library"),
                 "description": f"{name} ke liye ready template ({aspect}, "
                                f"{int(duration)}s, {pace} pace)",
                 "aspect_ratio": aspect,
@@ -281,9 +282,12 @@ def get_catalog_template(slug: str) -> Optional[dict[str, Any]]:
 
 
 def search_catalog(q: str = "", category: str = "", group: str = "",
+                   section: str = "",
                    aspect_ratio: str = "", limit: int = 60,
                    offset: int = 0) -> dict[str, Any]:
     items = _CATALOG
+    if section:
+        items = [t for t in items if t["section"] == section]
     if group:
         items = [t for t in items if t["group"] == group]
     if category:
@@ -304,6 +308,7 @@ def search_catalog(q: str = "", category: str = "", group: str = "",
         "catalog_total": len(_CATALOG),
         "categories": sorted({t["category"] for t in _CATALOG}),
         "groups": sorted({t["group"] for t in _CATALOG}),
+        "sections": sorted({t["section"] for t in _CATALOG}),
     }
 
 

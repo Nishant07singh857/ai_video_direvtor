@@ -3,7 +3,6 @@ from typing import Optional, List
 from dataclasses import dataclass
 
 import os
-from video_engine.ingestion.processor import MediaProcessor
 
 
 @dataclass

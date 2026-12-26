@@ -18,7 +18,7 @@ interface AutoProPanelProps {
 }
 
 const GROUPS = [
-  ['', 'Sab'], ['instagram_trending', 'Instagram'], ['business', 'Business'], ['marketing', 'Ads'],
+  ['', 'Sab'], ['business', 'Business'], ['marketing', 'Ads'],
   ['travel', 'Travel'], ['personal', 'Personal'], ['3d_animation', '3D'],
 ] as const;
 
@@ -42,6 +42,7 @@ export function AutoProPanel({
   const [catalog, setCatalog] = useState<CatalogTemplate[]>([]);
   const [catalogTotal, setCatalogTotal] = useState(0);
   const [group, setGroup] = useState('');
+  const [section, setSection] = useState<'library' | 'instagram'>('library');
   const [search, setSearch] = useState('');
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
@@ -56,14 +57,15 @@ export function AutoProPanel({
   const loadCatalog = useCallback(async () => {
     try {
       const resp = await listTemplateCatalog({
-        group: group || undefined, q: search || undefined, limit: 24,
+        section, group: section === 'library' ? (group || undefined) : undefined,
+        q: search || undefined, limit: 48,
       });
       setCatalog(resp.data.templates);
       setCatalogTotal(resp.data.catalog_total);
     } catch {
       setCatalog([]);
     }
-  }, [group, search]);
+  }, [group, search, section]);
 
   useEffect(() => { void loadCatalog(); }, [loadCatalog]);
   useEffect(() => () => {
@@ -209,19 +211,34 @@ export function AutoProPanel({
           </div>
         </section>
 
-        <section>
+        <section aria-label={section === 'instagram' ? 'Instagram Templates section' : 'Template library section'}>
           <h3 className="director-label">
-            3 · Ready template chuno ({catalogTotal} templates)
+            3 · Template chuno ({catalogTotal} templates)
           </h3>
+          <div className="director-tabs mb-2 flex gap-1" role="tablist" aria-label="Template section">
+            <button type="button" role="tab" aria-selected={section === 'library'}
+              onClick={() => setSection('library')}>Sab Templates</button>
+            <button type="button" role="tab" aria-selected={section === 'instagram'}
+              onClick={() => setSection('instagram')}>Instagram Templates</button>
+          </div>
+          {section === 'instagram' && (
+            <p className="mb-2 text-[11px] text-neutral-400">
+              Instagram trending reel formats — GRWM, POV, beat-sync,
+              before/after, photo dump. Upload karo, template select karo,
+              Video Banao — usi template ke anusaar reel ban jayegi.
+            </p>
+          )}
           <input className="director-input w-full" value={search}
             aria-label="Template khojo" placeholder="Template khojo — instagram, grwm, sale, shaadi…"
             onChange={(e) => setSearch(e.target.value)} />
+          {section === 'library' && (
           <div className="director-tabs mt-2 flex flex-wrap gap-1" role="group" aria-label="Template category">
             {GROUPS.map(([v, label]) => (
               <button key={v} aria-pressed={group === v}
                 onClick={() => setGroup(v)}>{label}</button>
             ))}
           </div>
+          )}
           <div className="mt-2 grid grid-cols-2 gap-2">
             {catalog.map((t) => (
               <button key={t.slug} type="button"

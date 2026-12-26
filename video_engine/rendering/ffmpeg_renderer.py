@@ -4,11 +4,7 @@ Executes FFmpeg commands safely with progress tracking and error handling.
 """
 
 import asyncio
-import subprocess
-import tempfile
 import os
-import shutil
-import signal
 import time
 import collections
 import inspect

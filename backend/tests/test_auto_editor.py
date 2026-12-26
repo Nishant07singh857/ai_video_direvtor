@@ -368,3 +368,12 @@ def test_instagram_trending_templates():
     for tpl in ig:
         assert tpl["slots"][0]["role"] == "hook"
         assert tpl["slots"][-1]["role"] == "resolution"
+
+
+def test_instagram_is_separate_section():
+    ig = search_catalog(section="instagram", limit=200)
+    lib = search_catalog(section="library", limit=200)
+    assert ig["total"] >= 40
+    assert all(t["group"] == "instagram_trending" for t in ig["templates"])
+    assert all(t["group"] != "instagram_trending" for t in lib["templates"])
+    assert ig["total"] + lib["total"] == ig["catalog_total"]

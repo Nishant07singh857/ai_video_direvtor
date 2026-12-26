@@ -155,7 +155,7 @@ class WhisperSpeechAnalyzer:
     def _check_availability(self) -> bool:
         """Check if Whisper is available."""
         try:
-            import whisper
+            import whisper  # noqa: F401  (availability probe)
             return True
         except ImportError:
             return False
@@ -207,7 +207,7 @@ class WhisperSpeechAnalyzer:
             )
         
         try:
-            import whisper
+            import whisper  # noqa: F401  (availability probe)
         except ImportError:
             return TranscriptResult(
                 segments=[],
@@ -484,7 +484,6 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
             )
 
         import asyncio
-        import functools
 
         def _do_transcribe():
             from faster_whisper import WhisperModel
@@ -703,7 +702,6 @@ async def transcribe_video(
     # ------------------------------------------------------------------
     # 2. Transcribe using faster-whisper (preferred) or openai-whisper
     # ------------------------------------------------------------------
-    import functools as _functools
 
     def _run_transcription() -> dict:
         """Blocking transcription call, executed in a thread-pool executor."""

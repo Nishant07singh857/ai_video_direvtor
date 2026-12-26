@@ -1541,7 +1541,7 @@ export interface CatalogResponse {
   groups: string[];
 }
 export function listTemplateCatalog(params?: {
-  q?: string; group?: string; category?: string; aspect_ratio?: string;
+  q?: string; group?: string; category?: string; aspect_ratio?: string; section?: string;
   limit?: number; offset?: number;
 }) {
   return api.get<CatalogResponse>('/templates/catalog', { params });
