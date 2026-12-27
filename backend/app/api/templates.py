@@ -375,6 +375,10 @@ class GenerateTemplateRequest(BaseModel):
     media_asset_ids: Optional[List[uuid.UUID]] = Field(default=None, max_length=100)
     texts: Optional[Dict[str, str]] = None
     use_placeholder_text: bool = False
+    # User-uploaded audio (project asset) + optional beat-synced cuts.
+    # The app never fetches trending/copyrighted songs.
+    audio_asset_id: Optional[uuid.UUID] = None
+    beat_sync: bool = False
 
 
 def _flow_http(exc: TemplateFlowError) -> HTTPException:
@@ -419,6 +423,9 @@ class CatalogApplyRequest(BaseModel):
     texts: Optional[Dict[str, str]] = None
     instruction: Optional[str] = Field(default=None, max_length=2000)
     allow_reuse: bool = True
+    audio_asset_id: Optional[uuid.UUID] = None
+    # None = template default (ig-beat-sync on, others off).
+    beat_sync: Optional[bool] = None
 
 
 @router.get("/catalog", status_code=status.HTTP_200_OK)
@@ -483,7 +490,10 @@ async def apply_catalog_template(
             db, current_user, template_id=row.id, project_id=body.project_id,
             assignments=assignments,
             media_asset_ids=None if assignments else body.media_asset_ids,
-            texts=body.texts, use_placeholder_text=True)
+            texts=body.texts, use_placeholder_text=True,
+            audio_asset_id=body.audio_asset_id,
+            beat_sync=(bool(tpl.get("beat_sync"))
+                       if body.beat_sync is None else body.beat_sync))
     except TemplateFlowError as exc:
         raise _flow_http(exc)
     return {"template_slug": slug, "catalog_template_id": str(row.id), **result}
@@ -546,6 +556,8 @@ async def generate_from_template(
             media_asset_ids=body.media_asset_ids,
             texts=body.texts,
             use_placeholder_text=body.use_placeholder_text,
+            audio_asset_id=body.audio_asset_id,
+            beat_sync=body.beat_sync,
         )
     except TemplateFlowError as exc:
         raise _flow_http(exc)

@@ -10,10 +10,10 @@ Grounding / honesty rules
   ``None`` when perception never ran), and ``text_placeholder`` is OCR text
   actually seen in the shot (or ``None``).
 * ``beatmap`` is the list of shot-boundary timestamps.  That is *cut
-  timing*, not music beats: no audio onset / beat tracking exists in the
-  analysis pipeline, so this service does not claim beat detection.  The
-  limit is recorded in ``global_effects["source"]["beat_detection_limit"]``
-  and returned as a warning.
+  timing*, not music beats.  Real beat detection exists separately
+  (``beat_detection`` service) and only runs on audio the user uploaded
+  to their own project when they pass ``audio_asset_id`` +
+  ``beat_sync=True``; no copyrighted/trending audio is ever fetched.
 * Matching is a deterministic greedy assignment over an explicit score
   (label overlap, aspect fit, duration fit, media type).  Assets are never
   reused; when there are fewer usable assets than slots the unfilled slots
@@ -584,6 +584,8 @@ async def generate_timeline_from_template(
     media_asset_ids: Optional[list[uuid.UUID]] = None,
     texts: Optional[dict[Any, Any]] = None,
     use_placeholder_text: bool = False,
+    audio_asset_id: Optional[uuid.UUID] = None,
+    beat_sync: bool = False,
 ) -> dict[str, Any]:
     template = await get_visible_template(db, template_id, user)
     project = await _get_owned_project(db, project_id, user)
@@ -670,6 +672,61 @@ async def generate_timeline_from_template(
             clip_dur = slot_dur
         plan.append({"slot": slot, "asset": asset, "duration": max(clip_dur, 0.05)})
 
+    # User-uploaded audio + beat-synced cuts.  The audio must already
+    # be a project asset (uploaded by the user; rights are theirs --
+    # the app never fetches trending/copyrighted songs).
+    user_audio = None
+    beat_info: Optional[dict[str, Any]] = None
+    if audio_asset_id is not None:
+        user_audio = (await _get_project_assets(
+            db, project.id, [audio_asset_id])).get(audio_asset_id)
+        if user_audio is None:
+            raise TemplateFlowError(
+                404, "Audio asset is project me nahi mila")
+        if user_audio.media_type != MediaType.AUDIO:
+            raise TemplateFlowError(
+                422, "audio_asset_id ek audio file hona chahiye "
+                     f"(ye {user_audio.media_type.value} hai)")
+    if beat_sync and user_audio is None:
+        warnings.append(
+            "beat_sync manga gaya par audio upload nahi hai; cuts beat "
+            "par snap nahi hue (apna audio upload karke audio_asset_id do)")
+    if beat_sync and user_audio is not None:
+        import asyncio as _asyncio
+        from pathlib import Path as _Path
+
+        from app.services.beat_detection import (
+            detect_beats, snap_boundaries_to_beats)
+        from app.services.storage import get_storage_service
+
+        audio_path = _Path(get_storage_service().get_path(
+            user_audio.storage_key))
+        if not audio_path.is_file():
+            warnings.append(
+                "audio file local storage me nahi mili (S3?); beat "
+                "detection skip, audio track phir bhi lagega")
+        else:
+            try:
+                beat_info = await _asyncio.to_thread(
+                    detect_beats, str(audio_path))
+            except Exception as exc:  # decode failure: honest, no snap
+                warnings.append(f"beat detection fail: {exc}")
+                beat_info = None
+            if beat_info and beat_info.get("beats"):
+                snapped, report = snap_boundaries_to_beats(
+                    [item["duration"] for item in plan],
+                    beat_info["beats"])
+                for item, new_dur in zip(plan, snapped):
+                    item["duration"] = new_dur
+                beat_info["snap_report"] = report
+                n_snap = sum(1 for r in report if r["snapped"])
+                warnings.append(
+                    f"beat sync: {float(beat_info.get('bpm') or 0):g} BPM mila, "
+                    f"{n_snap}/{len(report)} cuts beat par snap hue")
+            elif beat_info:
+                warnings.append(
+                    "beat detection: " + str(beat_info.get("reason")))
+
     # Transitions between adjacent slots.  The compiler's xfade chain needs
     # a real transition on every adjacent pair or none at all (a "none" in
     # the middle desyncs its label chain), so mixed none/fade is coerced.
@@ -694,6 +751,14 @@ async def generate_timeline_from_template(
         )
         transitions = [t or {"type": "fade", "duration": 0.3} for t in transitions]
     if transitions and all(t is None for t in transitions):
+        transitions = [None] * len(transitions)
+    if beat_info and beat_info.get("beats"):
+        # A crossfade straddling the beat blurs the cut the beat sync
+        # just placed; beat-synced templates cut hard on the beat.
+        if any(t is not None for t in transitions):
+            warnings.append(
+                "beat sync ke liye transitions hard cut kar diye "
+                "(xfade beat ko dhundla kar deta)")
         transitions = [None] * len(transitions)
 
     clips: list[dict[str, Any]] = []
@@ -726,11 +791,20 @@ async def generate_timeline_from_template(
             props["speed_ramp"] = slot["speed_ramp"]
         if slot.get("genre"):
             props["genre"] = slot["genre"]
-        if asset.media_type == MediaType.IMAGE:
+        if asset.media_type == MediaType.IMAGE and slot.get("nested_zoom"):
+            # Photo-inside-photo: masked nested composite + seamless
+            # loop zoom in the compiler (not Ken Burns).
+            props["nested_zoom"] = slot["nested_zoom"]
+            props.pop("punch_in", None)
+        elif asset.media_type == MediaType.IMAGE:
             # Compiler zoompans still images; ken_burns props drive it.
             props["ken_burns"] = {"zoom_start": 1.0,
                                   "zoom_end": 1.25 if slot.get("punch_in")
                                   else 1.15}
+        elif slot.get("nested_zoom"):
+            warnings.append(
+                f"slot {idx}: nested zoom sirf photo par hota hai; "
+                "video par normal clip lagega")
         if i < len(transitions) and transitions[i] is not None:
             props["transition"] = transitions[i]
 
@@ -742,12 +816,21 @@ async def generate_timeline_from_template(
             tp = slot.get("text_plan") or rb.text_plan(
                 text, genre=slot.get("genre") or "general",
                 role=slot.get("role") or "scene")
+            # Exact segment-boundary sync: the visible segment ends
+            # where the next clip starts (cursor + dur - overlap),
+            # NOT at cursor + dur -- the old duration ran the slot
+            # text through the whole xfade into the next segment.
+            _trans_out = transitions[i] if i < len(transitions) else None
+            overlap_out = float(_trans_out["duration"]) if _trans_out else 0.0
+            seg_start = round(cursor, 3)
+            seg_end = round(cursor + dur - overlap_out, 3)
             graphics_layers.append({
                 "id": str(uuid.uuid4()),
                 "layer_type": "text",
                 "content": text,
-                "start_time": round(cursor, 3),
-                "duration": round(dur, 3),
+                "start_time": seg_start,
+                "end_time": seg_end,
+                "duration": round(seg_end - seg_start, 3),
                 "font_size": tp["font_size"],
                 "font_color": "#FFFFFF",
                 "font_family": "Arial",
@@ -823,9 +906,50 @@ async def generate_timeline_from_template(
     }
     if global_color:
         timeline_json["color_settings"] = global_color
+    # User-uploaded audio wins over template audio.  It is trimmed /
+    # looped by the compiler to the timeline length; source range is
+    # clamped to the real file so the compiler never reads past EOF.
+    if user_audio is not None:
+        src_len = float(user_audio.duration or total_duration)
+        # Loop short audio with repeated clips (a single clip with
+        # source < timeline would be tempo-stretched by the compiler).
+        audio_clips = []
+        cursor_a, order = 0.0, 0
+        while cursor_a < total_duration - 1e-6 and order < 100:
+            seg = min(src_len, total_duration - cursor_a)
+            audio_clips.append({
+                "id": str(uuid.uuid4()), "type": "audio",
+                "source": {"media_asset_id": str(user_audio.id),
+                           "storage_key": user_audio.storage_key},
+                "source_start": 0.0,
+                "source_end": round(seg, 3),
+                "source_duration": round(seg, 3),
+                "timeline_start": round(cursor_a, 3),
+                "timeline_duration": round(seg, 3),
+                "timeline_end": round(cursor_a + seg, 3),
+                "sequence_order": order,
+                "properties": {
+                    "role": "background_music",
+                    "source": "user_upload",
+                    "filename": user_audio.original_filename,
+                    "beat_sync": bool(beat_info and beat_info.get("beats")),
+                    "bpm": (beat_info or {}).get("bpm"),
+                },
+            })
+            cursor_a += seg
+            order += 1
+        timeline_json["tracks"].append({
+            "id": "audio-1", "type": "audio", "track_index": 1,
+            "clips": audio_clips,
+        })
+        if beat_info is not None:
+            timeline_json["metadata"]["director"]["beat_sync"] = {
+                k: beat_info.get(k) for k in
+                ("bpm", "beats", "confidence", "method", "snap_report")}
+            timeline_json["beatmap"] = beat_info.get("beats") or timeline_json["beatmap"]
     # Template background audio, when the template carries one and it
     # belongs to this project (compiler mixes explicit audio tracks only).
-    if template.audio_asset_id:
+    elif template.audio_asset_id:
         audio = assets.get(template.audio_asset_id) or (
             await _get_project_assets(db, project.id, [template.audio_asset_id])
         ).get(template.audio_asset_id)

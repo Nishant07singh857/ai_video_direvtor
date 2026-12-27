@@ -309,7 +309,11 @@ async def test_generate_mixed_photo_video_timeline(
     # Text slot rendered as a graphics layer over slot 0.
     layers = tl["graphics_layers"]
     assert len(layers) == 1 and layers[0]["content"] == "Hello World"
-    assert layers[0]["start_time"] == 0.0 and layers[0]["duration"] == 2.0
+    # Exact segment boundary: slot 0 text ends where clip 1 starts
+    # (2.0 - 0.5 xfade overlap), not after the transition.
+    assert layers[0]["start_time"] == 0.0
+    assert layers[0]["end_time"] == clips[1]["timeline_start"] == 1.5
+    assert layers[0]["duration"] == 1.5
     assert clips[0]["properties"]["text_overlay"]["text"] == "Hello World"
 
     row = (await db_session.execute(
