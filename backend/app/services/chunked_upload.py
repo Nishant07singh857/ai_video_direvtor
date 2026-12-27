@@ -14,8 +14,8 @@ Protocol (see api/media.py):
   abort   -> delete .part + sidecar
 
 This replaces "one giant multipart POST; any interruption = start over"
-for large files on flaky connections. Local-filesystem storage only: with
-S3 storage the client should use S3 multipart directly (not implemented).
+for large files on flaky connections. Chunks stage on local disk; on complete the file is published through
+the configured storage provider, so S3-compatible storage works too.
 """
 
 from __future__ import annotations
@@ -56,9 +56,12 @@ def _paths(project_id: uuid.UUID, upload_id: str) -> tuple[Path, Path]:
         uuid.UUID(upload_id)
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=404, detail="Upload session not found")
-    storage = get_storage_service()
-    part = Path(storage.get_path(f"uploads/{project_id}/{upload_id}.part"))
-    meta = Path(storage.get_path(f"uploads/{project_id}/{upload_id}.json"))
+    # Staging is always local (resumable .part file); publishing on
+    # complete goes through the configured provider (local or S3).
+    from app.services.storage import LocalStorageService
+    staging = LocalStorageService()
+    part = Path(staging.get_path(f"uploads/{project_id}/{upload_id}.part"))
+    meta = Path(staging.get_path(f"uploads/{project_id}/{upload_id}.json"))
     return part, meta
 
 
@@ -218,9 +221,18 @@ async def complete_upload(
 
         ext = Path(meta["filename"]).suffix.lower()
         storage_key = f"projects/{project_id}/{uuid.uuid4()}{ext}"
-        final_path = Path(get_storage_service().get_path(storage_key))
-        final_path.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(part_path, final_path)
+        storage = get_storage_service()
+        if hasattr(storage, "get_path") and type(storage).__name__ == "LocalStorageService":
+            final_path = Path(storage.get_path(storage_key))
+            final_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part_path, final_path)
+        else:
+            # S3-compatible: stream staged file to object storage.
+            def _publish() -> None:
+                with open(part_path, "rb") as fh:
+                    storage.save(storage_key, fh)
+            await asyncio.to_thread(_publish)
+            part_path.unlink(missing_ok=True)
 
         media = MediaAsset(
             project_id=project_id,
