@@ -8,8 +8,13 @@ Semantics (kept stable for existing consumers):
   fallback); a missing FFmpeg degrades renders, not API availability.
 - ``GET /health``       -- deep informational report (DB, disk, FFmpeg, Redis,
   Celery, job-queue depth); always 200, ``status`` carries healthy/degraded.
-- ``GET /health/db|redis|celery`` -- single-dependency probes; 503 when the
-  dependency is unhealthy so external monitors can alert on status code.
+- ``GET /health/db|redis|celery`` -- single-dependency probes; 503 when a
+  *required* dependency is unhealthy so external monitors can alert on
+  status code.  Redis is required only when Celery is enabled; with the
+  sync fallback it is optional, so a missing Redis reports
+  ``degraded_optional`` with 200 instead of a misleading red "unhealthy".
+  Database payloads carry the actual ``database_type``/``database_label``
+  (SQLite local vs PostgreSQL) -- never a hardcoded label.
 
 No payload ever contains connection strings, exception text or absolute
 filesystem paths.  Probes fail fast (short timeouts, no retries) -- a health
@@ -112,7 +117,9 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "checks": {
-            "database": {"ok": db_ok, "latency_ms": db_latency_ms},
+            "database": {"ok": db_ok, "latency_ms": db_latency_ms,
+                         "database_type": db_check.get("database_type"),
+                         "database_label": db_check.get("database_label")},
             "disk": {"free_gb": disk_free_gb, "total_gb": disk_total_gb, "ok": disk_ok},
             # Basename only: absolute paths are needless information disclosure.
             "ffmpeg": {"ok": ffmpeg_check["ok"],
@@ -128,24 +135,38 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 @router.get("/health/db")
 async def db_health_check(db: AsyncSession = Depends(get_db)) -> JSONResponse:
     check = await check_database(db)
+    label = {"database_type": check.get("database_type"),
+             "database_label": check.get("database_label")}
     if check["ok"]:
         return JSONResponse(status_code=200,
                             content={"status": "healthy", "database": "connected",
-                                     "latency_ms": check["latency_ms"]})
+                                     "latency_ms": check["latency_ms"], **label})
     return JSONResponse(status_code=503,
                         content={"status": "unhealthy", "database": "disconnected",
-                                 "error": "database unavailable"})
+                                 "error": "database unavailable", **label})
 
 
 @router.get("/health/redis")
 async def redis_health_check() -> JSONResponse:
-    """Check Redis connectivity — 503 (not a stack trace) when absent/unreachable."""
+    """Redis probe: 503 only when Redis is required (Celery on) and down.
+
+    Optional Redis (Celery off / sync fallback) down is
+    ``degraded_optional`` with 200 -- visible, but not an outage.
+    """
     check = await check_redis()
     healthy = bool(check["ok"])
+    optional = bool(check.get("optional", not settings.CELERY_ENABLED))
+    if healthy:
+        status, code = "healthy", 200
+    elif optional:
+        status, code = "degraded_optional", 200
+    else:
+        status, code = "unhealthy", 503
     return JSONResponse(
-        status_code=200 if healthy else 503,
-        content={"status": "healthy" if healthy else "unhealthy",
-                 "redis": check["status"]},
+        status_code=code,
+        content={"status": status, "redis": check["status"],
+                 "required": not optional, "optional": optional,
+                 "detail": check.get("detail")},
     )
 
 

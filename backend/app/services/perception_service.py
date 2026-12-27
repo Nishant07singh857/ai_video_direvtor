@@ -59,9 +59,9 @@ from app.models.project import Project
 logger = logging.getLogger(__name__)
 
 INSTALL_HINT = (
-    "light route: pip install -r backend/requirements-perception.txt "
-    "(onnxruntime) + rakho ek YOLO .onnx model PERCEPTION_YOLO_ONNX_MODEL "
-    "path par (ya ./models/yolov8n.onnx); heavy route: ultralytics/torch. "
+    "light route: pip install -r backend/requirements-perception.txt && "
+    "python scripts/download_perception_model.py (pinned YOLO ONNX, "
+    "sha256-verified, ./models me); heavy route: ultralytics/torch. "
     "PERCEPTION_ENABLED=false se perception band hota hai"
 )
 
@@ -283,8 +283,14 @@ class YoloDetector:
 def onnx_model_candidates() -> list[Path]:
     """Conventional local locations searched for a YOLO .onnx model."""
     names = ("yolov8n.onnx", "yolov10n.onnx", "yolo11n.onnx", "yolo.onnx")
+    # Repo-root models/ is where scripts/download_perception_model.py
+    # puts the file; resolve it relative to this package too, so the
+    # model is found whether the backend runs from repo root or backend/.
+    backend_root = Path(__file__).resolve().parents[2]
     roots = [
         Path.cwd() / "models",
+        backend_root.parent / "models",
+        backend_root / "models",
         Path(settings.MEDIA_STORAGE_ROOT) / "models",
         Path.home() / ".cache" / "ai-video-director" / "models",
     ]
@@ -523,9 +529,9 @@ def perception_status() -> dict:
             "(tesseract binary + pytesseract sabse halka route hai)")
     if not settings.TRANSCRIPTION_ENABLED:
         notes.append(
-            "transcript band hai (TRANSCRIPTION_ENABLED=false; Whisper "
-            f"model '{settings.TRANSCRIPTION_MODEL_SIZE}' pehle use par "
-            "download hoga)")
+            "transcript band hai (TRANSCRIPTION_ENABLED=false; captions "
+            "ke liye python scripts/download_whisper_model.py chalao, "
+            "phir printed env set karke restart karo)")
     return {
         "enabled": enabled,
         "effective_available": bool(enabled and (yolo_available or ocr_available)),

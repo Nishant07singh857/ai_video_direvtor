@@ -31,17 +31,37 @@ REDIS_TIMEOUT_SECONDS = 0.5
 CELERY_TIMEOUT_SECONDS = 1.0
 
 
+def database_type_label(database_url: Optional[str] = None) -> Dict[str, str]:
+    """Actual configured database kind + human label (never credentials).
+
+    The landing page used to hardcode "PostgreSQL" even on a local
+    SQLite dev setup; the label now comes from the real DATABASE_URL
+    scheme so the UI cannot claim a database that is not in use.
+    """
+    url = (database_url if database_url is not None
+           else str(getattr(settings, "DATABASE_URL", "") or "")).strip().lower()
+    scheme = url.split("://", 1)[0].split("+", 1)[0] if "://" in url else ""
+    if scheme == "sqlite":
+        return {"database_type": "sqlite", "database_label": "SQLite (local)"}
+    if scheme in ("postgresql", "postgres"):
+        return {"database_type": "postgresql", "database_label": "PostgreSQL"}
+    if scheme:
+        return {"database_type": scheme, "database_label": scheme}
+    return {"database_type": "unknown", "database_label": "Database"}
+
+
 async def check_database(db: AsyncSession) -> Dict[str, Any]:
     """Ping the DB through an existing session."""
     t0 = time.monotonic()
+    label = database_type_label()
     try:
         await asyncio.wait_for(db.execute(text("SELECT 1")), timeout=DB_TIMEOUT_SECONDS)
         return {"ok": True, "status": "connected",
-                "latency_ms": round((time.monotonic() - t0) * 1000, 1)}
+                "latency_ms": round((time.monotonic() - t0) * 1000, 1), **label}
     except Exception as exc:
         logger.alert("dependency_down", "database probe failed",
                      dependency="database", error_type=type(exc).__name__)
-        return {"ok": False, "status": "unavailable", "latency_ms": None}
+        return {"ok": False, "status": "unavailable", "latency_ms": None, **label}
 
 
 async def check_database_standalone() -> Dict[str, Any]:
@@ -54,7 +74,8 @@ async def check_database_standalone() -> Dict[str, Any]:
     except Exception as exc:  # session factory itself failed
         logger.alert("dependency_down", "database session creation failed",
                      dependency="database", error_type=type(exc).__name__)
-        return {"ok": False, "status": "unavailable", "latency_ms": None}
+        return {"ok": False, "status": "unavailable", "latency_ms": None,
+                **database_type_label()}
 
 
 def check_disk() -> Dict[str, Any]:
@@ -98,10 +119,31 @@ def check_ffmpeg() -> Dict[str, Any]:
     return {"ok": ok, "status": "available" if ok else "missing"}
 
 
+def _redis_requirement() -> Dict[str, Any]:
+    """Redis is required only when Celery workers are expected.
+
+    With Celery disabled the app runs on the sync fallback, so a missing
+    Redis is an optional/degraded extra -- the landing page must say so
+    instead of showing a red "Unhealthy" for a by-design local setup.
+    """
+    required = bool(getattr(settings, "CELERY_ENABLED", False))
+    return {"required": required, "optional": not required}
+
+
+def _redis_down(status: str) -> Dict[str, Any]:
+    req = _redis_requirement()
+    if req["optional"]:
+        return {"ok": False, "status": f"{status}_optional", **req,
+                "detail": "Redis optional hai (Celery off, sync fallback); "
+                          "app bina Redis chal raha hai"}
+    return {"ok": False, "status": status, **req,
+            "detail": "Celery on hai; Redis broker chahiye"}
+
+
 async def check_redis() -> Dict[str, Any]:
     redis_url = getattr(settings, "REDIS_URL", None)
     if not redis_url:
-        return {"ok": False, "status": "not_configured"}
+        return _redis_down("not_configured")
     client = None
     try:
         import redis.asyncio as aioredis
@@ -112,11 +154,15 @@ async def check_redis() -> Dict[str, Any]:
             socket_timeout=REDIS_TIMEOUT_SECONDS,
         )
         await asyncio.wait_for(client.ping(), timeout=REDIS_TIMEOUT_SECONDS + 0.5)
-        return {"ok": True, "status": "connected"}
+        return {"ok": True, "status": "connected", **_redis_requirement(),
+                "detail": "Redis connected"}
     except Exception as exc:
-        logger.alert("dependency_down", "redis probe failed",
-                     dependency="redis", error_type=type(exc).__name__)
-        return {"ok": False, "status": "unavailable"}
+        # Optional Redis being down is expected locally; alerting on every
+        # health poll would cry wolf.  Required Redis down still alerts.
+        if _redis_requirement()["required"]:
+            logger.alert("dependency_down", "redis probe failed",
+                         dependency="redis", error_type=type(exc).__name__)
+        return _redis_down("unavailable")
     finally:
         if client is not None:
             try:

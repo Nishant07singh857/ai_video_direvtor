@@ -77,3 +77,7 @@ Thumbs.db
 # ==============================
 .agents/
 .claude/
+
+# Downloaded ML models (scripts/download_*.py) -- never commit weights
+/models/*.onnx
+/models/*.part

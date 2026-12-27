@@ -60,34 +60,49 @@ def build_integrations_status(gpu: Dict[str, Any]) -> Dict[str, Any]:
                      "sirf live call se prove hogi.", "llm-provider",
                      configured=True, model=settings.LLM_MODEL)
 
+    # Perception availability comes from the same status the perception
+    # API reports (ONNX light route first) -- not ultralytics-only.
+    from app.services.perception_service import perception_status
+
+    perc = perception_status()
     if not settings.PERCEPTION_ENABLED:
         perception = _entry(
             "disabled",
             "Perception off hai; storyline footage-content se grounded "
-            "nahi hai. PERCEPTION_ENABLED=true + optional deps chahiye.",
-            "perception-yolo--ocr--whisper", deps_installed=_module("ultralytics"))
-    elif not _module("ultralytics"):
-        perception = _entry(
-            "unavailable",
-            "PERCEPTION_ENABLED=true par ultralytics installed nahi; run "
-            "honest 501 dega. pip install -r requirements-perception.txt.",
-            "perception-yolo--ocr--whisper", deps_installed=False)
-    else:
+            "nahi hai. PERCEPTION_ENABLED=true karo.",
+            "perception-yolo--ocr--whisper",
+            deps_installed=bool(perc["yolo"]["available"]))
+    elif perc["effective_available"]:
+        route = ("ONNX YOLO" if perc["yolo"]["onnx_model_path"]
+                 else "ultralytics" if perc["yolo"]["ultralytics_installed"]
+                 else "OCR")
         perception = _entry(
             "available",
-            "Deps installed; YOLO weights pehle explicit run par download "
-            "honge. COCO classes generic hain (person/vehicle), named "
-            "character nahi pehchante. Run synchronous, frame cap lagu.",
+            f"Perception route ready ({route}). COCO classes generic hain "
+            "(person/vehicle/teddy bear), named character nahi pehchante. "
+            "Run synchronous, frame cap lagu.",
             "perception-yolo--ocr--whisper", deps_installed=True,
-            max_frames=settings.PERCEPTION_MAX_FRAMES)
+            max_frames=settings.PERCEPTION_MAX_FRAMES,
+            yolo=perc["yolo"], ocr=perc["ocr"])
+    else:
+        perception = _entry(
+            "unavailable",
+            "Perception on hai par koi route ready nahi: "
+            "pip install -r backend/requirements-perception.txt && "
+            "python scripts/download_perception_model.py (pinned YOLO "
+            "ONNX, sha256-verified). Tab tak run honest skip/501 dega.",
+            "perception-yolo--ocr--whisper", deps_installed=False,
+            yolo=perc["yolo"], ocr=perc["ocr"], notes=perc["notes"])
 
     if not settings.TRANSCRIPTION_ENABLED:
         transcription = _entry(
             "disabled",
-            "Transcription off hai; captions ke liye "
-            "TRANSCRIPTION_ENABLED=true (model pehle use par download).",
+            "Transcription off hai; captions ke liye: python "
+            "scripts/download_whisper_model.py phir printed env "
+            "(TRANSCRIPTION_ENABLED=true + model dir) set karke restart.",
             "perception-yolo--ocr--whisper",
-            deps_installed=_module("faster_whisper"))
+            deps_installed=_module("faster_whisper"),
+            model_size=settings.TRANSCRIPTION_MODEL_SIZE)
     elif not _module("faster_whisper"):
         transcription = _entry(
             "unavailable",
@@ -97,9 +112,12 @@ def build_integrations_status(gpu: Dict[str, Any]) -> Dict[str, Any]:
     else:
         transcription = _entry(
             "available",
-            "faster-whisper installed; model pehle use par download ho "
-            "sakta hai.", "perception-yolo--ocr--whisper",
-            deps_installed=True)
+            "faster-whisper installed; model "
+            f"'{settings.TRANSCRIPTION_MODEL_SIZE}' use hoga (local dir "
+            "ho to download nahi hoga).",
+            "perception-yolo--ocr--whisper",
+            deps_installed=True,
+            model_size=settings.TRANSCRIPTION_MODEL_SIZE)
 
     if settings.STORAGE_PROVIDER == "s3":
         s3_ready = bool((settings.S3_BUCKET or os.getenv("AWS_S3_BUCKET"))
