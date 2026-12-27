@@ -15,7 +15,8 @@ def test_chunked_upload_publishes_to_s3(monkeypatch, tmp_path):
     saved = {}
     class FakeS3:
         def save(self, key, fh):
-            saved[key] = fh.read(); return key
+            saved[key] = fh.read()
+            return key
     monkeypatch.setattr(chunked_upload, "get_storage_service", lambda: FakeS3())
     pid = uuid.uuid4()
     state = chunked_upload.init_upload(pid, filename="clip.mp4", media_type=MediaType.VIDEO, mime_type="video/mp4", total_size=5)
