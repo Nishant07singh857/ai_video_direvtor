@@ -208,6 +208,18 @@ def build_catalog() -> list[dict[str, Any]]:
                     explicit_style=transition if three_d else None,
                     timeline_time=cursor)
                 tp = rb.text_plan(text, genre=genre, role=role)
+                # Photo-inside-photo is a real nested composite with a
+                # seamless loop zoom, not Ken Burns + xfade: every slot
+                # carries the nested_zoom effect and NO transition
+                # (the loop frame matches, so the cut is invisible).
+                nested_zoom = (
+                    {"inner_scale": 0.5, "levels": 5,
+                     "border_frac": 0.012, "seamless_loop": True}
+                    if cat_slug == "ig-photo-inside-photo" else None)
+                if nested_zoom:
+                    trans = {"type": "none", "duration": 0.0,
+                             "why": "seamless loop: last frame = first "
+                                    "frame, transition ki zaroorat nahi"}
                 slots.append({
                     "slot_index": i,
                     "duration": slot_durs[i],
@@ -222,6 +234,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "color": _GRADES[grade_name],
                     "effect": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
                                if three_d else None),
+                    "nested_zoom": nested_zoom,
                     "genre": genre,
                     "text_plan": tp,
                     "punch_in": rb.punch_in_for(i, genre=genre, role=role),
@@ -256,6 +269,8 @@ def build_catalog() -> list[dict[str, Any]]:
                 "preview_note": "Ye style card hai, rendered preview nahi — "
                                 "apply karne par tumhari photo/video lagegi",
                 "genre": genre,
+                "nested_zoom": cat_slug == "ig-photo-inside-photo",
+                "beat_sync": cat_slug == "ig-beat-sync",
                 "rulebook": rb.rulebook_summary(genre),
                 "music_bpm_range": list(rb.profile(genre)["bpm"]),
                 "duck_db": rb.profile(genre)["duck_db"],
@@ -321,8 +336,6 @@ async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
     existing = (await db.execute(select(VideoTemplate).where(
         VideoTemplate.name == name,
         VideoTemplate.is_public.is_(True)))).scalars().first()
-    if existing is not None:
-        return existing
     width, height = {"9:16": (1080, 1920), "16:9": (1920, 1080),
                      "1:1": (1080, 1080)}[tpl["aspect_ratio"]]
     row = VideoTemplate(
@@ -341,11 +354,26 @@ async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
             "duck_db": tpl["duck_db"], "cover_frame": tpl["cover_frame"],
             "source": {"catalog_slug": slug, "category": tpl["category"],
                        "group": tpl["group"], "width": width, "height": height,
-                       "music_mood": tpl["music_mood"], "pace": tpl["pace"]},
+                       "music_mood": tpl["music_mood"], "pace": tpl["pace"],
+                       "nested_zoom": tpl.get("nested_zoom", False),
+                       "beat_sync": tpl.get("beat_sync", False)},
         },
         is_public=True,
         created_by=None,
     )
+    if existing is not None:
+        # Catalog recipes evolve (e.g. nested-zoom slots); refresh the
+        # seeded row so old DBs pick up the fix instead of serving the
+        # stale slot recipe forever.
+        if (existing.media_slots != row.media_slots
+                or existing.global_effects != row.global_effects):
+            existing.media_slots = row.media_slots
+            existing.global_effects = row.global_effects
+            existing.beatmap = row.beatmap
+            existing.description = row.description
+            await db.commit()
+            await db.refresh(existing)
+        return existing
     db.add(row)
     await db.commit()
     await db.refresh(row)

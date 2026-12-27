@@ -293,6 +293,10 @@ signed URLs.
   previews. `GET /templates/catalog/{slug}` for full slots.
 - `POST /templates/catalog/{slug}/apply` — one-click apply with the
   user's assets; with `instruction` it runs through the auto-editor.
+  Optional `audio_asset_id` (user-uploaded audio) + `beat_sync`
+  (defaults on for `ig-beat-sync-*`): cuts snap to detected beats.
+  `ig-photo-inside-photo-*` renders a real nested composite with a
+  seamless-loop zoom. See `docs/NESTED_ZOOM_BEAT_SYNC.md`.
 - 3D here is 3D *effect* animation (parallax/perspective/cube/page
   transitions/3D text). 3D character generation is not in this product;
   it needs an external video model.

@@ -10,6 +10,9 @@ import platform
 from typing import Any, Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 
+from video_engine.rendering.nested_zoom import (
+    nested_zoom_filter, validate_nested_zoom)
+
 
 # Phase 15: Recognized image file extensions for still-image timeline inputs
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"})
@@ -1040,7 +1043,13 @@ class TimelineCompiler:
 
                 # Phase 15: Ken Burns zoompan for still-image inputs
                 ext = os.path.splitext(clip.source_path)[1].lower()
-                if ext in IMAGE_EXTENSIONS:
+                nested = props.get("nested_zoom")
+                if ext in IMAGE_EXTENSIONS and nested:
+                    # Photo-inside-photo: masked composite + seamless
+                    # loop zoom, spliced as a graph at combine time.
+                    validate_nested_zoom(nested)
+                    prep_filters.append("__NESTED_ZOOM__")
+                elif ext in IMAGE_EXTENSIONS:
                     ken = props.get("ken_burns", {})
                     zoom_start = ken.get("zoom_start", 1.0)
                     zoom_end = ken.get("zoom_end", 1.2)
@@ -1066,7 +1075,7 @@ class TimelineCompiler:
 
                 # 2. Scale & Pad / Smart Auto-Reframe Crop
                 smart_crop = props.get("smart_crop") or output_settings.get("smart_crop", {})
-                if isinstance(smart_crop, dict) and smart_crop.get("enabled"):
+                if isinstance(smart_crop, dict) and smart_crop.get("enabled") and not nested:
                     center_x = float(smart_crop.get("center_x", 0.5))
                     prep_filters.extend([
                         f"crop=w='min(iw,ih*{w}/{h})':h='min(ih,iw*{h}/{w})':x='min(max(0,iw*{center_x}-(min(iw,ih*{w}/{h}))/2),iw-(min(iw,ih*{w}/{h})))':y='(ih-min(ih,iw*{h}/{w}))/2'",
@@ -1093,6 +1102,8 @@ class TimelineCompiler:
                             "setsar=1",
                             f"fps={fps}"
                         ])
+                    elif nested and ext in IMAGE_EXTENSIONS:
+                        pass  # nested composite already fills the frame
                     else:
                         # Full-frame fill (business-ad fix): blurred
                         # background fill instead of black letterbox bars.
@@ -1103,7 +1114,7 @@ class TimelineCompiler:
                 # Rulebook punch-in zoom (properties.punch_in {from,to,
                 # seconds}): scale expression per frame, centre crop.
                 punch = props.get("punch_in")
-                if isinstance(punch, dict):
+                if isinstance(punch, dict) and not nested:
                     try:
                         z_from = float(punch.get("from", 1.0))
                         z_to = float(punch.get("to", 1.18))
@@ -1196,9 +1207,33 @@ class TimelineCompiler:
                         "tpad=stop_mode=clone:stop_duration=1")
 
                 # Combine prep filters (splice blurred-fill graph if marked)
+                nz_at = next((j for j, f in enumerate(prep_filters)
+                              if f == "__NESTED_ZOOM__"), None)
                 fill_at = next((j for j, f in enumerate(prep_filters)
                                 if f.startswith("__BLUR_FILL_")), None)
-                if fill_at is None:
+                if nz_at is not None:
+                    pre = prep_filters[:nz_at]
+                    post = prep_filters[nz_at + 1:]
+                    # setpts before the loop would shift the still's
+                    # pts; the composite builder loops from t=0 and the
+                    # post chain trims/shifts to the timeline.
+                    pre = [f for f in pre if not f.startswith("setpts=")]
+                    cfg = validate_nested_zoom(props["nested_zoom"])
+                    graph_in = f"nzsrc{i}"
+                    pre_chain = (",".join(pre) + ",") if pre else ""
+                    post_chain = ("," + ",".join(post)) if post else ""
+                    filter_parts.append(
+                        f"[{input_idx}:v]{pre_chain}null[{graph_in}]")
+                    filter_parts.append(nested_zoom_filter(
+                        f"[{graph_in}]", f"nzout{i}", width=w, height=h,
+                        fps=fps, duration=clip.timeline_duration,
+                        prefix=f"c{i}_",
+                        inner_scale=cfg["inner_scale"],
+                        levels=int(cfg["levels"]),
+                        border_frac=cfg["border_frac"]))
+                    filter_parts.append(
+                        f"[nzout{i}]null{post_chain}[{label}]")
+                elif fill_at is None:
                     filter_parts.append(
                         f"[{input_idx}:v]{','.join(prep_filters)}[{label}]")
                 else:
@@ -1370,7 +1405,12 @@ class TimelineCompiler:
                 font_color = _get_val(layer, "font_color", "#FFFFFF")
                 start_time = float(_get_val(layer, "start_time", 0.0) or 0.0)
                 duration = float(_get_val(layer, "duration", 5.0) or 5.0)
-                end_time = start_time + duration
+                # Explicit end_time is the exact segment boundary the
+                # producer computed; start+duration can drift by float
+                # rounding and bleed one frame into the next segment.
+                raw_end = _get_val(layer, "end_time")
+                end_time = (float(raw_end) if raw_end is not None
+                            else start_time + duration)
 
                 # Position: model stores 0-1 normalized, convert to pixels, or absolute
                 raw_x = _get_val(layer, "position_x", 0.5)
@@ -1459,7 +1499,10 @@ class TimelineCompiler:
                         f":fontcolor={font_color}"
                         f":text='{esc_line}':expansion=none"
                         f":x={x_expr}:y={y_line}"
-                        f":enable='between(t,{start_time},{end_time})'"
+                        # [start, end): between() is inclusive at both
+                        # ends, so at an exact segment boundary frame
+                        # the old and new slot texts both drew.
+                        f":enable='gte(t,{start_time:g})*lt(t,{end_time:g})'"
                         f"{box_params}"
                         f"{alpha_param}"
                         f"{shadow_params}"

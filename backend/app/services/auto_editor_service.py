@@ -795,6 +795,52 @@ async def build_auto_edit(
                           f"visual change har {genre_profile['visual_change_min']:g}-"
                           f"{genre_profile['visual_change_max']:g}s"})
 
+    # Beat-synced cuts: only on audio the user uploaded, only when the
+    # chosen template is a beat-sync format (ig-beat-sync).  Detection
+    # failure is reported, never faked.
+    beat_info = None
+    if template and template.get("beat_sync") and audio_assets:
+        import asyncio as _asyncio
+        from pathlib import Path as _Path
+
+        from app.services.beat_detection import (
+            detect_beats, snap_boundaries_to_beats)
+        from app.services.storage import get_storage_service
+
+        audio_path = _Path(get_storage_service().get_path(
+            audio_assets[0].storage_key))
+        if audio_path.is_file():
+            try:
+                beat_info = await _asyncio.to_thread(
+                    detect_beats, str(audio_path))
+            except Exception as exc:
+                warnings.append(f"beat detection fail: {exc}")
+            if beat_info and beat_info.get("beats"):
+                snapped, report = snap_boundaries_to_beats(
+                    [float(pc["duration"]) for pc in plan_clips],
+                    beat_info["beats"])
+                for pc, new_dur in zip(plan_clips, snapped):
+                    pc["duration"] = new_dur
+                beat_info["snap_report"] = report
+                decisions.append({
+                    "time": 0.0,
+                    "decision": f"Beat sync: uploaded audio me "
+                                f"{beat_info['bpm']:g} BPM mila, "
+                                f"{sum(1 for r in report if r['snapped'])}/"
+                                f"{len(report)} cuts beat par snap, "
+                                "hard cut rakhe"})
+            elif beat_info:
+                warnings.append("beat detection: "
+                                + str(beat_info.get("reason")))
+        else:
+            warnings.append("audio file local storage me nahi mili; "
+                            "beat sync skip")
+    elif template and template.get("beat_sync") and not audio_assets:
+        warnings.append(
+            "beat-sync template hai par audio upload nahi hai; apna "
+            "audio upload karo to cuts beat par snap honge (trending "
+            "gaana app nahi lata -- copyright)")
+
     aspect = intent["aspect_ratio"] or (
         "9:16" if any((a.height or 0) > (a.width or 0) for a in visual) else "16:9")
     width, height = ASPECTS[aspect]
@@ -845,7 +891,13 @@ async def build_auto_edit(
                               **rb.broll_cadence(genre)}
         props["visual_change_deadline"] = round(
             cursor + genre_profile["visual_change_max"], 3)
-        if a.media_type == MediaType.IMAGE:
+        if a.media_type == MediaType.IMAGE and template \
+                and template.get("nested_zoom"):
+            props["nested_zoom"] = {
+                "inner_scale": 0.5, "levels": 5,
+                "border_frac": 0.012, "seamless_loop": True}
+            props.pop("punch_in", None)
+        elif a.media_type == MediaType.IMAGE:
             if intent["three_d"]:
                 props["ken_burns"] = {
                     "zoom_start": 1.05, "zoom_end": 1.28, "mode": "parallax_3d",
@@ -865,7 +917,11 @@ async def build_auto_edit(
             cx = (float(bbox.get("x_min", 0.25)) + float(bbox.get("x_max", 0.75))) / 2
             props["smart_crop"] = {"enabled": True,
                                    "center_x": max(0.1, min(0.9, cx))}
-        if i < len(plan_clips) - 1:
+        if i < len(plan_clips) - 1 and (
+                props.get("nested_zoom")
+                or (beat_info and beat_info.get("beats"))):
+            tdur = 0.0  # seamless loop / beat cut: hard cut, no xfade
+        elif i < len(plan_clips) - 1:
             nxt = plan_clips[i + 1]
             match = rb.match_cut_score(
                 f"{a.original_filename} {pc.get('labels') or ''}",
@@ -906,11 +962,16 @@ async def build_auto_edit(
             if text in (intent.get("title"), intent.get("offer_text"),
                         intent.get("cta_text")) or " - Rs " in str(text):
                 tp = {**tp, "text": text, "truncated": False}
+            # Exact segment boundary: text ends where the next clip
+            # starts (cursor + dur - tdur), not after the xfade.
+            seg_start = round(cursor, 3)
+            seg_end = round(cursor + dur - tdur, 3)
             graphics.append({
                 "id": str(uuid.uuid4()),
                 "layer_type": "lower_third" if i else "text",
-                "content": tp["text"], "start_time": round(cursor, 3),
-                "duration": round(dur, 3),
+                "content": tp["text"], "start_time": seg_start,
+                "end_time": seg_end,
+                "duration": round(seg_end - seg_start, 3),
                 "font_size": tp["font_size"],
                 "font_color": "#FFFFFF", "font_family": "Arial",
                 "position_x": 0.5, "position_y": tp["position_y"],
@@ -961,12 +1022,24 @@ async def build_auto_edit(
                     span = max(0.5, (t.end_time - t.start_time) / speed)
                     base = clip["timeline_start"] + \
                         (t.start_time - clip["source_start"]) / speed
+                    # Chunks partition the span exactly and never run
+                    # past this clip's visible segment boundary.
+                    trans = clip["properties"].get("transition") or {}
+                    seg_end = clip["timeline_end"] - float(
+                        trans.get("duration") or 0.0)
                     for ci, chunk in enumerate(chunks):
+                        c_start = round(base + span * ci / len(chunks), 3)
+                        c_end = round(min(
+                            base + span * (ci + 1) / len(chunks),
+                            seg_end), 3)
+                        if c_end <= c_start:
+                            continue
                         graphics.append({
                             "id": str(uuid.uuid4()), "layer_type": "subtitle",
                             "content": chunk,
-                            "start_time": round(base + span * ci / len(chunks), 3),
-                            "duration": round(span / len(chunks), 3),
+                            "start_time": c_start,
+                            "end_time": c_end,
+                            "duration": round(c_end - c_start, 3),
                             "font_size": 44 if genre == "kids" else 40,
                             "font_color": "#FFFFFF",
                             "font_family": "Arial", "position_x": 0.5,
