@@ -42,6 +42,37 @@ def _transcription_timeout() -> float:
     except ValueError:
         return 600.0
 
+
+def _wav_waveform(path: str):
+    """16kHz mono PCM WAV -> float32 numpy waveform, or None.
+
+    Feeding faster-whisper a waveform bypasses its PyAV decode path
+    (``av.open(..., metadata_errors=...)`` crashes on older PyAV --
+    live failure 2026-12-27).  We already extract 16kHz mono WAV with
+    FFmpeg, so stdlib ``wave`` is enough; anything else returns None
+    and the caller falls back to passing the file path.
+    """
+    import wave
+
+    try:
+        with wave.open(path, "rb") as wav:
+            if wav.getframerate() != 16000 or wav.getnchannels() != 1:
+                return None
+            frames = wav.readframes(wav.getnframes())
+            width = wav.getsampwidth()
+    except Exception:
+        return None
+    import numpy as np
+
+    if width == 2:
+        return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if width == 4:
+        return np.frombuffer(frames, dtype=np.int32).astype(np.float32) / 2147483648.0
+    if width == 1:
+        return (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    return None
+
+
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 from enum import Enum as PyEnum
@@ -493,8 +524,9 @@ class FasterWhisperSpeechAnalyzer(SpeechAnalyzer):
                     device=self.config.device,
                     compute_type="int8" if self.config.device == "cpu" else "float16",
                 )
+            waveform = _wav_waveform(audio_path)
             segments_iter, info = self._model.transcribe(
-                audio_path,
+                waveform if waveform is not None else audio_path,
                 language=language or self.config.language,
                 beam_size=kwargs.get("beam_size", self.config.beam_size),
                 word_timestamps=True,
@@ -709,8 +741,9 @@ async def transcribe_video(
         try:
             from faster_whisper import WhisperModel  # type: ignore
             model = WhisperModel(model_size, device="cpu", compute_type="int8")
+            waveform = _wav_waveform(tmp_wav)
             segments_iter, info = model.transcribe(
-                tmp_wav,
+                waveform if waveform is not None else tmp_wav,
                 language=language,
                 word_timestamps=True,
             )

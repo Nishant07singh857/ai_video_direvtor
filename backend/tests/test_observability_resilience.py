@@ -178,20 +178,28 @@ async def test_db_down_readiness_and_db_probe_503(client, broken_db):
 
 @pytest.mark.asyncio
 async def test_redis_absent_503_clean(client, monkeypatch):
+    # Required Redis (Celery on) down = 503 unhealthy, clean body.
     async def fake_redis():
-        return {"ok": False, "status": "unavailable"}
+        return {"ok": False, "status": "unavailable", "required": True,
+                "optional": False, "detail": "Celery on hai; Redis broker chahiye"}
 
     monkeypatch.setattr("app.api.health.check_redis", fake_redis)
     resp = await client.get("/api/v1/health/redis")
     assert resp.status_code == 503
-    assert resp.json() == {"status": "unhealthy", "redis": "unavailable"}
+    body = resp.json()
+    assert body["status"] == "unhealthy" and body["redis"] == "unavailable"
+    assert body["required"] is True and body["optional"] is False
 
 
 @pytest.mark.asyncio
 async def test_redis_probe_unreachable_is_honest(monkeypatch):
+    # Test env has Celery disabled: Redis is optional, so unreachable is
+    # honestly not-ok but labelled optional (landing must not show red).
     monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:63999/0")
     check = await observability.check_redis()
-    assert check == {"ok": False, "status": "unavailable"}
+    assert check["ok"] is False
+    assert check["status"] == "unavailable_optional"
+    assert check["optional"] is True and check["required"] is False
 
 
 @pytest.mark.asyncio

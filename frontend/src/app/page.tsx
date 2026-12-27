@@ -38,6 +38,7 @@ export default function HomePage() {
     const configs: Record<string, { bg: string; text: string; label: string }> = {
       healthy: { bg: 'bg-green-100', text: 'text-green-800', label: 'Healthy' },
       unhealthy: { bg: 'bg-red-100', text: 'text-red-800', label: 'Unhealthy' },
+      degraded_optional: { bg: 'bg-amber-100', text: 'text-amber-800', label: 'Optional — off' },
       connected: { bg: 'bg-green-100', text: 'text-green-800', label: 'Connected' },
       disconnected: { bg: 'bg-red-100', text: 'text-red-800', label: 'Disconnected' },
     };
@@ -105,8 +106,18 @@ export default function HomePage() {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {[
               { title: 'Backend API', health, detail: health?.app },
-              { title: 'PostgreSQL', health: dbHealth, detail: dbHealth?.database },
-              { title: 'Redis', health: redisHealth, detail: redisHealth?.redis },
+              {
+                // Real database kind from the backend (SQLite local /
+                // PostgreSQL) -- never a hardcoded label.
+                title: dbHealth?.database_label || 'Database',
+                health: dbHealth,
+                detail: dbHealth?.database,
+              },
+              {
+                title: redisHealth?.optional ? 'Redis (optional)' : 'Redis',
+                health: redisHealth,
+                detail: redisHealth?.detail || redisHealth?.redis,
+              },
             ].map(({ title, health: h, detail }) => (
               <Card key={title} className={loading ? 'animate-pulse' : ''}>
                 <CardContent className="pt-6">

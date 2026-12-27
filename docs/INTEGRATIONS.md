@@ -46,30 +46,47 @@ prove (mocks sit at the boundary and are labelled as such).
 ## Perception (YOLO + OCR + Whisper)
 
 - **What it powers:** grounded storyline candidates citing real object
-  detections, OCR text, and transcript dialogue.
-- **Env:** `PERCEPTION_ENABLED=true` +
-  `pip install -r backend/requirements-perception.txt` (heavy optional
-  deps, **not** in the prod image — rebuild the image with them),
-  `PERCEPTION_YOLO_MODEL=yolo11n.pt`, `PERCEPTION_OCR_ENGINE`
-  (`paddleocr|easyocr|tesseract`; tesseract also needs the binary),
-  `PERCEPTION_SAMPLE_INTERVAL_SECONDS=2.0`,
-  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=300`.
-  Transcription separately: `TRANSCRIPTION_ENABLED=true` (faster-whisper
-  `base`, ~145 MB model download on first use into the HF cache).
-- **Cost:** no per-call fee (open weights), but real compute: CPU/GPU
-  time per run, disk for weights, egress for the first download. Weights
-  download **only** on the first explicit run — never implicitly.
-- **Verify live:** enable, install deps, run
-  `POST /projects/{id}/perception/run` on a real clip, then check the
-  summary events cite actual detections/OCR/transcript lines from that
-  footage. This exact live model run has **not** been executed in the
-  dev/CI environment (downloads blocked there) — code paths are proven
-  via dependency-injection tests; your first run is the live proof.
-- **Known limits:** YOLO COCO classes are generic (`person`, `vehicle`,
-  …) — it will not recognise a named character like "Monto". A run is
+  detections, OCR text, and transcript dialogue; hook/climax roles by
+  perception salience (content-aware, not just position).
+- **Light route (recommended, no torch):**
+  `pip install -r backend/requirements-perception.txt` (onnxruntime) +
+  `python scripts/download_perception_model.py` — downloads a pinned
+  YOLO ONNX export (yolov10n ~9.4MB default, yolov8n ~12.8MB) into
+  `./models/`, SHA-256 verified, auto-discovered (or set
+  `PERCEPTION_YOLO_ONNX_MODEL`). Community ONNX exports (official
+  Ultralytics HF repos ship only `.pt`); live-proven 2026-12-23 and
+  2026-12-27 on CPU. `--check` reports status without downloading.
+- **Heavy route:** `PERCEPTION_YOLO_BACKEND=ultralytics` with
+  ultralytics/torch installed (uncomment in
+  `backend/requirements-perception.txt`); weights download on first
+  explicit run.
+- **Env:** `PERCEPTION_ENABLED=true` (default on, graceful skip when no
+  route is ready; `false` forces off), `PERCEPTION_YOLO_BACKEND`
+  (`auto|onnx|ultralytics`), `PERCEPTION_OCR_ENGINE`
+  (`tesseract` default — also needs the tesseract binary + Hindi data;
+  `paddleocr|easyocr` heavy), `PERCEPTION_SAMPLE_INTERVAL_SECONDS=2.0`,
+  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=300`,
+  optional `PERCEPTION_LABEL_MAP="teddy bear=Monto"` (declared rename,
+  not custom training).
+- **Captions / transcription (opt-in):**
+  `python scripts/download_whisper_model.py` (default `small` ~244MB —
+  the Hindi-usable size; `tiny`/`base` Hindi is garbled/Urdu-script),
+  then set the printed `TRANSCRIPTION_ENABLED=true` +
+  `TRANSCRIPTION_MODEL_SIZE=<model dir>` env and restart. Off by
+  default; nothing downloads implicitly; no transcript -> captions are
+  skipped with a warning, never invented.
+- **Cost:** no per-call fee (open weights), but real compute: CPU time
+  per run, disk for weights, egress for the one-time download.
+- **Verify live:** `GET /projects/{id}/perception/status`, then
+  `POST /projects/{id}/perception/run` on a real clip and check the
+  summary events cite actual detections/OCR/transcript lines.
+- **Known limits:** YOLO COCO classes are generic (`person`, `cat`,
+  `teddy bear`, …) — it will not recognise a named character like
+  "Monto" (label map only renames a whole class). A run is
   **synchronous** and capped at `PERCEPTION_MAX_FRAMES` sampled frames;
   long footage is sampled, not exhaustively scanned.
-- **Failure mode:** disabled or deps missing → honest `501`, no fake
+- **Failure mode:** disabled or no route ready → per-kind skip notes,
+  honest `501` only when nothing requested can run; no fake
   detections/captions.
 
 ## S3 storage

@@ -26,13 +26,16 @@ class TestHealthEndpoints:
         assert data["database"] == "connected"
 
     async def test_redis_health_check(self, client):
-        # Single-dependency probe: 200 when Redis is up, 503 when it is
-        # absent/unreachable (monitors alert on the status code); the
-        # body's status must agree with the code either way.
+        # Single-dependency probe: 200 healthy when Redis is up, 200
+        # degraded_optional when Redis is optional (Celery off) and
+        # down, 503 unhealthy only when required Redis is down.
         response = await client.get(f"{settings.API_V1_PREFIX}/health/redis")
         assert response.status_code in (200, 503)
         data = response.json()
-        assert data["status"] == ("healthy" if response.status_code == 200 else "unhealthy")
+        if response.status_code == 503:
+            assert data["status"] == "unhealthy" and data["required"] is True
+        else:
+            assert data["status"] in ("healthy", "degraded_optional")
 
 
 class TestAuthEndpoints:

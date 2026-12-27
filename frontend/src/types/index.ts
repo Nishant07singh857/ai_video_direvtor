@@ -77,7 +77,16 @@ export interface HealthResponse {
   app?: string;
   version?: string;
   database?: string;
+  // Actual configured database (sqlite local vs postgresql) from the
+  // backend -- the landing label must never hardcode "PostgreSQL".
+  database_type?: string;
+  database_label?: string;
   redis?: string;
+  // Redis is required only with Celery on; optional+down is
+  // "degraded_optional", not an outage.
+  required?: boolean;
+  optional?: boolean;
+  detail?: string;
   error?: string;
 }
 
