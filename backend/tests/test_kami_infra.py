@@ -1,5 +1,6 @@
 """Kami infra: S3 chunked publish, perception async job, frame cap."""
-import asyncio, io, uuid
+import asyncio
+import uuid
 from app.core.config import settings
 from app.services import chunked_upload
 from app.models import MediaType
@@ -20,8 +21,11 @@ def test_chunked_upload_publishes_to_s3(monkeypatch, tmp_path):
     state = chunked_upload.init_upload(pid, filename="clip.mp4", media_type=MediaType.VIDEO, mime_type="video/mp4", total_size=5)
     asyncio.run(chunked_upload.append_chunk(pid, state["upload_id"], offset=0, data=b"hello"))
     class FakeDB:
-        async def get(self, *a): return None
-        def add(self, obj): obj.id = uuid.uuid4(); self.obj = obj
+        async def get(self, *a):
+            return None
+        def add(self, obj):
+            obj.id = uuid.uuid4()
+            self.obj = obj
         async def commit(self): pass
         async def refresh(self, obj): pass
     media = asyncio.run(chunked_upload.complete_upload(FakeDB(), pid, state["upload_id"]))
