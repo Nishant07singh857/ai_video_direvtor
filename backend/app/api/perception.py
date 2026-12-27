@@ -9,6 +9,8 @@ disabled or its optional dependencies are not installed -- it never
 fabricates detections.  Reading stored events/summary works regardless.
 """
 
+import asyncio
+import uuid as _uuid
 from typing import Optional
 from uuid import UUID
 
@@ -37,6 +39,8 @@ class PerceptionRunRequest(BaseModel):
     # Subset of object_detection / ocr_text / transcript (alias: dialogue).
     # Omitted = all three.
     kinds: Optional[list[str]] = Field(default=None)
+    # True = queue as background job, poll GET .../perception/jobs/{job_id}
+    background: bool = False
 
 
 @router.get("/perception/status")
@@ -45,6 +49,39 @@ async def perception_status_route(
 ):
     """What perception routes are actually available + how to enable rest."""
     return perception_status()
+
+
+_perception_jobs: dict[str, dict] = {}
+
+
+async def _run_perception_job(job_id, project_id, asset_ids, kinds):
+    from app.core.database import async_session_maker
+    job = _perception_jobs[job_id]
+    job["status"] = "running"
+    try:
+        async with async_session_maker() as db:
+            project = await db.get(Project, project_id)
+            service = get_perception_service()
+            results = []
+            for aid in asset_ids:
+                asset = await db.get(MediaAsset, aid)
+                if asset is not None:
+                    results.append(await service.run_perception(db, project, asset, kinds))
+            job.update(status="completed", runs=results,
+                       total_events_created=sum(r["total_events_created"] for r in results))
+    except Exception as exc:  # honest failure, never fake success
+        job.update(status="failed", error=str(exc))
+
+
+@router.get("/projects/{project_id}/perception/jobs/{job_id}")
+async def perception_job_status(project_id: UUID, job_id: str,
+                                current_user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)):
+    await get_owned_project(project_id, db, current_user)
+    job = _perception_jobs.get(job_id)
+    if job is None or job["project_id"] != str(project_id):
+        raise HTTPException(status_code=404, detail="Perception job not found")
+    return job
 
 
 @router.post("/projects/{project_id}/perception/run")
@@ -87,6 +124,15 @@ async def run_perception(
                 detail="Project has no media assets to run perception on",
             )
 
+    if request.background:
+        job_id = str(_uuid.uuid4())
+        _perception_jobs[job_id] = {"job_id": job_id, "project_id": str(project.id),
+                                    "status": "queued", "runs": [],
+                                    "total_events_created": 0, "error": None}
+        asyncio.create_task(_run_perception_job(
+            job_id, project.id, [a.id for a in assets], request.kinds))
+        return {"project_id": str(project.id), "job_id": job_id,
+                "status": "queued", "runs": [], "total_events_created": 0}
     results = []
     try:
         for asset in assets:
