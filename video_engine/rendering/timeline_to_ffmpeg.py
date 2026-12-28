@@ -895,7 +895,10 @@ class TimelineCompiler:
         # drifts with a perspective keystone, labelled as effect only.
         "PARALLAX_3D": lambda e: (
             "scale=trunc(iw*1.24/2)*2:trunc(ih*1.24/2)*2,"
-            "crop=w='iw/1.24':h='ih/1.24':"
+            # Even crop size: iw/1.24 at 1920x1080 gave 1919x1079 and
+            # xfade rejected the odd-size second input (kids kahani
+            # 16:9 export fail, 2026-12-28).
+            "crop=w='trunc(iw/1.24/2)*2':h='trunc(ih/1.24/2)*2':"
             "x='(in_w-out_w)/2+(in_w-out_w)/4*sin(t*1.4)':"
             "y='(in_h-out_h)/2+(in_h-out_h)/6*cos(t*1.1)',"
             "perspective=x0='W*0.035':y0=0:x1='W*0.965':y1=0:"
@@ -907,7 +910,7 @@ class TimelineCompiler:
         ),
         "ORBIT_3D": lambda e: (
             "scale=trunc(iw*1.3/2)*2:trunc(ih*1.3/2)*2,"
-            "crop=w='iw/1.3':h='ih/1.3':"
+            "crop=w='trunc(iw/1.3/2)*2':h='trunc(ih/1.3/2)*2':"
             "x='(in_w-out_w)/2+(in_w-out_w)/3*sin(t*0.9)':"
             "y='(in_h-out_h)/2+(in_h-out_h)/5*cos(t*0.9)'"
         ),
@@ -1164,7 +1167,21 @@ class TimelineCompiler:
                     prep_filters.append(f"rotate={angle}*PI/180:c=none:ow=rotw({angle}*PI/180):oh=roth({angle}*PI/180)")
 
                 # Phase 16: Apply generic clip effects
-                prep_filters.extend(self._build_clip_effects(props))
+                effect_filters = self._build_clip_effects(props)
+                prep_filters.extend(effect_filters)
+                # Effects (parallax/orbit crop) frame size badal dete
+                # hain; xfade chain ko har input bilkul output size ka
+                # chahiye warna render fail hota hai (1919x1079 vs
+                # 1920x1080).  Full-frame clip ko wapas output size par
+                # scale karo; PiP (scale_x/y != 1) chhodo.
+                if effect_filters and not nested:
+                    try:
+                        _sx = float(props.get("scale_x", 1.0) or 1.0)
+                        _sy = float(props.get("scale_y", 1.0) or 1.0)
+                    except (TypeError, ValueError):
+                        _sx = _sy = 1.0
+                    if abs(_sx - 1.0) <= 1e-6 and abs(_sy - 1.0) <= 1e-6:
+                        prep_filters.extend([f"scale={w}:{h}", "setsar=1"])
 
                 # 5. Chroma Key
                 ck = props.get("chroma_key") or props.get("chromakey")
