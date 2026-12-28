@@ -225,6 +225,28 @@ def test_compiler_3d_effects_and_transitions():
         {"effects": [{"type": "PARALLAX_3D"}, {"type": "PERSPECTIVE_TILT"}]})
     assert any("perspective" in f and "crop" in f for f in filters)
     assert any(f.startswith("perspective") for f in filters)
+    # Regression (2026-12-28 kids kahani 16:9 export fail): parallax
+    # crop iw/1.24 at 1920x1080 = 1919x1079 odd size, xfade ne reject
+    # kiya.  Crop even hona chahiye aur effects ke baad clip wapas
+    # output size par scale hona chahiye.
+    assert any("trunc(iw/1.24/2)*2" in f for f in filters)
+    from video_engine.rendering.timeline_to_ffmpeg import ResolvedClip
+    clips = [
+        ResolvedClip(
+            clip_id=f"v{i}", track_type="video", source_path="in.mp4",
+            source_start=0, source_end=4, source_duration=4,
+            timeline_start=i * 3.5, timeline_end=i * 3.5 + 4,
+            timeline_duration=4, sequence_order=i,
+            properties={"effects": [{"type": "PARALLAX_3D"}],
+                        "transition": {"type": "fade", "duration": 0.5}})
+        for i in range(2)]
+    graph = TimelineCompiler().compile(
+        {"total_duration": 7.5}, clips,
+        {"width": 1920, "height": 1080, "fps": 30}
+    ).ffmpeg_inputs.filter_complex
+    assert "xfade" in graph
+    # Har parallax clip ke baad scale-back output size par.
+    assert graph.count("scale=1920:1080") >= 2
 
 
 @pytest.mark.asyncio
