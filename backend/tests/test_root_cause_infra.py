@@ -72,8 +72,8 @@ def test_compose_defaults_match_code_and_localhost_binds():
     env = _env_dict(services["api"])
     assert env["PERCEPTION_OCR_ENGINE"].endswith(":-tesseract}")
     assert Settings.model_fields["PERCEPTION_OCR_ENGINE"].default == "tesseract"
-    assert env["PERCEPTION_MAX_FRAMES"].endswith(":-300}")
-    assert Settings.model_fields["PERCEPTION_MAX_FRAMES"].default == 300
+    assert env["PERCEPTION_MAX_FRAMES"].endswith(":-900}")
+    assert Settings.model_fields["PERCEPTION_MAX_FRAMES"].default == 900
     assert services["api"]["ports"] == ["127.0.0.1:8000:8000"]
     assert services["frontend"]["ports"] == ["127.0.0.1:3000:3000"]
     # Migrations run once; api/workers wait for them.

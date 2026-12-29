@@ -65,7 +65,7 @@ verification: [INTEGRATIONS.md](INTEGRATIONS.md).
 | `PERCEPTION_OCR_ENGINE` | `tesseract` | `tesseract` (light; binary + pytesseract) \| `paddleocr` \| `easyocr` (heavy). Also `PERCEPTION_YOLO_BACKEND=auto\|onnx\|ultralytics`, `HF_MODEL_ID`/`HF_API_TOKEN` (opt-in HF planner), `MUSIC_BED_ENABLED` (synthesized beds). |
 | `PERCEPTION_SAMPLE_INTERVAL_SECONDS` | `2.0` | Frame sampling interval. |
 | `PERCEPTION_CONFIDENCE_THRESHOLD` | `0.25` | Detection confidence floor. |
-| `PERCEPTION_MAX_FRAMES` | `300` | Hard cap on sampled frames per run. |
+| `PERCEPTION_MAX_FRAMES` | `900` | Hard cap on sampled frames per run. |
 | `RENDER_SYNC_FALLBACK` | `true` in code | **Must be `false` in production** (prod compose forces `false`): render dispatch then fails `503` when the queue is down instead of rendering inside the API process. `true` is for local dev without workers. |
 | `BLENDER_PATH` | *(unset → PATH lookup)* | Optional external Blender binary for the real 3D scene render route. Not in the prod image — install it yourself; absent → honest `501`. Forwarded by prod compose. |
 | `CELERY_ENABLED` | `false` in code | `true` in worker-backed deployments (prod compose forces `true`); readiness then gates on Redis + a live worker. |

@@ -8,7 +8,7 @@
 #   anchor): every Settings field is forwarded to api + all workers +
 #   migrate, so per-service drift is impossible. Defaults here MUST match
 #   backend/app/core/config.py + .env.example (parity test asserts the
-#   key set; OCR default tesseract, PERCEPTION_MAX_FRAMES 300).
+#   key set; OCR default tesseract, PERCEPTION_MAX_FRAMES 900).
 # - Migrations run ONCE in the one-shot `migrate` service; api/workers
 #   wait for service_completed_successfully (no per-replica alembic race,
 #   workers never consume tasks against an unmigrated schema).
@@ -73,7 +73,7 @@ x-backend-env: &backend-env
   - PERCEPTION_OCR_ENGINE=${PERCEPTION_OCR_ENGINE:-tesseract}
   - PERCEPTION_SAMPLE_INTERVAL_SECONDS=${PERCEPTION_SAMPLE_INTERVAL_SECONDS:-2.0}
   - PERCEPTION_CONFIDENCE_THRESHOLD=${PERCEPTION_CONFIDENCE_THRESHOLD:-0.25}
-  - PERCEPTION_MAX_FRAMES=${PERCEPTION_MAX_FRAMES:-300}
+  - PERCEPTION_MAX_FRAMES=${PERCEPTION_MAX_FRAMES:-900}
   - PERCEPTION_YOLO_BACKEND=${PERCEPTION_YOLO_BACKEND:-auto}
   - PERCEPTION_YOLO_ONNX_MODEL=${PERCEPTION_YOLO_ONNX_MODEL:-}
   - PERCEPTION_LABEL_MAP=${PERCEPTION_LABEL_MAP:-}

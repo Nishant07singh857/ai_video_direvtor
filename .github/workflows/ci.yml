@@ -25,7 +25,8 @@ concurrency:
 #   TEST_DATABASE_URL_SYNC (set only here). Changing conftest is out of
 #   Team B ownership; coordinator follow-up.
 # - docker: build both images, validate both compose files, and BOOT
-#   the prod stack (db+redis+migrate+api -> /health/ready).
+#   the prod stack (db+redis+migrate+api+workers -> /health/ready;
+#   readiness gates on a live Celery worker, so workers must run).
 # - frontend: tsc + eslint (npm run lint) + build, Node 20 (matches Dockerfile).
 # - e2e: Playwright journey (unchanged scope).
 
@@ -183,7 +184,7 @@ jobs:
           BACKEND_CORS_ORIGINS: http://localhost:3000
           NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
         run: |
-          docker compose -f docker-compose.prod.yml up -d db redis migrate api
+          docker compose -f docker-compose.prod.yml up -d db redis migrate api worker-render worker-ai worker-maintenance
           ok=0
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/api/v1/health/ready; then ok=1; break; fi

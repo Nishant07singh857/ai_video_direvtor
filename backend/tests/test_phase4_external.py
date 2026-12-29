@@ -494,7 +494,7 @@ def test_compose_services_queues_and_shared_volumes():
     compose = _compose()
     services = compose["services"]
     assert set(services) == {
-        "api", "worker-render", "worker-ai", "worker-maintenance",
+        "api", "worker-render", "worker-ai", "worker-maintenance", "migrate",
         "frontend", "db", "redis",
     }
 
