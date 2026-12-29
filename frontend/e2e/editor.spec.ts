@@ -139,7 +139,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
 
     const fileInput = page.locator('input[type="file"]').first();
     await fileInput.setInputFiles(sampleMp4);
-    await expect(page.getByText('e2e_sample.mp4')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('e2e_sample.mp4').first()).toBeVisible({ timeout: 25_000 });
 
     // 5. Create canonical timeline referencing uploaded asset via authenticated cookie + CSRF fetch
     const timelineCreated = await page.evaluate(async ({ pid, apiBase }) => {

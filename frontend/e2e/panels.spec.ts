@@ -69,7 +69,7 @@ async function setupEditor(page: Page): Promise<{ projectId: string; tmpDir: str
     { stdio: 'ignore' }
   );
   await page.locator('input[type="file"]').first().setInputFiles(sampleMp4);
-  await expect(page.getByText('panels_sample.mp4')).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByText('panels_sample.mp4').first()).toBeVisible({ timeout: 25_000 });
 
   await page.evaluate(async ({ pid, apiBase }) => {
     const getCookie = (n: string) => {
