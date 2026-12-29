@@ -11,7 +11,7 @@
 # production image). backend/tests/test_gap3_ci_contract.py fails on drift.
 fastapi==0.168.4
 uvicorn[standard]==0.58.0
-sqlalchemy==2.0.30
+sqlalchemy==2.1.10
 asyncpg==0.29.0
 psycopg2-binary==2.9.9
 alembic==1.13.1
