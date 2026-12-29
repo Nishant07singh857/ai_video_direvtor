@@ -233,6 +233,8 @@ test.describe('AI Video Director - Editor & Operations', () => {
 
     await page.getByRole('button', { name: /Refresh/i }).click();
     await expect(page.getByRole('button', { name: /Queue preview/i })).toBeEnabled({ timeout: 10_000 });
+    // Default inspector tab is Video Banao; cuts metric lives on Timeline tab.
+    await page.getByRole('button', { name: /^Timeline$/i }).click();
     await expect(page.locator('strong').filter({ hasText: /^2$/ }).first()).toBeVisible({ timeout: 10_000 });
 
     // 6. AudioMixer: read-only on mount (NO automatic PATCH) and displays real dB scale (+0.0 dB)
