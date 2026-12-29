@@ -446,6 +446,8 @@ async def submit_public_review_feedback(
             status_code=422,
             detail="Feedback text or an approve/reject decision is required")
     if not text:
+        # decision is non-pending here (checked above)
+        assert body.decision is not None
         text = {"approved": "Approved", "rejected": "Rejected",
                 "needs_revision": "Needs revision"}.get(body.decision.value, "Decision")
     comment = ReviewComment(

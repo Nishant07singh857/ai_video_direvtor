@@ -140,6 +140,16 @@ async def queue_render_for_result(db, current_user, project_id, result, render_m
                         "1:1": (1080, 1080), "4:5": (1080, 1350)}.get(
                             result.get("aspect_ratio") or "", (1920, 1080))
                 presets = (await db.execute(_select(RenderPreset))).scalars().all()
+                if not presets:
+                    # Fresh/unseeded DB (startup seeding skipped or not yet
+                    # run): seed defaults lazily instead of failing the
+                    # whole Video Banao apply with "preset not found".
+                    from app.services.render_presets import (
+                        ensure_default_render_presets,
+                    )
+                    await ensure_default_render_presets()
+                    presets = (await db.execute(
+                        _select(RenderPreset))).scalars().all()
                 preset = min(presets, key=lambda pr: (
                     abs(pr.width / pr.height - want[0] / want[1]),
                     abs(pr.width - want[0]))) if presets else None

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # (5 chunked-upload, 2 processing-status, 1 retry-processing),
 # +1 perception status (perception), +1 integrations status
 # (docs-external) = 336. count_routes is recursive (leaf routes).
-EXPECTED_ROUTE_COUNT = 337
+EXPECTED_ROUTE_COUNT = 339  # +utility download, +review video stream
 
 
 def count_routes(routes) -> int:
