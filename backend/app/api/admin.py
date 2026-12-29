@@ -142,16 +142,24 @@ async def restore_deleted_project_backup(
 
 @router.get("/projects")
 async def list_admin_projects(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # Paginated: superuser scope is every project in the system.
     stmt = (
         select(Project)
         if current_user.is_superuser
         else select(Project).where(Project.user_id == current_user.id)
     )
-    rows = (await db.execute(stmt.order_by(Project.created_at.desc()))).scalars().all()
+    total = (await db.execute(
+        select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    rows = (await db.execute(
+        stmt.order_by(Project.created_at.desc()).limit(limit).offset(offset)
+    )).scalars().all()
     return {
+        "total": total, "limit": limit, "offset": offset,
         "projects": [
             {"id": str(p.id), "name": p.name, "platform": p.platform, "status": str(p.status.value if hasattr(p.status, "value") else p.status)}
             for p in rows

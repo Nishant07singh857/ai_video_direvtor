@@ -662,19 +662,26 @@ async def get_processing_status(
 @router.get("/projects/{project_id}/media/processing-status")
 async def get_project_processing_status(
     project_id: UUID,
+    limit: int = Query(500, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """One poll for a whole batch upload instead of N per-file polls."""
+    """One poll for a whole batch upload instead of N per-file polls.
+    Paginated (default 500) and status computed concurrently, not
+    serially per row."""
     await get_project(project_id, db, current_user)
     rows = (
         await db.execute(
             select(MediaAsset)
             .where(MediaAsset.project_id == project_id)
             .order_by(MediaAsset.created_at.asc())
+            .limit(limit).offset(offset)
         )
     ).scalars().all()
-    items = [await _pipeline.processing_status(media) for media in rows]
+    import asyncio as _asyncio
+    items = list(await _asyncio.gather(
+        *(_pipeline.processing_status(media) for media in rows)))
     counts: dict[str, int] = {}
     for item in items:
         counts[item["status"]] = counts.get(item["status"], 0) + 1

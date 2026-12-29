@@ -37,7 +37,7 @@ honestly (`501`/unavailable) when not configured — they never fabricate output
                  ┌─────────────────┐         ┌──────────────────┐     ┌──────────────────┐
                  │ PostgreSQL 16   │         │ Redis 7          │     │ Shared volumes   │
                  │ + pgvector      │         │ Celery broker +  │     │ media_data       │
-                 │ (56 ORM tables, │         │ result backend + │     │ (/data/media)    │
+                 │ (59 ORM tables, │         │ result backend + │     │ (/data/media)    │
                  │ Alembic-managed)│         │ JWT JTI denylist │     │ backups_data     │
                  └─────────────────┘         └───────┬──────────┘     │ (/data/backups,  │
                                                      │                │ api only),       │
@@ -97,7 +97,7 @@ FastAPI application assembled in `backend/app/main.py`:
   (canonical timeline schema/normalisation), `logger.py` (structured JSON
   logging), `monitoring.py` (in-process metrics + Prometheus text),
   `observability.py` (dependency probes for health/metrics).
-- `app/models/` — 56 SQLAlchemy tables (`__tablename__` count) across users,
+- `app/models/` — 59 SQLAlchemy tables (`__tablename__` count) across users,
   projects, timelines, media assets, render jobs/cache/presets, collaboration,
   analysis, perception events, billing, etc.
 - `app/services/` — domain logic: FFmpeg compilation/rendering, preview/export,
@@ -105,7 +105,7 @@ FastAPI application assembled in `backend/app/main.py`:
   (EDL/FCPXML/XMEML/OTIO), AI director/critic, perception, transcription,
   storage abstraction (`services/storage/`), autosave, privacy/GDPR export.
 - `app/workers/` — Celery app + task definitions (see §2.4).
-- `backend/alembic/` — 14 explicit-DDL revisions covering all 56 tables,
+- `backend/alembic/` — 16 explicit-DDL revisions covering all 59 tables,
   including `e1a2b3c4d5f6` which creates the pgvector `vector` extension.
   Migrations are the schema source of truth in production; the API container
   runs `alembic upgrade head` before starting uvicorn.

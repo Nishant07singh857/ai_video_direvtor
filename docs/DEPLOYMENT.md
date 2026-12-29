@@ -34,32 +34,30 @@ verification: [INTEGRATIONS.md](INTEGRATIONS.md).
 | Variable | Default | Required / notes |
 |---|---|---|
 | `APP_NAME` | `AI Video Director` | Display name in health payloads. |
-| `ENVIRONMENT` | `development` | `development` \| `test` \| `production` (`prod` also recognised). Only `development` gets ephemeral secret/SQLite defaults; `production` enables strict validation + `Secure` cookies. **Set `production` in prod** (compose does). |
-| `DEBUG` | `false` | Must be `false` in production (startup rejects `true`); also toggles SQLAlchemy echo. |
-| `API_V1_PREFIX` | `/api/v1` | **Cosmetic trap**: routers are mounted at hardcoded `/api/v1` in `app/main.py`; this setting is only used to build signed-media URL strings. Changing it breaks signed URLs without moving any route. Leave it. |
-| `PUBLIC_API_URL` | `http://127.0.0.1:8000` | Defined in config; not referenced elsewhere in backend/frontend code today. |
+| `ENVIRONMENT` | `development` | `development` \| `test` \| `staging` \| `production` (`prod` also recognised). Only `development` gets ephemeral secret/SQLite defaults; `staging` and `production` get the same strict validation (secret, DEBUG, CORS, SQLite, S3/Celery cross-field) + `Secure` cookies. **Set `production` in prod** (compose does). |
+| `DEBUG` | `false` | Must be `false` in staging/production (startup rejects `true`); also toggles SQLAlchemy echo. |
+| `API_V1_PREFIX` | `/api/v1` | Routers are mounted at `/api/v1`; startup rejects any other value (it would break signed URLs without moving routes). |
 | `DATABASE_URL` | *(empty)* | Async SQLAlchemy URL, e.g. `postgresql+asyncpg://user:pass@db:5432/ai_video_director`. Required outside `development`; SQLite and `postgres:postgres` credentials rejected in production. In prod compose it is constructed from `POSTGRES_*` (see §2.2) — you do not set it directly there. |
 | `DATABASE_URL_SYNC` | *(empty)* | Sync URL for Alembic/`pg_dump` helper, e.g. `postgresql://user:pass@db:5432/...`. If empty, derived from `DATABASE_URL` (`+asyncpg` stripped; SQLite mapped to sync sqlite). |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker + result backend + JWT denylist. Required by prod compose (`${REDIS_URL:?}`). **In production it must embed the Redis password**: `redis://:<REDIS_PASSWORD>@redis:6379/0` (same value as `REDIS_PASSWORD` below); placeholder passwords are rejected at startup. `rediss://` for TLS Redis. Passwordless is local-dev only. |
-| `SECRET_KEY` | *(empty)* | JWT signing + signed-media HMAC key. Required outside `development`; ≥32 chars and not a known placeholder in production. Generate: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Rotating logs everyone out (RUNBOOK §6.2). |
+| `SECRET_KEY` | *(empty)* | JWT signing + signed-media HMAC key. Required outside `development`; ≥32 chars and not a known placeholder in staging/production. Generate: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Rotating logs everyone out (RUNBOOK §6.2). |
 | `ALGORITHM` | `HS256` | JWT algorithm. Changing it invalidates existing tokens; asymmetric algorithms would need key material the config does not provide — keep `HS256`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token + cookie lifetime. No refresh token exists; longer values widen the revocation-fail-open window (RUNBOOK §5.2). |
 | `CSRF_ENABLED` | `true` | Double-submit CSRF for cookie-authenticated mutations. Keep `true`. |
-| `BACKEND_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated list or JSON array. Wildcard `*` rejected in production. Required by prod compose; set to your exact frontend origin(s), e.g. `https://app.example.com`. |
+| `BACKEND_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated list or JSON array. Wildcard `*` rejected in staging/production. Required by prod compose; set to your exact frontend origin(s), e.g. `https://app.example.com`. |
 | `MEDIA_STORAGE_ROOT` | `./media` | Upload/render root. Prod compose default `/data/media` (shared `media_data` volume, api + all workers, same path everywhere). |
 | `BACKUPS_ROOT` | `./backups` | Project backup ZIPs. Prod default `/data/backups` (`backups_data`, api only). Must not be inside `MEDIA_STORAGE_ROOT` (enforced). |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | *(unset → PATH lookup)* | Absolute paths if binaries are not on `PATH`. Health/readiness honour `FFMPEG_PATH`. |
 | `MAX_UPLOAD_SIZE` | `5368709120` (5 GiB) | Per-upload cap in bytes. Also raise proxy body-size limits to match (§5). |
 | `STORAGE_PROVIDER` | `local` | `local` or `s3`. See S3 caveat in §4 — local shared volume is the supported prod model today. Forwarded by prod compose. |
 | `S3_ENDPOINT` | *(unset)* | S3-compatible endpoint (MinIO etc.). Forwarded by prod compose. |
-| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | *(unset)* | Or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (backend checks both). `S3_*` forwarded by prod compose. |
-| `S3_BUCKET` | *(unset → `ai-video-director-media`)* | Or `AWS_S3_BUCKET`. `AWS_REGION` (default `us-east-1`) is also read directly from env. |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | *(unset)* | Required with `STORAGE_PROVIDER=s3` in staging/production (startup rejects incomplete S3 config). `S3_*` forwarded by prod compose. The old `AWS_*` env aliases are removed. |
+| `S3_BUCKET` / `S3_REGION` | *(unset)* / `us-east-1` | No default bucket: unset bucket with `s3` provider fails loudly. |
 | `LLM_ENABLED` | `false` | Opt-in OpenAI-compatible LLM. Forwarded by prod compose. See INTEGRATIONS.md. |
 | `LLM_API_URL` | *(unset)* | Chat-completions endpoint URL. Required (with model) when `LLM_ENABLED=true`; otherwise LLM features fail visibly. |
 | `LLM_API_KEY` | *(unset)* | Provider key; secret-manager only. |
 | `LLM_MODEL` | *(empty)* | Exact provider model id. |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM HTTP timeout. (`.env.example` comments mention 30 as an example override; code default is 60.) |
-| `ALLOW_MOCK_AI` | `false` | Allows mock AI responses where implemented. Keep `false` in production — honesty rule: no fabricated AI output. |
 | `TRANSCRIPTION_ENABLED` | `false` | Opt-in faster-whisper (code and prod compose both default `false`); first use downloads the `TRANSCRIPTION_MODEL_SIZE` model (default `small`, ~244 MB; Hindi-usable — tiny garbled, base Urdu-script auto-normalized to Devanagari) to `HF_HOME`. Also `TRANSCRIPTION_LANGUAGE`, `TRANSCRIPTION_NORMALIZE_HINDI_SCRIPT`, all forwarded by prod compose. Set `true` explicitly to enable. |
 | `TRANSCRIPTION_TIMEOUT_SECONDS` | `600` | Transcription job timeout. |
 | `PERCEPTION_ENABLED` | `true` | YOLO+OCR storyline perception ON by default in code **and prod compose** (`${PERCEPTION_ENABLED:-true}`), graceful when routes are missing (per-kind skip notes; `501` only when nothing requested can run; `GET /perception/status` explains). Light route: `onnxruntime` + local YOLO `.onnx` (`PERCEPTION_YOLO_ONNX_MODEL`, never auto-downloaded) via `backend/requirements-perception.txt` (not in the prod image). `PERCEPTION_YOLO_BACKEND`, `PERCEPTION_LABEL_MAP="teddy bear=Monto"`, `HF_MODEL_ID`/`HF_API_TOKEN`, `MUSIC_BED_ENABLED` are forwarded by prod compose. See `docs/PERCEPTION_STORYLINE_MUSIC.md`. Set `false` to force off. |
@@ -67,11 +65,10 @@ verification: [INTEGRATIONS.md](INTEGRATIONS.md).
 | `PERCEPTION_OCR_ENGINE` | `tesseract` | `tesseract` (light; binary + pytesseract) \| `paddleocr` \| `easyocr` (heavy). Also `PERCEPTION_YOLO_BACKEND=auto\|onnx\|ultralytics`, `HF_MODEL_ID`/`HF_API_TOKEN` (opt-in HF planner), `MUSIC_BED_ENABLED` (synthesized beds). |
 | `PERCEPTION_SAMPLE_INTERVAL_SECONDS` | `2.0` | Frame sampling interval. |
 | `PERCEPTION_CONFIDENCE_THRESHOLD` | `0.25` | Detection confidence floor. |
-| `PERCEPTION_MAX_FRAMES` | `300` | Hard cap on sampled frames per run. |
+| `PERCEPTION_MAX_FRAMES` | `900` | Hard cap on sampled frames per run. |
 | `RENDER_SYNC_FALLBACK` | `true` in code | **Must be `false` in production** (prod compose forces `false`): render dispatch then fails `503` when the queue is down instead of rendering inside the API process. `true` is for local dev without workers. |
 | `BLENDER_PATH` | *(unset → PATH lookup)* | Optional external Blender binary for the real 3D scene render route. Not in the prod image — install it yourself; absent → honest `501`. Forwarded by prod compose. |
 | `CELERY_ENABLED` | `false` in code | `true` in worker-backed deployments (prod compose forces `true`); readiness then gates on Redis + a live worker. |
-| `CELERY_TASK_ALWAYS_EAGER` | `false` | Celery eager mode (tests). Never enable in production. |
 
 ### 2.2 Compose / infrastructure variables (not app settings)
 
@@ -81,10 +78,9 @@ verification: [INTEGRATIONS.md](INTEGRATIONS.md).
 | `REDIS_PASSWORD` | `redis` service | **Required in production** (`${REDIS_PASSWORD:?}`): prod compose runs Redis with `--requirepass $REDIS_PASSWORD`, AOF persistence (`redis_data` volume), `noeviction`, port unpublished. The password embedded in `REDIS_URL` must match it exactly. Generate a strong unique value; never reuse the placeholder. |
 | `NEXT_PUBLIC_API_URL` | `frontend` build arg + runtime env | Required in prod compose. Baked into the JS bundle at build time: set to the public API base, e.g. `https://api.example.com/api/v1`, or `/api/v1` if the proxy serves API and frontend on one origin (preferred — same-origin cookies/CSRF, no CORS). Changing it requires rebuilding the frontend image. |
 | `HF_HOME` | api + workers (set in compose to `/data/hf-cache`) | Hugging Face cache dir for whisper model. |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_S3_BUCKET`, `AWS_REGION` | S3 backend (env-direct) | Alternatives to `S3_*`; see §2.1. |
 
 `.env.example` (repo root) is the template for prod compose; `backend/.env.example`
-and `docker/.env.example` cover local/dev-compose runs. Never commit a filled
+covers local non-Docker dev (`docker/.env.example` is now just a pointer stub). Never commit a filled
 `.env`. `.env.example` lists every Settings field (asserted in tests), including
 the `PERCEPTION_*`, `HF_*`, music-bed and `BLENDER_PATH` variables (§2.1).
 
@@ -107,7 +103,7 @@ curl -fsS http://127.0.0.1:3000/ >/dev/null && echo frontend-ok
 ```
 
 What happens: `db` (pgvector PG16) and `redis` start with healthchecks →
-`api` starts, runs `alembic upgrade head` (creates pgvector extension via
+the one-shot `migrate` service runs `alembic upgrade head` (creates pgvector extension via
 migration), then `uvicorn --workers 2` → workers start against Redis →
 `frontend` starts after `api` is healthy. All services `restart: always`,
 backend/frontend run non-root, container healthchecks hit
@@ -134,7 +130,7 @@ Then put the reverse proxy in front (§5) and **close direct host access** to
   heavy deps are not in the prod image — rebuild the backend image with
   `backend/requirements-perception.txt`; flag alone returns honest `501`.
   Heavy (YOLO/OCR); budget CPU/RAM and expect first-run weight downloads.
-- **S3 storage**: forwarding `S3_*`/`AWS_*` + `STORAGE_PROVIDER=s3` enables
+- **S3 storage**: forwarding `S3_*` + `STORAGE_PROVIDER=s3` enables
   the S3 backend for save/open/delete/exists, but signed-media streaming,
   backup creation, and render paths resolve local filesystem paths
   (`get_path()` is unimplemented for S3) and will fail. Do not deploy S3 as
@@ -183,7 +179,7 @@ Proxy settings that matter for this app:
   different replicas don't see each other; needs sticky sessions or a pub/sub
   backplane that does not exist yet), autosave loop runs per process.
   Migrations: with >1 API replica, do not let every replica run
-  `alembic upgrade head` concurrently — run it once as a job, then start
+  `alembic upgrade head` concurrently — prod compose already runs it once as the `migrate` job; api/workers wait for it. Then start
   replicas with a command override that skips migration.
 - **Workers**: scale per queue (`docker compose up -d --scale worker-render=3`
   or separate hosts). Keep prefetch 1; render scaling is bounded by
@@ -221,7 +217,7 @@ Proxy settings that matter for this app:
 4. Stop dispatch briefly if migrations are not backward-compatible:
    stop `frontend`/`api`, keep `db`/`redis` up.
 5. `docker compose -f docker-compose.prod.yml up -d` — `api` runs
-   `alembic upgrade head` on start. Watch `docker compose logs -f api` for
+   `alembic upgrade head` in the `migrate` service. Watch `docker compose logs -f migrate api` for
    migration success before it serves.
 6. Verify: `/api/v1/health/ready` 200, `/api/v1/health` sane, login works,
    one project loads, one small render completes, queue depth drains.
@@ -276,7 +272,7 @@ Before exposing to real users, verify each item (code-enforced items marked
       degrading to per-process only while Redis is unreachable.
 - [ ] Container/resource limits + log rotation set (§6); images rebuilt
       regularly for base-image CVEs (Python 3.11 slim / Node 20 Alpine).
-- [ ] `ALLOW_MOCK_AI=false`, optional features (LLM/perception/transcription)
+- [ ] Optional features (LLM/perception/transcription) deliberately on/off
       enabled deliberately with egress rules for their endpoints.
 - [ ] Dependency updates: `backend/requirements.txt` is pinned for core
       packages; frontend uses `npm ci` with lockfile. Rebuild + retest on

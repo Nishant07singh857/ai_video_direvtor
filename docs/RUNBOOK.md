@@ -14,7 +14,7 @@ public HTTPS origin. Authenticated examples assume a Bearer token in `$TOKEN`
 
 | Compose service | Role | Port (host) | Restart |
 |---|---|---|---|
-| `api` | FastAPI/uvicorn (2 workers); runs `alembic upgrade head` on start | 8000 | always |
+| `api` | FastAPI/uvicorn (2 workers); waits for one-shot `migrate` service | 127.0.0.1:8000 | unless-stopped |
 | `worker-render` | Celery `render_gpu,rendering`, concurrency 2 | — | always |
 | `worker-ai` | Celery `ai_analysis`, concurrency 2 | — | always |
 | `worker-maintenance` | Celery `maintenance`, concurrency 1 | — | always |
@@ -392,7 +392,7 @@ back up, together and consistently:
 Restore order: provision host → restore volumes + env → start `db`/`redis`
 → restore SQL dump into a fresh database (pgvector extension is created by
 migration `e1a2b3c4d5f6`; a dump taken from a migrated DB already contains
-it) → start `api` (runs `alembic upgrade head`, a no-op if dump is current)
+it) → start the stack (`migrate` runs `alembic upgrade head`, a no-op if dump is current)
 → verify `/health/ready` → start workers/frontend → run recovery sweep
 (§6.3) → spot-check login, project load, media playback, one render.
 Test this restore on a scratch host before you need it; an untested backup

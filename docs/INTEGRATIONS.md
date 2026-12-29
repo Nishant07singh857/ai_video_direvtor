@@ -65,7 +65,7 @@ prove (mocks sit at the boundary and are labelled as such).
   (`auto|onnx|ultralytics`), `PERCEPTION_OCR_ENGINE`
   (`tesseract` default — also needs the tesseract binary + Hindi data;
   `paddleocr|easyocr` heavy), `PERCEPTION_SAMPLE_INTERVAL_SECONDS=2.0`,
-  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=300`,
+  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=900`,
   optional `PERCEPTION_LABEL_MAP="teddy bear=Monto"` (declared rename,
   not custom training).
 - **Captions / transcription (opt-in):**
@@ -95,8 +95,7 @@ prove (mocks sit at the boundary and are labelled as such).
   local shared volume (the supported prod model today is local disk).
 - **Env:** `STORAGE_PROVIDER=s3`, `S3_BUCKET`, `S3_ACCESS_KEY`,
   `S3_SECRET_KEY`, optional `S3_ENDPOINT` (MinIO/S3-compatible); or the
-  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_S3_BUCKET` /
-  `AWS_REGION` equivalents. Prod compose forwards `S3_*`.
+  `S3_BUCKET`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_REGION` (the old `AWS_*` aliases are removed; no default bucket). Prod compose forwards `S3_*`.
 - **Cost:** your cloud bill — storage per GB-month plus request/egress
   fees. Use a least-privilege bucket policy; keys via secret manager.
 - **Verify live:** point at a real (ideally throwaway) bucket, upload one
