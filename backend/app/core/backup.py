@@ -50,6 +50,15 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _sha256_file(path: str) -> str:
+    """Chunked file hash: a 5 GiB asset must not be read whole into RAM."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(_ZIP_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 # Restore-side zip-bomb guards. A backup archive is attacker-influenceable
 # input (crafted manifest/checksums are trivial to produce), so every entry
 # is size-capped by role and read streamed -- never ``zf.read()`` unbounded
@@ -317,10 +326,20 @@ class DatabaseBackupManager:
             "--username", unquote(parsed.username or ""),
             "--dbname", (parsed.path or "/").lstrip("/"),
         ]
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=300, env=env)
-        if proc.returncode != 0:
-            raise RuntimeError(f"pg_dump failed: {proc.stderr.strip()}")
-        return proc.stdout
+        # Stream to a temp file: capture_output held the whole dump in RAM.
+        with tempfile.NamedTemporaryFile(
+            "w+", suffix=".sql", delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp_path = tmp.name
+            proc = subprocess.run(
+                argv, stdout=tmp, stderr=subprocess.PIPE, text=True,
+                timeout=300, env=env)
+        try:
+            if proc.returncode != 0:
+                raise RuntimeError(f"pg_dump failed: {proc.stderr.strip()}")
+            return Path(tmp_path).read_text(encoding="utf-8")
+        finally:
+            os.unlink(tmp_path)
 
     async def backup_project(self, db: AsyncSession, project: Project) -> Dict[str, Any]:
         timelines = (
@@ -344,11 +363,7 @@ class DatabaseBackupManager:
 
         scoped_rows = await self._collect_project_rows(db, project)
         dump_name = "project_scoped_dump.json"
-        dump_bytes = json.dumps(
-            {"scope": "project", "project_id": str(project.id), "tables": scoped_rows},
-            indent=2, default=str,
-        ).encode("utf-8")
-        checksums: Dict[str, str] = {dump_name: _sha256_bytes(dump_bytes)}
+        checksums: Dict[str, str] = {}
 
         # Resolve+validate every source BEFORE opening the archive, so a
         # missing asset cannot leave a truncated zip behind (H-5).
@@ -369,7 +384,21 @@ class DatabaseBackupManager:
             tmp_dest = dest.with_name(f".{dest.name}.partial")
             try:
                 with zipfile.ZipFile(tmp_dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                    zf.writestr(dump_name, dump_bytes)
+                    # Stream the JSON dump into the archive while hashing
+                    # it; never materialise it in RAM (audit #14).
+                    dump_hash = hashlib.sha256()
+                    with zf.open(dump_name, "w") as entry:
+                        class _HashingWriter:
+                            def write(self, text: str) -> int:
+                                data = text.encode("utf-8")
+                                dump_hash.update(data)
+                                entry.write(data)
+                                return len(text)
+                        json.dump(
+                            {"scope": "project", "project_id": str(project.id),
+                             "tables": scoped_rows},
+                            _HashingWriter(), indent=2, default=str)  # type: ignore[arg-type]
+                    checksums[dump_name] = dump_hash.hexdigest()
                     for asset, src_path in sources:
                         arc_name = f"media/{asset.storage_key}".replace("\\", "/")
                         hasher = hashlib.sha256()

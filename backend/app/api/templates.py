@@ -313,17 +313,24 @@ async def apply_project_template(
 
 @router.get("", status_code=status.HTTP_200_OK)
 async def list_public_templates(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List public templates plus the caller's own templates."""
+    """List public templates plus the caller's own templates (paginated;
+    each row carries full media_slots/global_effects JSON)."""
+    where = or_(
+        VideoTemplate.is_public.is_(True),
+        VideoTemplate.created_by == current_user.id,
+    )
+    total = (await db.execute(
+        select(func.count()).select_from(VideoTemplate).where(where)
+    )).scalar_one()
     result = await db.execute(
-        select(VideoTemplate).where(
-            or_(
-                VideoTemplate.is_public.is_(True),
-                VideoTemplate.created_by == current_user.id,
-            )
-        )
+        select(VideoTemplate).where(where)
+        .order_by(VideoTemplate.created_at.desc())
+        .limit(limit).offset(offset)
     )
     templates = result.scalars().all()
 
@@ -341,7 +348,7 @@ async def list_public_templates(
         for t in templates
     ]
 
-    return {"templates": items, "total": len(items)}
+    return {"templates": items, "total": total, "limit": limit, "offset": offset}
 
 
 # ── Template-upload flow ────────────────────────────────────────────────────

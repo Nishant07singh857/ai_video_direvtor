@@ -1,3 +1,8 @@
+> **HISTORICAL COUNTS:** table/revision/route numbers in this report
+> are as of its writing and are superseded (2026-12-29: 59 tables,
+> 17 Alembic revisions, 341 routes, 196 catalog templates).
+> Current truth: README.md + CI-asserted counts.
+
 # AI Video Director — Remediation & Audit Status
 
 > Authoritative remediation tracker covering P0 Security/Auth/Dispatch/Frontend honesty blockers, P1 AI honesty, P2 Video Engine/Auth hardening, and P3 Deployment/Schema/E2E verification.

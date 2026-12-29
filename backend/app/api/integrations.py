@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-import os
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends
@@ -120,11 +119,8 @@ def build_integrations_status(gpu: Dict[str, Any]) -> Dict[str, Any]:
             model_size=settings.TRANSCRIPTION_MODEL_SIZE)
 
     if settings.STORAGE_PROVIDER == "s3":
-        s3_ready = bool((settings.S3_BUCKET or os.getenv("AWS_S3_BUCKET"))
-                        and (settings.S3_ACCESS_KEY
-                             or os.getenv("AWS_ACCESS_KEY_ID"))
-                        and (settings.S3_SECRET_KEY
-                             or os.getenv("AWS_SECRET_ACCESS_KEY")))
+        s3_ready = bool(settings.S3_BUCKET and settings.S3_ACCESS_KEY
+                        and settings.S3_SECRET_KEY)
         storage = _entry(
             "available" if s3_ready else "not_configured",
             "STORAGE_PROVIDER=s3. Bucket/credentials configured hain; asal "

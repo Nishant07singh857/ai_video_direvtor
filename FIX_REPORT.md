@@ -1,3 +1,8 @@
+> **HISTORICAL COUNTS:** table/revision/route numbers in this report
+> are as of its writing and are superseded (2026-12-29: 59 tables,
+> 17 Alembic revisions, 341 routes, 196 catalog templates).
+> Current truth: README.md + CI-asserted counts.
+
 # AI Video Director — End-to-End Remediation Report
 
 **Target Repository:** `https://github.com/Nishant07singh857/ai_video_direvtor` (from Wave 15 `071a4cc`)  

@@ -95,8 +95,7 @@ prove (mocks sit at the boundary and are labelled as such).
   local shared volume (the supported prod model today is local disk).
 - **Env:** `STORAGE_PROVIDER=s3`, `S3_BUCKET`, `S3_ACCESS_KEY`,
   `S3_SECRET_KEY`, optional `S3_ENDPOINT` (MinIO/S3-compatible); or the
-  `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_S3_BUCKET` /
-  `AWS_REGION` equivalents. Prod compose forwards `S3_*`.
+  `S3_BUCKET`/`S3_ACCESS_KEY`/`S3_SECRET_KEY`/`S3_REGION` (the old `AWS_*` aliases are removed; no default bucket). Prod compose forwards `S3_*`.
 - **Cost:** your cloud bill — storage per GB-month plus request/egress
   fees. Use a least-privilege bucket policy; keys via secret manager.
 - **Verify live:** point at a real (ideally throwaway) bucket, upload one

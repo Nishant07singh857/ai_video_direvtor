@@ -1,5 +1,10 @@
 # Backend dependencies -- SINGLE SOURCE OF TRUTH (Gap 3).
-# requirements.txt = runtime + test deps (what CI and Docker install).
+# requirements.txt = RUNTIME deps only (what the Docker image installs).
+# Test deps live in requirements-dev.txt (= this file + pytest*); CI
+# installs that. Dead deps removed 2026-12-29 (zero imports in
+# backend/app+video_engine+scripts): google-api-python-client,
+# google-auth-httplib2, google-auth-oauthlib, structlog, python-dotenv
+# (transitive via pydantic-settings).
 # pyproject.toml mirrors these exact specifiers: [project] dependencies =
 # runtime below, [project.optional-dependencies].dev = test deps below +
 # mypy/ruff pins (CI installs those two pins explicitly; they are not in the
@@ -26,14 +31,9 @@ pillow==13.0.0
 opencv-python-headless>=4.9.0
 redis==5.0.1
 celery==5.4.0
+# kombu pinned: unpinned kombu>=5.5 requires redis-py>=6.1 and crashes
+# workers against redis==5.0.1 (found by compose-boot smoke 2026-12-29).
+kombu==5.4.2
 httpx==0.27.0
-python-dotenv==1.2.2
-structlog==24.1.0
-pytest>=8.2.1
-pytest-asyncio>=0.24.0
-pytest-cov==5.0.0
 pgvector==0.2.1
-google-api-python-client==2.108.0
-google-auth-httplib2==0.1.1
-google-auth-oauthlib==1.1.0
 faster-whisper==1.2.1

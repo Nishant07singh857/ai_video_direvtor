@@ -1,6 +1,7 @@
 import logging
 import secrets
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal, Optional
 
 from pydantic import Field, field_validator
@@ -32,9 +33,15 @@ def _is_placeholder(value: str | None) -> bool:
     return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
 
 
+# backend/.env resolved from this file, not the CWD: `cd backend &&
+# uvicorn`, repo-root runs and the seed script all read the same file.
+# A CWD .env (e.g. repo-root compose .env) still overrides it.
+_BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(_BACKEND_ENV_FILE), ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -45,8 +52,10 @@ class Settings(BaseSettings):
     APP_VERSION: str = APP_VERSION
     ENVIRONMENT: str = "development"
     DEBUG: bool = False
+    # Routers are mounted under this prefix (hardcoded in app.main);
+    # model_post_init rejects any other value instead of silently
+    # breaking signed URLs (the only other reader) -- see audit #5.
     API_V1_PREFIX: str = "/api/v1"
-    PUBLIC_API_URL: str = "http://127.0.0.1:8000"
 
     # Database - require explicit configuration (no hardcoded credentials)
     DATABASE_URL: str = ""
@@ -94,6 +103,7 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY: Optional[str] = None
     S3_SECRET_KEY: Optional[str] = None
     S3_BUCKET: Optional[str] = None
+    S3_REGION: str = "us-east-1"
 
     # AI provider
     LLM_API_URL: Optional[str] = None
@@ -101,7 +111,6 @@ class Settings(BaseSettings):
     LLM_MODEL: str = ""
     LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0, le=600)
     LLM_ENABLED: bool = False
-    ALLOW_MOCK_AI: bool = False
     # Optional Hugging Face model route for the LLM planner (e.g. the
     # fine-tuned GGUF Julmi45/AIVideoDirector-Model).  Opt-in only: set
     # HF_MODEL_ID + HF_API_TOKEN (env/secret store, never hardcode) to let
@@ -169,29 +178,28 @@ class Settings(BaseSettings):
     # via RENDER_SYNC_FALLBACK=true (backend/.env.example does).
     RENDER_SYNC_FALLBACK: bool = False
     CELERY_ENABLED: bool = False
-    CELERY_TASK_ALWAYS_EAGER: bool = False
 
     # Load-hardening caps (formerly ad-hoc os.getenv reads scattered across
     # api/media, api/rendering, core/database, batch export). Defaults are
     # the exact values those reads used; invalid values now fail config
     # validation at startup instead of silently falling back.
-    MEDIA_PROXY_CONCURRENCY: int = Field(default=2, ge=1)
-    MEDIA_ANALYSIS_CONCURRENCY: int = Field(default=2, ge=1)
-    MEDIA_BACKGROUND_MAX_PENDING: int = Field(default=50, ge=1)
+    MEDIA_PROXY_CONCURRENCY: int = Field(default=2, ge=1, le=64)
+    MEDIA_ANALYSIS_CONCURRENCY: int = Field(default=2, ge=1, le=64)
+    MEDIA_BACKGROUND_MAX_PENDING: int = Field(default=50, ge=1, le=100000)
     # Parallel keyframe grabs within one media's analysis (seek+1 frame each).
-    MEDIA_KEYFRAME_CONCURRENCY: int = Field(default=4, ge=1)
+    MEDIA_KEYFRAME_CONCURRENCY: int = Field(default=4, ge=1, le=64)
     # Proxy encode preset: veryfast roughly halves proxy CPU vs fast at the
     # same CRF (slightly larger file) -- proxies are previews, not masters.
     MEDIA_PROXY_PRESET: str = "veryfast"
     # On boot, requeue media left UPLOADED/PROCESSING by a restart.
     MEDIA_RECOVERY_ON_STARTUP: bool = True
-    RENDER_MAX_QUEUED_PER_USER: int = Field(default=5, ge=1)
-    RENDER_MAX_QUEUE_DEPTH: int = Field(default=100, ge=1)
-    RENDER_SYNC_FALLBACK_CONCURRENCY: int = Field(default=2, ge=1)
-    RENDER_SYNC_FALLBACK_MAX_PENDING: int = Field(default=20, ge=1)
-    SQLITE_BUSY_TIMEOUT_MS: int = Field(default=30000, ge=0)
+    RENDER_MAX_QUEUED_PER_USER: int = Field(default=5, ge=1, le=10000)
+    RENDER_MAX_QUEUE_DEPTH: int = Field(default=100, ge=1, le=1000000)
+    RENDER_SYNC_FALLBACK_CONCURRENCY: int = Field(default=2, ge=1, le=64)
+    RENDER_SYNC_FALLBACK_MAX_PENDING: int = Field(default=20, ge=1, le=100000)
+    SQLITE_BUSY_TIMEOUT_MS: int = Field(default=30000, ge=0, le=3600000)
     # 0 = auto: min(4, cpu_count), the previous BATCH_EXPORT_* semantics.
-    BATCH_EXPORT_FFMPEG_CONCURRENCY: int = Field(default=0, ge=0)
+    BATCH_EXPORT_FFMPEG_CONCURRENCY: int = Field(default=0, ge=0, le=64)
 
     @field_validator(
         "STORAGE_PROVIDER", "PERCEPTION_OCR_ENGINE", "PERCEPTION_YOLO_BACKEND",
@@ -311,45 +319,40 @@ class Settings(BaseSettings):
             else:
                 self.DATABASE_URL_SYNC = self.DATABASE_URL
 
+        if self.API_V1_PREFIX != "/api/v1":
+            raise ValueError(
+                "API_V1_PREFIX must be '/api/v1': routers are mounted under "
+                "that prefix, any other value would break signed URLs "
+                "without moving routes"
+            )
         # S3 fail-fast (H-3): most of the product addresses media by local
         # filesystem path (39 get_path call sites: stream/proxy/thumbnail/
         # render/backup). Accepting STORAGE_PROVIDER=s3 booted fine and
         # then 500'd per-request. Refuse at startup, honestly, until S3
         # is implemented end-to-end (presigned stream + temp-download for
-        # FFmpeg). The S3StorageService class stays for that future work.
+        # FFmpeg); setting S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY does not
+        # enable it. The S3StorageService class stays for that future work.
         if self.STORAGE_PROVIDER == "s3":
             raise ValueError(
                 "STORAGE_PROVIDER=s3 is not supported yet: media streaming, "
                 "proxies, rendering and backup require local filesystem "
-                "paths. Use STORAGE_PROVIDER=local (shared volume in "
-                "multi-container deploys) until S3 support lands."
+                "paths (S3_BUCKET alone cannot serve them). Use "
+                "STORAGE_PROVIDER=local (shared volume in multi-container "
+                "deploys) until S3 support lands."
             )
-        if environment in {"staging", "production", "prod"}:
-            # Staging is internet-reachable in practice: same secret/CORS/
-            # DEBUG bar as production (M-7), only DB/Redis strictness is
-            # production-only below.
-            if len(self.SECRET_KEY) < 32 or _is_placeholder(self.SECRET_KEY):
-                raise ValueError(
-                    "SECRET_KEY must be a random value of at least 32 "
-                    f"characters in {environment}"
-                )
-            if self.DEBUG:
-                raise ValueError(f"DEBUG must be false in {environment}")
-            if "*" in self.cors_origins:
-                raise ValueError(
-                    f"Wildcard CORS is not allowed in {environment} "
-                    "(allow_credentials=True would ride cookie sessions)"
-                )
-        if environment in {"production", "prod"}:
+        # Staging is internet-facing like production: same guard set
+        # (placeholder/short secret, DEBUG, wildcard CORS, SQLite,
+        # default DB creds, celery cross-field) -- audit #6 + M-7.
+        if environment in {"production", "prod", "staging"}:
             if len(self.SECRET_KEY) < 32:
-                raise ValueError("SECRET_KEY must be a random value of at least 32 characters in production")
+                raise ValueError("SECRET_KEY must be a random value of at least 32 characters in staging/production")
             if self.SECRET_KEY.lower() in {
                 "changeme",
                 "secret",
                 "supersecretkey",
                 "dev-only-secret-replace-before-production",
             } or _is_placeholder(self.SECRET_KEY):
-                raise ValueError("SECRET_KEY must not use a known default placeholder in production")
+                raise ValueError("SECRET_KEY must not use a known default placeholder in staging/production")
             for _name, _value in (
                 ("DATABASE_URL", self.DATABASE_URL),
                 ("DATABASE_URL_SYNC", self.DATABASE_URL_SYNC),
@@ -364,24 +367,31 @@ class Settings(BaseSettings):
                         "set a real value in production"
                     )
             if self.DEBUG:
-                raise ValueError("DEBUG must be false in production")
+                raise ValueError("DEBUG must be false in staging/production")
             if "*" in self.cors_origins:
-                raise ValueError("Wildcard CORS is not allowed in production")
+                raise ValueError("Wildcard CORS is not allowed in staging/production")
             if "sqlite" in self.DATABASE_URL.lower():
-                raise ValueError("SQLite is not allowed in production; configure PostgreSQL DATABASE_URL")
+                raise ValueError("SQLite is not allowed in staging/production; configure PostgreSQL DATABASE_URL")
             if "postgres:postgres@" in self.DATABASE_URL or "postgres:postgres@" in self.DATABASE_URL_SYNC:
-                raise ValueError("DATABASE_URL must not use default postgres:postgres credentials in production")
-            if self.RENDER_SYNC_FALLBACK:
+                raise ValueError("DATABASE_URL must not use default postgres:postgres credentials")
+            if environment in {"production", "prod"} and self.RENDER_SYNC_FALLBACK:
                 raise ValueError(
                     "RENDER_SYNC_FALLBACK must be false in production; "
                     "renders belong on Celery workers, not in the API process"
                 )
-            _redis_authority = str(self.REDIS_URL).split("://", 1)[-1]
-            if "@" not in _redis_authority:
+            if not self.CELERY_ENABLED and self.RENDER_SYNC_FALLBACK:
                 raise ValueError(
-                    "REDIS_URL must include a password in production "
-                    "(redis://:password@host:6379/0)"
+                    "CELERY_ENABLED=false with RENDER_SYNC_FALLBACK=true is "
+                    "not allowed in staging/production: renders would run "
+                    "inside the API process; enable Celery workers"
                 )
+            if environment in {"production", "prod"}:
+                _redis_authority = str(self.REDIS_URL).split("://", 1)[-1]
+                if "@" not in _redis_authority:
+                    raise ValueError(
+                        "REDIS_URL must include a password in production "
+                        "(redis://:password@host:6379/0)"
+                    )
 
     def validate_production_config(self) -> dict[str, object]:
         """Audit runtime settings against production deployment safety rules."""
