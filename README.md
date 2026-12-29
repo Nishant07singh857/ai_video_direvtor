@@ -30,7 +30,7 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (51 API modules; 341 routes, CI-asserted EXPECTED_ROUTE_COUNT 2026-12-29)
+├── backend/                  # FastAPI application (51 API modules; 343 routes, CI-asserted EXPECTED_ROUTE_COUNT 2026-12-29)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB

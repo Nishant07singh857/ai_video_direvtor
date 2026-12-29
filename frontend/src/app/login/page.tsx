@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardContent, CardHeader } from '@/components/Card';
 import { Input } from '@/components/Input';
@@ -10,8 +11,9 @@ import { authApi } from '@/lib/api';
 import { useAuthStore } from '@/lib/store';
 import { errorMessage } from '@/lib/api';
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const setAuth = useAuthStore((state) => state.setAuth);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,7 +29,10 @@ export default function LoginPage() {
       await authApi.login(email, password);
       const meResponse = await authApi.me();
       setAuth(meResponse.data);
-      router.push('/projects');
+      const next = searchParams.get('next');
+      // Only same-site paths: never bounce to an attacker-supplied URL.
+      router.push(next && next.startsWith('/') && !next.startsWith('//')
+        ? next : '/projects');
     } catch (err: any) {
       setError(errorMessage(err, 'Failed to login. Check your email and password.'));
     } finally {
@@ -81,5 +86,13 @@ export default function LoginPage() {
         </CardContent>
       </Card>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

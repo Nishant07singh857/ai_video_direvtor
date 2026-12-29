@@ -10,6 +10,7 @@ import { Scissors, Trash2 } from 'lucide-react';
 import { TransitionPicker } from './TransitionPicker';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { useUndoRedoStore } from '@/store/undoRedoStore';
+import { useTimelineStore } from '@/store/timelineStore';
 
 interface TimelineProps {
   initialTracks: TrackData[];
@@ -36,6 +37,16 @@ const TimelineInner: React.FC<{
 
   // Global undo/redo keyboard listener
   useKeyboardShortcuts();
+
+  // Playhead moves (ruler click, keyboard) seek the monitor too; the
+  // page guards against feedback from video timeupdate.
+  const seekRef = React.useRef(onPlayheadSeek);
+  seekRef.current = onPlayheadSeek;
+  const firstSeek = React.useRef(true);
+  useEffect(() => {
+    if (firstSeek.current) { firstSeek.current = false; return; }
+    seekRef.current?.(currentTime);
+  }, [currentTime]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -535,16 +546,43 @@ export const Timeline: React.FC<TimelineProps> = ({
   disabled = false,
 }) => {
   const [tracks, setTracks] = useState<TrackData[]>(initialTracks);
+  const signature = (list: TrackData[]) => list.map(t =>
+    `${t.id}:${t.clips.map(c => `${c.id}@${c.startTime}+${c.duration}`).join(',')}`).join('|');
+  const localSignature = React.useRef(signature(initialTracks));
+
+  // Parent re-renders (media refresh, version bump after save) must not
+  // clobber local edits with identical content; only adopt genuinely
+  // different tracks.
+  useEffect(() => {
+    if (signature(initialTracks) !== localSignature.current) {
+      localSignature.current = signature(initialTracks);
+      setTracks(initialTracks);
+    }
+  }, [initialTracks]);
+
+  const setTracksSynced: React.Dispatch<React.SetStateAction<TrackData[]>> =
+    useCallback((action) => {
+      setTracks((prev) => {
+        const next = typeof action === 'function'
+          ? (action as (p: TrackData[]) => TrackData[])(prev) : action;
+        localSignature.current = signature(next);
+        // Keep the shared store in sync so panels (Smart Cut etc.)
+        // see the real tracks instead of an empty copy.
+        useTimelineStore.getState().setTracks(next);
+        return next;
+      });
+    }, []);
 
   useEffect(() => {
-    setTracks(initialTracks);
-  }, [initialTracks]);
+    useTimelineStore.getState().setTracks(tracks);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <TimelineProvider initialDuration={duration}>
       <TimelineInner
         tracks={tracks}
-        setTracks={setTracks}
+        setTracks={setTracksSynced}
         onChange={onChange}
         onPlaybackRateChange={onPlaybackRateChange}
         onPlayheadSeek={onPlayheadSeek}

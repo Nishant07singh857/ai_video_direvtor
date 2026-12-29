@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { titleCardsApi } from '@/lib/api';
+import { errorMessage, titleCardsApi } from '@/lib/api';
+import { UtilityDownload } from '@/components/UtilityDownload';
 
 const STYLE_DESCRIPTIONS: Record<string, string> = {
   minimal: 'Clean white on black',
@@ -11,20 +12,23 @@ const STYLE_DESCRIPTIONS: Record<string, string> = {
   subtitle_banner: 'Semi-transparent banner',
 };
 
-export function TitleCardsPanel() {
+export function TitleCardsPanel({ projectId, timelineId }: { projectId?: string; timelineId?: string } = {}) {
   const [styles, setStyles] = useState<string[]>([]);
   const [text, setText] = useState('My Title');
   const [style, setStyle] = useState('minimal');
   const [duration, setDuration] = useState(5);
   const [filter, setFilter] = useState<string | null>(null);
-  const [outputPath, setOutputPath] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     titleCardsApi.listStyles()
       .then(r => setStyles((r.styles ?? []).map((s: any) => s.name ?? s)))
-      .catch(() => setStyles(Object.keys(STYLE_DESCRIPTIONS)));
+      .catch((e) => {
+        setStyles(Object.keys(STYLE_DESCRIPTIONS));
+        setError(errorMessage(e, 'Styles load nahi hue — built-in list dikha rahe hain'));
+      });
   }, []);
 
   async function generate() {
@@ -32,8 +36,8 @@ export function TitleCardsPanel() {
     setLoading(true); setError(null);
     try {
       const r = await titleCardsApi.generate(text, style, 1920, 1080, duration);
-      setOutputPath(r.output_path);
-    } catch (e: any) { setError(e.message); }
+      setDownloadUrl(r.download_url ?? null);
+    } catch (e: any) { setError(errorMessage(e, 'Title card fail hua')); }
     finally { setLoading(false); }
   }
 
@@ -43,7 +47,7 @@ export function TitleCardsPanel() {
     try {
       const r = await titleCardsApi.getDrawtextFilter(text, style, undefined, undefined, 0, duration);
       setFilter(r.filter);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(errorMessage(e, 'Title card fail hua')); }
     finally { setLoading(false); }
   }
 
@@ -85,7 +89,12 @@ export function TitleCardsPanel() {
         </button>
       </div>
 
-      {outputPath && <p className="text-green-400 text-xs truncate">✓ {outputPath}</p>}
+      {downloadUrl && <UtilityDownload downloadUrl={downloadUrl} label="Title video download karo" />}
+      <p className="text-[11px] text-gray-400">
+        Title video download karke media bin me upload karo, ya Graphics
+        tab se seedha timeline par title lagao.
+        {projectId && timelineId ? '' : ' (Timeline select nahi hai.)'}
+      </p>
       {filter && <pre className="bg-gray-900 rounded p-2 text-xs text-green-400 whitespace-pre-wrap break-all">{filter}</pre>}
     </div>
   );

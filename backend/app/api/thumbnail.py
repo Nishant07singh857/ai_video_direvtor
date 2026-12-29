@@ -56,7 +56,8 @@ async def extract_frame(
     out = _thumb_temp_dir(f"{uuid.uuid4()}.jpg")
     try:
         path = await svc.extract_frame(video_path, body.timestamp, out, body.width, body.height)
-        return {"path": path, "output_path": path, "timestamp": body.timestamp, "exists": os.path.exists(path)}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"path": path, "output_path": path, "timestamp": body.timestamp, "exists": os.path.exists(path)})
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -80,6 +81,12 @@ async def find_best_frames(
             frames = [{"index": 1, "path": fallback, "timestamp": 0.5, "exists": True}]
     except RuntimeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from app.services.utility_download import signed_download_url
+    for frame in frames:
+        if isinstance(frame, dict):
+            url = signed_download_url(frame.get("path") or frame.get("output_path"))
+            if url:
+                frame["download_url"] = url
     return {"frames": frames, "count": len(frames)}
 
 
@@ -108,7 +115,8 @@ async def add_text_overlay(
         path = await svc.add_text_overlay(
             image_path, out, body.title, body.subtitle or "", body.font_size, body.font_color
         )
-        return {"output_path": path, "exists": os.path.exists(path)}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"output_path": path, "exists": os.path.exists(path)})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

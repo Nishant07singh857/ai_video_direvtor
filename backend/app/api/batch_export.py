@@ -59,7 +59,15 @@ async def list_presets(current_user: User = Depends(get_current_user)):
 
 
 def _job_payload(job: BatchExportJob) -> dict:
-    results = job.results or []
+    from app.services.utility_download import signed_download_url
+    results = []
+    for r in (job.results or []):
+        row = dict(r)
+        if row.get("success"):
+            url = signed_download_url(row.get("output_path"))
+            if url:
+                row["download_url"] = url
+        results.append(row)
     success_count = sum(1 for r in results if r.get("success"))
     return {
         "job_id": str(job.id),

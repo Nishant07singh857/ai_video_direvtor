@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Clock, CreditCard, Database, Loader2, RefreshCw, Zap } from 'lucide-react';
-import { billingApi } from '@/lib/api';
+import { billingApi, errorMessage } from '@/lib/api';
 
 interface UsageData {
   plan?: string;
@@ -53,7 +53,7 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
       setUsage(usageData ?? null);
       setPlans(plansData?.plans ?? []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e?.message ?? 'Failed to load billing data');
+      setError(errorMessage(e, 'Billing data load nahi hua'));
     } finally {
       setLoading(false);
     }
@@ -62,15 +62,21 @@ export function BillingPanel({ projectId }: { projectId?: string }) {
   useEffect(() => { void loadData(); }, []);
 
   async function handleSubscribe(planName: string) {
+    if (!window.confirm(`Plan "${planName}" par switch karein?`)) return;
     setSubscribing(planName);
     setError('');
     setSuccessMsg('');
     try {
-      await billingApi.subscribe(planName);
-      setSuccessMsg(`Switched to ${planName} plan!`);
+      const res: any = await billingApi.subscribe(planName);
       await loadData();
+      // Success only when the reloaded usage confirms the new plan.
+      setSuccessMsg(
+        res?.plan === planName || res?.status === 'ok'
+          ? `Switched to ${planName} plan!`
+          : 'Request bhej di — current plan upar verify karo.',
+      );
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e?.message ?? 'Subscription update failed');
+      setError(errorMessage(e, 'Plan switch nahi hua'));
     } finally {
       setSubscribing(null);
     }

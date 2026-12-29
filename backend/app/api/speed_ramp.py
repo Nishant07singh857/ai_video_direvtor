@@ -61,7 +61,8 @@ async def apply_speed(
     svc = get_speed_ramp_service()
     try:
         out = await svc.apply_speed_to_clip(resolved_input, out_path, body.speed)
-        return {"output_path": out, "speed": body.speed, "status": "done"}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"output_path": out, "speed": body.speed, "status": "done"})
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

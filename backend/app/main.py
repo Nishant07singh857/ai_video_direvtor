@@ -336,6 +336,7 @@ from app.api import interchange, privacy
 from app.api import perception
 from app.api import auto_editor
 from app.api import integrations
+from app.api import utility
 
 # Include all core routers
 app.include_router(health.router, prefix="/api/v1", tags=["Health"])
@@ -391,6 +392,7 @@ app.include_router(privacy.router, prefix='/api/v1/privacy', tags=['Privacy'])
 app.include_router(perception.router, prefix='/api/v1', tags=['Perception'])
 app.include_router(auto_editor.router, prefix='/api/v1', tags=['Auto Pro Editor'])
 app.include_router(integrations.router, prefix='/api/v1', tags=['Integrations'])
+app.include_router(utility.router, prefix='/api/v1/utility', tags=['Utility Downloads'])
 
 @app.get("/")
 def root():

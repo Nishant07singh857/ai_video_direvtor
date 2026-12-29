@@ -1,13 +1,14 @@
 'use client';
 import { useState } from 'react';
-import { speedRampApi } from '@/lib/api';
+import { errorMessage, speedRampApi } from '@/lib/api';
+import { UtilityDownload } from '@/components/UtilityDownload';
 
 const PRESETS = [0.25, 0.5, 1, 2, 4];
 
 export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; mediaPath?: string }) {
   const [speed, setSpeed] = useState(1.0);
   const [filter, setFilter] = useState<string | null>(null);
-  const [outputPath, setOutputPath] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [freezeStart, setFreezeStart] = useState(0);
   const [freezeDur, setFreezeDur] = useState(1);
   const [freezeFilter, setFreezeFilter] = useState<string | null>(null);
@@ -21,7 +22,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
       const r = await speedRampApi.getFilter(speed);
       setFilter(`Video: ${r.video_filter} | Audio: ${r.audio_filter}`);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Speed ramp fail hua'));
     } finally {
       setLoading(false);
     }
@@ -40,9 +41,9 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
         input_path: !mediaId ? mediaPath : undefined,
         speed,
       });
-      setOutputPath(r?.output_path ?? null);
+      setDownloadUrl(r?.download_url ?? null);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Speed ramp fail hua'));
     } finally {
       setLoading(false);
     }
@@ -55,7 +56,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
       const r = await speedRampApi.getFreezeFilter(freezeStart, freezeDur);
       setFreezeFilter(r?.freeze_filter ?? null);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Speed ramp fail hua'));
     } finally {
       setLoading(false);
     }
@@ -111,7 +112,7 @@ export function SpeedRampPanel({ mediaId, mediaPath }: { mediaId?: string; media
             {filter}
           </pre>
         )}
-        {outputPath && <p className="text-green-400 text-xs truncate">✓ {outputPath}</p>}
+        {downloadUrl && <UtilityDownload downloadUrl={downloadUrl} label="Speed video download karo" />}
       </div>
 
       <div className="border-t border-gray-700 pt-3 space-y-2">

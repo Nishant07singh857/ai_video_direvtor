@@ -70,8 +70,8 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
   };
 
   const saveKenBurns = async () => {
-    if (!timelineId || !mediaId) {
-      setStatusMsg('Select a timeline and media asset first.');
+    if (!timelineId || !mediaId || !selectedClipId) {
+      setStatusMsg('Timeline par image clip select karo pehle — bina clip ke Ken Burns save nahi hoga.');
       return;
     }
     setBusy(true);
@@ -80,7 +80,7 @@ export const ImageProperties: React.FC<ImagePropertiesProps> = ({
       await imageEditingApi.upsertKenBurns({
         timeline_id: timelineId,
         media_asset_id: mediaId,
-        track_item_id: selectedClipId || `img-${mediaId.slice(0, 8)}`,
+        track_item_id: selectedClipId,
         duration,
         start_zoom: state.startZoom,
         end_zoom: state.endZoom,

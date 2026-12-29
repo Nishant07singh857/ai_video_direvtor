@@ -13,7 +13,7 @@ import {
   Sliders,
   RefreshCw,
 } from 'lucide-react';
-import { editingApi } from '@/lib/api';
+import { editingApi, errorMessage } from '@/lib/api';
 import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface NLCommandBarProps {
@@ -189,8 +189,11 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
     setIsApplying(true);
     setError(null);
     try {
+      // Send ALL operations (+ patch). Backend applies the patch as the
+      // complete edit, or every operation sequentially when there is
+      // no patch — previously only operations[0] ran.
       const primaryOp = operations[0] || {};
-      await editingApi.applyEdit(
+      const resp = await editingApi.applyEdit(
         projectId,
         timelineId,
         primaryOp.operation_type || 'move',
@@ -201,15 +204,15 @@ export const NLCommandBar: React.FC<NLCommandBarProps> = ({
         },
         primaryOp.target_item_id || undefined
       );
-
+      const applied = resp.data?.applied_count
+        ?? (operations.length || patchOps.length);
       if (onTimelineRefresh) {
         await onTimelineRefresh();
       }
-      handleClose();
+      setAiResult(null);
+      setSuccessNotice(`${applied} edit(s) apply ho gaye.`);
     } catch (err: any) {
-      console.error('Error applying edit:', err);
-      const msg = err?.response?.data?.detail || err?.message || 'Failed to apply edit to timeline.';
-      setError(msg);
+      setError(errorMessage(err, 'Failed to apply edit to timeline.'));
     } finally {
       setIsApplying(false);
     }

@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
-import { voiceDubbingApi } from '@/lib/api';
+import { errorMessage, voiceDubbingApi } from '@/lib/api';
+import { UtilityDownload } from '@/components/UtilityDownload';
 
 export function VoiceDubbingPanel({
   mediaId,
@@ -16,21 +17,22 @@ export function VoiceDubbingPanel({
   const [ap, setAp] = useState('');
   const [keepVol, setKeepVol] = useState(0.0);
   const [newVol, setNewVol] = useState(1.0);
-  const [result, setResult] = useState<Record<string, string | null>>({});
+  const [result, setResult] = useState<Record<string, string | null>>({}); // download urls
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const hasVideo = Boolean(mediaId || vp.trim());
   const hasAudio = Boolean(audioMediaId || ap.trim());
 
-  async function run(label: string, fn: () => Promise<{ output_path: string; status: string }>) {
+  async function run(label: string, fn: () => Promise<{ output_path: string; download_url?: string; status: string }>) {
     setLoading(label);
     setError(null);
     try {
       const r = await fn();
-      setResult(prev => ({ ...prev, [label]: r?.output_path ?? null }));
+      setResult(prev => ({ ...prev, [label]: r?.download_url ?? null }));
+      if (!r?.download_url) setError('Output bana lekin download link nahi mila — dobara try karo.');
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Dubbing fail hua'));
     } finally {
       setLoading(null);
     }
@@ -71,7 +73,7 @@ export function VoiceDubbingPanel({
         >
           {loading === 'extract' ? 'Extracting…' : 'Extract Audio Track'}
         </button>
-        {result.extract && <p className="text-green-400 text-xs truncate">✓ {result.extract}</p>}
+        {result.extract && <UtilityDownload downloadUrl={result.extract} />}
       </div>
 
       <div className="space-y-1 border border-gray-700 rounded p-2">
@@ -90,7 +92,7 @@ export function VoiceDubbingPanel({
         >
           {loading === 'mute' ? 'Muting…' : 'Remove Audio'}
         </button>
-        {result.mute && <p className="text-green-400 text-xs truncate">✓ {result.mute}</p>}
+        {result.mute && <UtilityDownload downloadUrl={result.mute} />}
       </div>
 
       <div className="space-y-2 border border-gray-700 rounded p-2">
@@ -160,7 +162,7 @@ export function VoiceDubbingPanel({
         >
           {loading === 'replace' ? 'Processing…' : 'Replace Audio'}
         </button>
-        {result.replace && <p className="text-green-400 text-xs truncate">✓ {result.replace}</p>}
+        {result.replace && <UtilityDownload downloadUrl={result.replace} />}
       </div>
     </div>
   );

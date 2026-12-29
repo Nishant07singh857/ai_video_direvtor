@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import type { TimelineJSON } from '@/lib/editor';
 import {
   ShieldAlert,
   Sparkles,
@@ -36,7 +37,8 @@ export interface AICriticPanelProps {
   timelineId?: string;
   timelineData?: any;
   selectedClipId?: string | null;
-  onTimelineRefresh?: () => void;
+  onTimelineRefresh?: () => void | Promise<unknown>;
+  onTimelinePatch?: (next: TimelineJSON) => Promise<void>;
   onSeek?: (timestamp: number) => void;
   className?: string;
 }
@@ -47,6 +49,7 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
   timelineData,
   selectedClipId,
   onTimelineRefresh,
+  onTimelinePatch,
   onSeek,
   className = '',
 }) => {
@@ -58,6 +61,8 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
   const [issues, setIssues] = useState<AICriticIssue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [revised, setRevised] = useState<any>(null);
+  const requestRef = useRef(0);
 
   // Subscribe to selectedClipId from timeline store if not provided directly
   const storeSelectedClipId = useTimelineStore((state) => state.selectedClipId);
@@ -66,13 +71,15 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
   const loadAnalysis = useCallback(async () => {
     const targetId = projectId || timelineId;
     if (!targetId) return;
+    const requestId = ++requestRef.current;
     setIsLoading(true);
     setError(null);
     setSuccessMessage(null);
 
     try {
       // 1. Call POST /api/v1/ai-critic/analyze with the timeline
-      const data = await getAICriticAnalysis(targetId);
+      const data = await getAICriticAnalysis(targetId, timelineData);
+      if (requestId !== requestRef.current) return;
       setScore(data.score);
       setGrade(data.overall_grade);
       setIssues(
@@ -109,16 +116,20 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
       const msg = err.response?.data?.detail || err.message || 'Failed to load AI Critic analysis';
       setError(msg);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestRef.current) setIsLoading(false);
     }
   }, [projectId, timelineId, timelineData]);
 
-  // 6. Auto-refresh when a different clip is selected
+  // Analyze once on open — not on every clip click (request storm +
+  // stale responses overwriting newer ones).
+  const analyzedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (projectId || timelineId) {
-      loadAnalysis();
+    const key = timelineId || projectId || null;
+    if (key && analyzedForRef.current !== key) {
+      analyzedForRef.current = key;
+      void loadAnalysis();
     }
-  }, [projectId, timelineId, activeClipId, loadAnalysis]);
+  }, [projectId, timelineId, loadAnalysis]);
 
   // 4. Auto-Fix button calls POST /api/v1/ai-critic/revise
   const handleAutoFix = async () => {
@@ -129,23 +140,25 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
     setSuccessMessage(null);
 
     try {
-      await runAICriticAutoFix(targetId, timelineData);
-      setSuccessMessage('Critic returned a revised timeline. Review it before applying.');
-      if (onTimelineRefresh) {
-        await onTimelineRefresh();
+      const result = await runAICriticAutoFix(targetId, timelineData);
+      const revisedTimeline = (result as any)?.revised_timeline;
+      if (!revisedTimeline?.tracks) {
+        throw new Error('Critic ne revised timeline nahi diya.');
       }
-      await loadAnalysis();
+      setRevised(revisedTimeline);
+      setSuccessMessage('Revised timeline taiyaar hai — Apply ya Discard chuno.');
     } catch (err: any) {
-      console.error('Auto fix failed:', err);
       if (timelineId && timelineData) {
         try {
-          await aiCriticApi.selfRevise(timelineId, timelineData);
-          setSuccessMessage('Timeline auto-repaired successfully.');
-          if (onTimelineRefresh) await onTimelineRefresh();
-          await loadAnalysis();
-          return;
+          const res: any = await aiCriticApi.selfRevise(timelineId, timelineData);
+          const revisedTimeline = res?.data?.revised_timeline || res?.data;
+          if (revisedTimeline?.tracks) {
+            setRevised(revisedTimeline);
+            setSuccessMessage('Revised timeline taiyaar hai — Apply ya Discard chuno.');
+            return;
+          }
         } catch {
-          // ignore
+          // fall through to error
         }
       }
       const msg = err.response?.data?.detail || err.message || 'Auto-fix operation failed';
@@ -296,6 +309,33 @@ export const AICriticPanel: React.FC<AICriticPanelProps> = ({
             <div className="p-2 rounded bg-emerald-900/30 border border-emerald-700/50 text-emerald-300 text-[11px] flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{successMessage}</span>
+            </div>
+          )}
+          {revised && (
+            <div className="flex gap-2">
+              <button
+                className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded disabled:opacity-50"
+                disabled={!onTimelinePatch || isFixing}
+                onClick={async () => {
+                  if (!onTimelinePatch) return;
+                  setIsFixing(true); setError(null);
+                  try {
+                    await onTimelinePatch(revised as TimelineJSON);
+                    setRevised(null);
+                    setSuccessMessage('Revised timeline apply ho gayi.');
+                    await onTimelineRefresh?.();
+                    await loadAnalysis();
+                  } catch (err: any) {
+                    setError(err?.message || 'Revised timeline apply nahi hui');
+                  } finally { setIsFixing(false); }
+                }}>
+                Apply revised
+              </button>
+              <button
+                className="flex-1 py-1.5 px-3 bg-neutral-800 hover:bg-neutral-700 text-white font-medium rounded"
+                onClick={() => { setRevised(null); setSuccessMessage(null); }}>
+                Discard
+              </button>
             </div>
           )}
 

@@ -34,7 +34,8 @@ async def generate_title_card(body: TitleCardRequest = Body(...), current_user: 
     svc = get_title_card_service()
     try:
         path = await svc.generate_title_card(body.text, body.style, body.width, body.height, body.duration)
-        return {'output_path': path, 'style': body.style, 'text': body.text}
+        from app.services.utility_download import with_download_url
+        return with_download_url({'output_path': path, 'style': body.style, 'text': body.text})
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:

@@ -17,6 +17,8 @@ interface MixerTrack {
 interface AudioMixerProps {
   projectId: string;
   activeTimelineId?: string;
+  timelineJson?: Record<string, any> | null;
+  onTimelinePatch?: (nextJson: any) => Promise<void>;
 }
 
 const linearToDbLabel = (gain: number): string => {
@@ -33,7 +35,7 @@ const normalizeVolume = (raw: unknown): number => {
   return Math.max(0.0, Math.min(2.0, linear));
 };
 
-export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelineId }) => {
+export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelineId, timelineJson, onTimelinePatch }) => {
   const [tracks, setTracks] = useState<MixerTrack[]>([]);
   const [rawTimelineJson, setRawTimelineJson] = useState<Record<string, any> | null>(null);
   const [masterVolume, setMasterVolume] = useState<number>(1.0);
@@ -52,9 +54,11 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelin
     setLoading(true);
     setError(null);
     try {
-      // Read-only fetch on mount; never PATCH defaults automatically
-      const res = await aiDirectorApi.getTimeline(projectId, activeTimelineId);
-      const tJson = res.data?.timeline_json || {};
+      // Read-only hydrate; never PATCH defaults automatically. Prefer the
+      // parent's canonical timelineJson so we never work from a stale copy.
+      const tJson = timelineJson
+        ?? (await aiDirectorApi.getTimeline(projectId, activeTimelineId)).data?.timeline_json
+        ?? {};
       setRawTimelineJson(tJson);
 
       const audioSettings = tJson.audio_settings || {};
@@ -80,7 +84,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelin
     } finally {
       setLoading(false);
     }
-  }, [projectId, activeTimelineId]);
+  }, [projectId, activeTimelineId, timelineJson]);
 
   useEffect(() => {
     void loadTimelineAudio();
@@ -113,26 +117,29 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({ projectId, activeTimelin
           master_muted: nextMasterMute,
         };
 
-        const res = await aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
+        const nextJson = {
+          ...rawTimelineJson,
           tracks: updatedJsonTracks,
           audio_settings: nextAudioSettings,
-        });
-        if (res.data?.timeline_json) {
-          setRawTimelineJson(res.data.timeline_json);
+        };
+        if (onTimelinePatch) {
+          // Canonical path: parent sends expected_version and refreshes,
+          // so the editor never 409s on a version this panel bumped.
+          await onTimelinePatch(nextJson);
         } else {
-          setRawTimelineJson({
-            ...rawTimelineJson,
+          await aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
             tracks: updatedJsonTracks,
             audio_settings: nextAudioSettings,
           });
         }
+        setRawTimelineJson(nextJson);
       } catch (err: any) {
         setError(err?.response?.data?.detail || err?.message || 'Failed to save mixer settings');
       } finally {
         setSaving(false);
       }
     },
-    [projectId, activeTimelineId, rawTimelineJson]
+    [projectId, activeTimelineId, rawTimelineJson, onTimelinePatch]
   );
 
   const handleTrackChange = (

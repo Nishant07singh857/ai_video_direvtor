@@ -49,6 +49,13 @@ async def analyze_smart_cuts(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Smart cut analysis failed: {exc}")
 
+    from app.models.media import MediaAsset
+    asset = (await db.execute(
+        select(MediaAsset).where(MediaAsset.id == uuid.UUID(str(body.media_id)))
+    )).scalar_one_or_none()
+    if isinstance(analysis, dict):
+        analysis = {**analysis,
+                    "media_duration": float(asset.duration) if asset and asset.duration else None}
     return analysis
 
 

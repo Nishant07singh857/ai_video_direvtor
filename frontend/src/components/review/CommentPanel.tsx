@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { api } from '@/lib/api';
+import { api, errorMessage } from '@/lib/api';
 
 interface Comment {
   id: string;
@@ -37,17 +37,19 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
   const [posting, setPosting] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const fetchComments = useCallback(async () => {
     if (!projectId) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.get(`/collaboration/projects/${projectId}/comments`);
       setComments(res.data as Comment[]);
-    } catch {
-      // collaboration backend may not be set up yet — show empty state
-      setComments([]);
+    } catch (e) {
+      // A failed load is NOT "no comments yet".
+      setLoadError(errorMessage(e, 'Comments load nahi hue'));
     } finally {
       setLoading(false);
     }
@@ -70,8 +72,8 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
       });
       setComments(prev => [...prev, res.data as Comment]);
       setText('');
-    } catch {
-      setError('Failed to post comment');
+    } catch (e) {
+      setError(errorMessage(e, 'Comment post nahi hua'));
     } finally {
       setPosting(false);
     }
@@ -82,7 +84,7 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
   };
 
   return (
-    <div className="w-72 h-full bg-gray-900 border-l border-gray-800 flex flex-col text-gray-200 text-sm">
+    <div className="w-full max-w-72 h-full bg-gray-900 border-l border-gray-800 flex flex-col text-gray-200 text-sm">
       {/* Header */}
       <div className="p-3 border-b border-gray-800 flex items-center justify-between">
         <h2 className="font-semibold text-gray-100">Comments</h2>
@@ -94,7 +96,14 @@ export const CommentPanel: React.FC<CommentPanelProps> = ({
       {/* Thread */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         {loading && <p className="text-gray-400 text-xs text-center py-4">Loading…</p>}
-        {!loading && comments.length === 0 && (
+        {!loading && loadError && (
+          <div role="alert" className="text-center py-4 space-y-2">
+            <p className="text-rose-300 text-xs">{loadError}</p>
+            <button type="button" onClick={() => void fetchComments()}
+              className="rounded bg-neutral-700 px-2.5 py-1 text-xs text-white">Dobara try karo</button>
+          </div>
+        )}
+        {!loading && !loadError && comments.length === 0 && (
           <p className="text-gray-400 text-xs text-center py-4">
             No comments yet. Add the first one!
           </p>

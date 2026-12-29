@@ -117,34 +117,21 @@ async def run_auto_editor(
     return result
 
 
-async def _run_auto_editor_impl(
-    project_id: uuid.UUID,
-    body: AutoEditorRequest,
-    current_user: User,
-    db: AsyncSession,
-) -> Dict[str, Any]:
-    try:
-        result = await build_auto_edit(
-            db, current_user, project_id=project_id,
-            instruction=body.instruction,
-            media_asset_ids=body.media_asset_ids,
-            duration_seconds=body.duration_seconds,
-            aspect_ratio=body.aspect_ratio,
-            template_slug=body.template_slug,
-        )
-    except AutoEditorError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-
+async def queue_render_for_result(db, current_user, project_id, result, render_mode):
+    """Queue preview/export render for a built timeline and stamp the
+    result dict with render_job_id/render_status. Shared by the
+    auto-editor endpoint and catalog-template apply so both return the
+    same shape (the template path used to skip rendering entirely)."""
     result["render_job_id"] = None
     result["render_status"] = None
-    if body.render != "none":
+    if render_mode != "none":
         from app.api.rendering import _queue_admission
         from app.workers.dispatch import (
             RenderDispatchError, dispatch_export_render, dispatch_preview_render,
         )
         timeline_id = uuid.UUID(result["timeline_id"])
         try:
-            if body.render == "export":
+            if render_mode == "export":
                 from sqlalchemy import select as _select
                 from app.models import RenderPreset
                 from app.services.export_service import get_export_service
@@ -154,6 +141,16 @@ async def _run_auto_editor_impl(
                         "1:1": (1080, 1080), "4:5": (1080, 1350)}.get(
                             result.get("aspect_ratio") or "", (1920, 1080))
                 presets = (await db.execute(_select(RenderPreset))).scalars().all()
+                if not presets:
+                    # Fresh/unseeded DB (startup seeding skipped or not yet
+                    # run): seed defaults lazily instead of failing the
+                    # whole Video Banao apply with "preset not found".
+                    from app.services.render_presets import (
+                        ensure_default_render_presets,
+                    )
+                    await ensure_default_render_presets()
+                    presets = (await db.execute(
+                        _select(RenderPreset))).scalars().all()
                 preset = min(presets, key=lambda pr: (
                     abs(pr.width / pr.height - want[0] / want[1]),
                     abs(pr.width - want[0]))) if presets else None
@@ -189,6 +186,28 @@ async def _run_auto_editor_impl(
         result["render_job_id"] = str(job.render_job.id)
         result["render_status"] = "queued"
         result["dispatch"] = dispatch
+    return result
+
+
+async def _run_auto_editor_impl(
+    project_id: uuid.UUID,
+    body: AutoEditorRequest,
+    current_user: User,
+    db: AsyncSession,
+) -> Dict[str, Any]:
+    try:
+        result = await build_auto_edit(
+            db, current_user, project_id=project_id,
+            instruction=body.instruction,
+            media_asset_ids=body.media_asset_ids,
+            duration_seconds=body.duration_seconds,
+            aspect_ratio=body.aspect_ratio,
+            template_slug=body.template_slug,
+        )
+    except AutoEditorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    result = await queue_render_for_result(db, current_user, project_id, result, body.render)
     return result
 
 

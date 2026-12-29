@@ -139,7 +139,7 @@ test.describe('AI Video Director - Editor & Operations', () => {
 
     const fileInput = page.locator('input[type="file"]').first();
     await fileInput.setInputFiles(sampleMp4);
-    await expect(page.getByText('e2e_sample.mp4')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('e2e_sample.mp4').first()).toBeVisible({ timeout: 25_000 });
 
     // 5. Create canonical timeline referencing uploaded asset via authenticated cookie + CSRF fetch
     const timelineCreated = await page.evaluate(async ({ pid, apiBase }) => {
@@ -233,6 +233,8 @@ test.describe('AI Video Director - Editor & Operations', () => {
 
     await page.getByRole('button', { name: /Refresh/i }).click();
     await expect(page.getByRole('button', { name: /Queue preview/i })).toBeEnabled({ timeout: 10_000 });
+    // Default inspector tab is Video Banao; cuts metric lives on Timeline tab.
+    await page.getByRole('button', { name: /^Timeline$/i }).click();
     await expect(page.locator('strong').filter({ hasText: /^2$/ }).first()).toBeVisible({ timeout: 10_000 });
 
     // 6. AudioMixer: read-only on mount (NO automatic PATCH) and displays real dB scale (+0.0 dB)
@@ -282,6 +284,13 @@ test.describe('AI Video Director - Editor & Operations', () => {
     await expect(page.getByText(/AI PROPOSED TIMELINE CHANGES/i)).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: /Confirm Changes/i }).click();
     await expect(page.getByText(/AI PROPOSED TIMELINE CHANGES/i)).toBeHidden({ timeout: 15_000 });
+    // Confirm no longer auto-closes the palette: it shows the applied-count
+    // success notice (audit H7) and stays open until the user closes it.
+    // Assert that notice, then close the palette like a user would —
+    // its z-50 overlay otherwise intercepts every editor click.
+    await expect(page.getByText(/\d+ edit\(s\) apply ho gaye/i)).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Close \(Esc\)/i }).click();
+    await expect(page.getByRole('dialog', { name: /AI command palette/i })).toBeHidden({ timeout: 10_000 });
 
     // 10. Render preview dispatch -> job completes with real FFmpeg output
     await page.getByRole('button', { name: /Queue preview/i }).click();

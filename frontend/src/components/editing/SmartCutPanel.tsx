@@ -15,9 +15,7 @@ import {
   RefreshCw,
   CheckCircle2,
 } from 'lucide-react';
-import { analyzeSmartCuts, timelineApi } from '@/lib/api';
-import { useTimelineStore } from '@/store/timelineStore';
-import { ClipData } from '@/components/timeline/Clip';
+import { analyzeSmartCuts, errorMessage, timelineApi } from '@/lib/api';
 
 export interface SilenceRegion {
   start: number;
@@ -35,6 +33,8 @@ export interface SmartCutPanelProps {
   timelineId?: string;
   selectedMediaId?: string;
   selectedClipId?: string | null;
+  mediaDuration?: number;
+  timelineDuration?: number;
   onSeek?: (timestamp: number) => void;
   onTimelineRefresh?: () => void;
   className?: string;
@@ -45,6 +45,8 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
   timelineId,
   selectedMediaId,
   selectedClipId,
+  mediaDuration,
+  timelineDuration,
   onSeek,
   onTimelineRefresh,
   className = '',
@@ -59,6 +61,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
   const [silenceRegions, setSilenceRegions] = useState<SilenceRegion[]>([]);
   const [sceneChanges, setSceneChanges] = useState<SceneChange[]>([]);
   const [suggestedCutTimes, setSuggestedCutTimes] = useState<number[]>([]);
+  const [analyzedDuration, setAnalyzedDuration] = useState<number | null>(null);
 
   // Config parameters
   const [noiseDb, setNoiseDb] = useState(-40);
@@ -87,6 +90,7 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
       setSilenceRegions(data.silence_regions || []);
       setSceneChanges(data.scene_changes || []);
       setSuggestedCutTimes(data.suggested_cut_times || []);
+      setAnalyzedDuration(data.media_duration ?? mediaDuration ?? null);
       setHasAnalyzed(true);
     } catch (err: any) {
       console.error('Smart cut analysis failed:', err);
@@ -102,73 +106,60 @@ export const SmartCutPanel: React.FC<SmartCutPanelProps> = ({
     setSilenceRegions((prev) => prev.filter((_, idx) => idx !== indexToDelete));
   };
 
-  // 4. Apply All Cuts button creates timeline clips from suggested_cut_times
+  // Apply: backend-confirmed clips only. Segments append after the
+  // existing timeline (no overlap), source_start preserves the cut
+  // point in the source, and the last segment ends at the real media
+  // duration — never an invented 5s. Partial failure is reported as
+  // partial, not success.
   const handleApplyAllCuts = async () => {
-    if (!suggestedCutTimes || suggestedCutTimes.length === 0) {
+    if (!suggestedCutTimes.length) {
       setError('No cut times available to apply.');
       return;
     }
-
+    if (!timelineId || !selectedMediaId) {
+      setError('Pehle timeline aur media select karo.');
+      return;
+    }
+    const total = analyzedDuration ?? mediaDuration ?? null;
+    if (!total || total <= 0) {
+      setError('Media duration maloom nahi — aakhri segment ka end invent nahi karenge. Media dobara select karke analyze karo.');
+      return;
+    }
     setIsApplying(true);
     setError(null);
     setSuccessMessage(null);
-
-    try {
-      const timelineStore = useTimelineStore.getState();
-      const existingTracks = timelineStore.tracks;
-      const targetTrack =
-        existingTracks.find((t) => t.type === 'video') || existingTracks[0];
-      const targetTrackId = targetTrack?.id || 'track-1';
-
-      // Sort cuts and calculate segments
-      const sortedCuts = Array.from(new Set([0, ...suggestedCutTimes])).sort((a, b) => a - b);
-      let clipsCreated = 0;
-
-      for (let i = 0; i < sortedCuts.length; i++) {
-        const segStart = sortedCuts[i];
-        const segEnd = sortedCuts[i + 1] !== undefined ? sortedCuts[i + 1] : segStart + 5.0;
-        const duration = Math.max(0.5, segEnd - segStart);
-
-        const newClip: ClipData = {
-          id: `cut-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
-          name: `Cut ${i + 1}`,
-          startTime: segStart,
-          duration,
-          mediaId: selectedMediaId,
-          trackId: targetTrackId,
-        };
-
-        // Add to Zustand store
-        await timelineStore.addClip(newClip, targetTrackId);
-
-        // Also notify backend if timelineId exists
-        if (timelineId) {
-          try {
-            await timelineApi.addClip(timelineId, {
-              media_id: selectedMediaId || '',
-              track_id: targetTrackId,
-              timeline_start: segStart,
-              duration,
-              project_id: projectId,
-            });
-          } catch {
-            // Local store addition already completed
-          }
-        }
-        clipsCreated++;
+    const cuts = Array.from(new Set([0, ...suggestedCutTimes]))
+      .filter(t => t >= 0 && t < total)
+      .sort((a, b) => a - b);
+    const segments = cuts.map((start, i) => ({
+      start, end: i + 1 < cuts.length ? cuts[i + 1] : total,
+    })).filter(seg => seg.end - seg.start >= 0.1);
+    let cursor = Math.max(0, timelineDuration || 0);
+    let created = 0;
+    const failures: string[] = [];
+    for (const seg of segments) {
+      try {
+        await timelineApi.addClip(timelineId, {
+          media_id: selectedMediaId,
+          timeline_start: cursor,
+          source_start: seg.start,
+          duration: seg.end - seg.start,
+          project_id: projectId,
+        });
+        created += 1;
+        cursor += seg.end - seg.start;
+      } catch (err) {
+        failures.push(errorMessage(err, 'clip add failed'));
+        break; // stop: later segments would leave a gap
       }
-
-      setSuccessMessage(`Successfully applied ${clipsCreated} cut(s) to timeline!`);
-      if (onTimelineRefresh) {
-        await onTimelineRefresh();
-      }
-    } catch (err: any) {
-      console.error('Failed to apply cuts:', err);
-      const msg = err.response?.data?.detail || err.message || 'Failed to apply cuts to timeline.';
-      setError(msg);
-    } finally {
-      setIsApplying(false);
     }
+    if (created > 0) await onTimelineRefresh?.();
+    if (failures.length) {
+      setError(`${created}/${segments.length} clip(s) lage, phir ruk gaya: ${failures[0]}`);
+    } else {
+      setSuccessMessage(`Successfully applied ${created} cut(s) to timeline!`);
+    }
+    setIsApplying(false);
   };
 
   return (

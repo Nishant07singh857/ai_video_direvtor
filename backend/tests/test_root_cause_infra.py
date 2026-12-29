@@ -161,7 +161,7 @@ def test_dead_deps_and_files_gone():
 
 def test_doc_counts_match_code():
     readme = (ROOT / "README.md").read_text()
-    assert "51 API modules; 341 routes" in readme
+    assert "51 API modules; 343 routes" in readme
     assert "59 SQLAlchemy ORM tables" in readme
     assert "17 explicit-DDL" in readme
     assert "cp backend/.env.example backend/.env" in readme
