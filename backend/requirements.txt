@@ -31,6 +31,9 @@ pillow==13.0.0
 opencv-python-headless>=4.9.0
 redis==5.0.1
 celery==5.4.0
+# kombu pinned: unpinned kombu>=5.5 requires redis-py>=6.1 and crashes
+# workers against redis==5.0.1 (found by compose-boot smoke 2026-12-29).
+kombu==5.4.2
 httpx==0.27.0
 pgvector==0.2.1
 faster-whisper==1.2.1
