@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Loader2, RefreshCw, Scissors, Camera, AlertCircle } from 'lucide-react';
-import { multicamApi } from '@/lib/api';
+import { errorMessage, multicamApi } from '@/lib/api';
+import type { MediaAsset } from '@/types';
 
 export interface Angle {
   id: string;
@@ -36,6 +37,7 @@ export interface AngleViewerProps {
   projectId: string;
   timelineId?: string;
   currentTime?: number;
+  media?: MediaAsset[];
   gridType?: '2x2' | '3x3';
   onFlattenToTimeline?: () => void;
   onFlatten?: () => void;
@@ -46,6 +48,7 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
   projectId,
   timelineId,
   currentTime = 0,
+  media = [],
   gridType = '2x2',
   onFlattenToTimeline,
   onFlatten,
@@ -57,6 +60,46 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
   const [flattening, setFlattening] = useState(false);
   const [cuttingAngleId, setCuttingAngleId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [createName, setCreateName] = useState('Multicam sequence');
+  const [createIds, setCreateIds] = useState<string[]>([]);
+  const [creating, setCreating] = useState(false);
+  const videoMedia = media.filter(m => m.media_type === 'video');
+
+  const handleCreate = async () => {
+    if (createIds.length < 2) {
+      setError('Multicam ke liye kam se kam 2 video angle chuno.');
+      return;
+    }
+    setCreating(true); setError(null);
+    try {
+      const res = await multicamApi.createSequence({
+        project_id: projectId,
+        name: createName.trim() || 'Multicam sequence',
+        angles: createIds.map((id, i) => ({
+          media_asset_id: id,
+          name: videoMedia.find(m => m.id === id)?.original_filename || `Angle ${i + 1}`,
+          camera_name: `Camera ${i + 1}`,
+          sync_offset: 0,
+        })),
+        sync_method: 'manual',
+      });
+      const created = (res.data || res) as MulticamSequence;
+      setShowCreate(false);
+      setCreateIds([]);
+      if (created?.id) {
+        setSequences(prev => [created, ...prev]);
+        setSelectedSeqId(created.id);
+        await loadSequenceDetail(created.id);
+      } else {
+        await loadSequences();
+      }
+    } catch (err) {
+      setError(errorMessage(err, 'Multicam sequence nahi bani'));
+    } finally {
+      setCreating(false);
+    }
+  };
 
   // Sync prop changes into local selected sequence ID
   useEffect(() => {
@@ -165,6 +208,10 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
   // 7. "Flatten to Timeline" button -> POST /api/v1/multicam/sequences/{sequenceId}/flatten {timeline_id}
   const handleFlatten = async () => {
     if (!selectedSeqId) return;
+    if (!timelineId) {
+      setError('Flatten ke liye pehle ek timeline select/banao.');
+      return;
+    }
     setFlattening(true);
     setError(null);
     try {
@@ -247,6 +294,36 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
         </div>
       </div>
 
+      <div className="px-3 py-2 border-b border-neutral-800">
+        <button type="button" className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-2.5 py-1 rounded"
+          onClick={() => setShowCreate(v => !v)} aria-expanded={showCreate}>
+          {showCreate ? 'Create band karo' : '+ Multicam sequence banao'}
+        </button>
+        {showCreate && (
+          <div className="mt-2 space-y-2 text-xs">
+            <input aria-label="Sequence name" value={createName}
+              onChange={e => setCreateName(e.target.value)}
+              className="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1" />
+            {videoMedia.length === 0 ? (
+              <p className="text-neutral-400">Pehle media bin me kam se kam 2 video upload karo.</p>
+            ) : videoMedia.map(m => (
+              <label key={m.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={createIds.includes(m.id)}
+                  onChange={e => setCreateIds(cur => e.target.checked
+                    ? [...cur, m.id] : cur.filter(id => id !== m.id))} />
+                <span className="truncate">{m.original_filename}</span>
+              </label>
+            ))}
+            <button type="button" disabled={creating || createIds.length < 2}
+              onClick={() => void handleCreate()}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-medium px-2.5 py-1 rounded">
+              {creating ? 'Ban raha hai…' : `Sequence banao (${createIds.length} angle)`}
+            </button>
+            <p className="text-neutral-500">Sync offset abhi 0 hai (manual); angle click playhead time par cut lagayega ({currentTime.toFixed(1)}s).</p>
+          </div>
+        )}
+      </div>
+
       {/* Error state with retry */}
       {error && (
         <div className="flex items-center justify-between px-3 py-2 bg-red-950/40 border-b border-red-800 text-red-300 text-xs">
@@ -278,7 +355,7 @@ export const AngleViewer: React.FC<AngleViewerProps> = ({
             <Camera className="w-10 h-10 mb-2 text-neutral-700" />
             <p className="font-medium text-neutral-400">No multicam sequences found</p>
             <p className="mt-1 text-neutral-400">
-              Create a multicam sequence with sync points in your media library to switch angles in real time.
+              Upar "+ Multicam sequence banao" se 2+ video angle chuno, phir yahan angle click karke cut lagao.
             </p>
           </div>
         ) : (

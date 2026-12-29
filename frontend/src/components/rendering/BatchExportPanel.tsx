@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { batchExportApi } from '@/lib/api';
+import { batchExportApi, errorMessage } from '@/lib/api';
+import { UtilityDownload } from '@/components/UtilityDownload';
 
 const PRESET_LABELS: Record<string, string> = {
   youtube_1080p: 'YouTube 1080p',
@@ -28,7 +29,7 @@ export function BatchExportPanel({
     setLoading(true);
     batchExportApi.getPresets()
       .then(r => setPresets(r?.presets ?? []))
-      .catch(e => setError(e?.response?.data?.detail ?? e.message))
+      .catch(e => setError(errorMessage(e, 'Batch export fail hua')))
       .finally(() => setLoading(false));
   }, []);
 
@@ -48,7 +49,7 @@ export function BatchExportPanel({
       const r = await batchExportApi.startAndWait(projectId, Array.from(selected), selectedMediaId || undefined);
       setJobs(r?.results ?? []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Batch export fail hua'));
     } finally {
       setStarting(false);
     }
@@ -96,7 +97,7 @@ export function BatchExportPanel({
                     {ok ? 'done' : 'error'}
                   </span>
                 </div>
-                {j.output_path && <p className="text-green-400 truncate">{j.output_path}</p>}
+                {ok && <UtilityDownload downloadUrl={j.download_url} label="Download karo" />}
                 {j.error && <p className="text-red-400 truncate">{j.error}</p>}
               </div>
             );

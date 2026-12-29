@@ -1,12 +1,13 @@
 'use client';
 import { useState } from 'react';
-import { thumbnailApi } from '@/lib/api';
+import { apiAbsoluteUrl, errorMessage, thumbnailApi } from '@/lib/api';
+import { UtilityDownload } from '@/components/UtilityDownload';
 
 export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePath?: string }) {
   const [frames, setFrames] = useState<any[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [overlayText, setOverlayText] = useState('');
-  const [outputPath, setOutputPath] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,7 +28,7 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
       });
       setFrames(r?.frames ?? []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Thumbnail fail hua'));
     } finally {
       setLoading(false);
     }
@@ -39,9 +40,9 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
     setError(null);
     try {
       const r = await thumbnailApi.addTextOverlay(selected, overlayText.trim());
-      setOutputPath(r?.output_path ?? null);
+      setDownloadUrl(r?.download_url ?? null);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? e.message);
+      setError(errorMessage(e, 'Thumbnail fail hua'));
     } finally {
       setLoading(false);
     }
@@ -69,23 +70,37 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
             {frames.map((f, i) => {
               const path = f.path ?? f.output_path ?? f.frame_path;
               return (
-                <div
+                <button
+                  type="button"
                   key={i}
+                  aria-pressed={selected === path}
+                  aria-label={`Frame ${i + 1} chuno`}
                   onClick={() => setSelected(path)}
-                  className={`cursor-pointer rounded border-2 p-1 text-xs ${
+                  className={`rounded border-2 p-1 text-left text-xs ${
                     selected === path ? 'border-blue-500' : 'border-gray-700 hover:border-gray-500'
                   }`}
                 >
-                  <p className="text-gray-300 truncate">{path ?? `Frame ${i + 1}`}</p>
+                  {f.download_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={apiAbsoluteUrl(f.download_url)} alt={`Frame ${i + 1}`}
+                      className="mb-1 aspect-video w-full rounded object-cover" loading="lazy" />
+                  ) : (
+                    <p className="text-gray-300">Frame {i + 1} (preview nahi mila)</p>
+                  )}
                   {f.score !== undefined && <p className="text-green-400">Score: {f.score?.toFixed(2)}</p>}
                   {f.timestamp !== undefined && <p className="text-gray-400">t={f.timestamp?.toFixed(1)}s</p>}
-                </div>
+                </button>
               );
             })}
           </div>
         </div>
       )}
 
+      {selected && frames.find(f => (f.path ?? f.output_path) === selected)?.download_url && (
+        <UtilityDownload
+          downloadUrl={frames.find(f => (f.path ?? f.output_path) === selected).download_url}
+          label="Chuna frame download karo" />
+      )}
       {selected && (
         <div className="space-y-2 border-t border-gray-700 pt-3">
           <p className="text-xs font-medium text-gray-300">Add Text Overlay</p>
@@ -102,7 +117,7 @@ export function ThumbnailPanel({ mediaId, filePath }: { mediaId?: string; filePa
           >
             {loading ? 'Processing…' : 'Add Text'}
           </button>
-          {outputPath && <p className="text-green-400 text-xs truncate">✓ {outputPath}</p>}
+          {downloadUrl && <UtilityDownload downloadUrl={downloadUrl} label="Thumbnail download karo" />}
         </div>
       )}
     </div>

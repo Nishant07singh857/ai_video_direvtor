@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, Shield, Trash2, Unlock, UserPlus, Users } from 'lucide-react';
-import { getApiBaseUrl, nleAdvancedApi } from '@/lib/api';
+import { errorMessage, getApiBaseUrl, nleAdvancedApi } from '@/lib/api';
 
 interface CollaborationBarProps {
   projectId: string;
@@ -12,8 +12,10 @@ interface CollaborationBarProps {
 export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, timelineId }) => {
   const [locked, setLocked] = useState(false);
   const [lockedBy, setLockedBy] = useState<string | null>(null);
-  const [peers, setPeers] = useState(1);
-  const [role, setRole] = useState<string>('owner');
+  const [peers, setPeers] = useState<number | null>(null);
+  const [role, setRole] = useState<string>('…');
+  const [stateError, setStateError] = useState('');
+  const [wsDown, setWsDown] = useState(false);
   const [canManage, setCanManage] = useState(false);
   const [canEdit, setCanEdit] = useState(true);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -37,8 +39,11 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
         setCanEdit(Boolean(perm.can_edit));
       }
       setMembers(mems?.members || []);
-    } catch {
-      // ignore if offline
+      setStateError('');
+    } catch (e) {
+      // Unknown permissions must not render as fake owner/can-edit.
+      setRole('unknown');
+      setStateError(errorMessage(e, 'Team state load nahi hua'));
     }
   }, [projectId]);
 
@@ -48,8 +53,8 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
       const status = await nleAdvancedApi.getLock(timelineId);
       setLocked(Boolean(status?.locked));
       setLockedBy(status?.locked_by || null);
-    } catch {
-      // ignore if offline
+    } catch (e) {
+      setStateError(errorMessage(e, 'Lock state load nahi hua'));
     }
   }, [timelineId]);
 
@@ -68,9 +73,21 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
     const url = `${wsOrigin}/collaboration/ws/projects/${projectId}`;
 
     let ws: WebSocket | null = null;
+    let closed = false;
+    let retry = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const connect = () => {
     try {
       ws = new WebSocket(url);
       wsRef.current = ws;
+      ws.onopen = () => { retry = 0; setWsDown(false); };
+      ws.onclose = () => {
+        if (closed) return;
+        setWsDown(true);
+        setPeers(null);
+        retry += 1;
+        timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry));
+      };
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
@@ -81,14 +98,18 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
             setLastEvent(msg.locked ? 'Timeline locked' : 'Timeline unlocked');
           }
         } catch {
-          // ignore malformed event
+          // malformed event: ignore payload, keep socket
         }
       };
     } catch {
-      // ignore ws init failure
+      setWsDown(true);
     }
+    };
+    connect();
 
     return () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
@@ -111,6 +132,10 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
         setLockedBy(res?.locked_by || 'you');
         wsRef.current?.send(JSON.stringify({ type: 'lock', locked: true, timeline_id: timelineId }));
       }
+      setStateError('');
+    } catch (e) {
+      setStateError(errorMessage(e, 'Lock change nahi hua'));
+      void syncLock();
     } finally {
       setBusy(false);
     }
@@ -127,17 +152,20 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
       setTeamMsg('Collaborator added');
       await syncTeamState();
     } catch (err: any) {
-      setTeamMsg(err?.message || 'Invite failed');
+      setTeamMsg(errorMessage(err, 'Invite fail hua'));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRemoveMember = async (memberUserId: string) => {
+  const handleRemoveMember = async (memberUserId: string, label: string) => {
+    if (!window.confirm(`${label} ko team se hatayein?`)) return;
     setBusy(true);
     try {
       await nleAdvancedApi.removeProjectMember(projectId, memberUserId);
       await syncTeamState();
+    } catch (e) {
+      setTeamMsg(errorMessage(e, 'Member remove nahi hua'));
     } finally {
       setBusy(false);
     }
@@ -146,7 +174,7 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
   return (
     <div className="relative flex items-center gap-2 text-[11px]">
       <span className="inline-flex items-center gap-1 director-muted" title="Connected collaboration peers">
-        <Users size={12} /> {peers} online
+        <Users size={12} /> {peers === null ? '—' : peers} online
       </span>
       <span
         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#18202c] border border-[#2a3442] text-[10px] uppercase tracking-wide"
@@ -174,6 +202,8 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
         </button>
       )}
       {lastEvent && <span className="text-[10px] director-muted">{lastEvent}</span>}
+      {wsDown && <span className="text-[10px] text-amber-300">live connection dobara jud raha hai…</span>}
+      {stateError && <span role="alert" className="text-[10px] text-rose-300">{stateError}</span>}
 
       {membersOpen && (
         <div className="absolute right-0 top-full mt-2 w-80 z-40 rounded-lg border border-[#2a3442] bg-[#121822] p-3 shadow-xl space-y-2">
@@ -195,7 +225,7 @@ export const CollaborationBar: React.FC<CollaborationBarProps> = ({ projectId, t
                   {canManage && m.role !== 'owner' && (
                     <button
                       type="button"
-                      onClick={() => void handleRemoveMember(m.user_id)}
+                      onClick={() => void handleRemoveMember(m.user_id, m.full_name || m.email)}
                       className="text-rose-400 hover:text-rose-300"
                       title="Remove collaborator"
                     >

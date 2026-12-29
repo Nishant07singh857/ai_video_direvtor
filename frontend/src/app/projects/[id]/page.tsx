@@ -15,10 +15,11 @@ import { useProjectStore } from '@/lib/store';
 import { MediaAsset, Project, RenderPreset } from '@/types';
 import {
   CanonicalTrack, DirectorDecision, EditorTimeline, SavedTemplate, TimelineJSON,
-  errorMessage, isConflict, reconcileTracks, timecode, toTracks,
+  errorMessage, isConflict, reconcileTracks, sortTimelinesNewest, timecode, toTracks,
 } from '@/lib/editor';
 
 import { NLCommandBar } from '@/components/editor/NLCommandBar';
+import { LogoutButton } from '@/components/LogoutButton';
 import { useTimelineStore } from '@/store/timelineStore';
 
 // Inspector/bin panels and modals are only rendered behind a tab, bin mode,
@@ -109,12 +110,17 @@ export default function ProjectDetailPage() {
   const [rawIds, setRawIds] = useState<string[]>([]);
   const [binMode, setBinMode] = useState<BinMode>('media');
   const [monitor, setMonitor] = useState<Monitor>('program');
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('timeline');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('auto');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isInterchangeModalOpen, setIsInterchangeModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [mediaLoading, setMediaLoading] = useState(false);
+  const [mediaTotal, setMediaTotal] = useState(0);
+  const [mediaPage, setMediaPage] = useState(1);
+  const [mediaError, setMediaError] = useState('');
+  const [templatesError, setTemplatesError] = useState('');
+  const [presetsError, setPresetsError] = useState('');
   const [pageError, setPageError] = useState('');
   const [timelineError, setTimelineError] = useState('');
   const [templateMessage, setTemplateMessage] = useState('');
@@ -143,11 +149,22 @@ export default function ProjectDetailPage() {
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
 
   const selectedClipId = useTimelineStore((state) => state.selectedClipId);
-  const handleSeek = (timestamp: number) => {
-    if (monitor === 'program' && programVideoRef.current) {
-      programVideoRef.current.currentTime = timestamp;
-    } else if (sourceVideoRef.current) {
-      sourceVideoRef.current.currentTime = timestamp;
+  const currentTime = useTimelineStore((state) => state.currentTime);
+  const setStoreCurrentTime = useTimelineStore((state) => state.setCurrentTime);
+  const handleSeek = useCallback((timestamp: number) => {
+    if (Math.abs(useTimelineStore.getState().currentTime - timestamp) > 0.01) {
+      setStoreCurrentTime(timestamp);
+    }
+    const vid = monitor === 'program' ? programVideoRef.current : sourceVideoRef.current;
+    // Guard against timeupdate feedback seeking the video backwards.
+    if (vid && Math.abs(vid.currentTime - timestamp) > 0.35) {
+      vid.currentTime = timestamp;
+    }
+  }, [monitor, setStoreCurrentTime]);
+  const handleVideoTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const t = e.currentTarget.currentTime;
+    if (Math.abs(useTimelineStore.getState().currentTime - t) > 0.25) {
+      setStoreCurrentTime(t);
     }
   };
   const handlePlaybackRate = (rate: number) => {
@@ -167,26 +184,43 @@ export default function ProjectDetailPage() {
   const stages = useMemo(() => selectedTimeline?.timeline_json.metadata?.director?.stages || [], [selectedTimeline]);
   const clipCount = useMemo(() => tracks.reduce((total, track) => total + track.clips.length, 0), [tracks]);
 
-  const fetchTimelines = useCallback(async () => {
+  const fetchTimelines = useCallback(async (selectId?: string) => {
     const response = await aiDirectorApi.listTimelines(projectId);
     const data = Array.isArray(response.data) ? response.data : response.data?.timelines;
     if (!Array.isArray(data)) throw new Error('Timeline response was not an array.');
-    const sorted = [...data].sort((a: EditorTimeline, b: EditorTimeline) => b.version_number - a.version_number);
+    // Newest generated timeline first (created_at), not highest edit
+    // counter — a fresh AI/template timeline is v1 and must auto-select.
+    const sorted = sortTimelinesNewest(data as EditorTimeline[]);
     setTimelines(sorted);
-    setSelectedTimelineId(current => sorted.some(item => item.id === current) ? current : sorted[0]?.id || '');
+    setSelectedTimelineId(current =>
+      selectId && sorted.some(item => item.id === selectId) ? selectId
+        : sorted.some(item => item.id === current) ? current : sorted[0]?.id || '');
     return sorted;
   }, [projectId]);
 
   const fetchMedia = useCallback(async () => {
-    setMediaLoading(true);
+    setMediaLoading(true); setMediaError('');
     try {
-      const response = await mediaApi.list(projectId);
+      const response = await mediaApi.list(projectId, 1, 20);
       const assets: MediaAsset[] = response.data.media_assets || [];
       setMedia(assets);
+      setMediaTotal(response.data.total ?? assets.length);
+      setMediaPage(1);
       setSelectedMediaId(current => assets.some(item => item.id === current) ? current : assets[0]?.id || '');
-    } catch (error) { setPageError(errorMessage(error, 'Could not load media bin.')); }
+    } catch (error) { setMediaError(errorMessage(error, 'Could not load media bin.')); }
     finally { setMediaLoading(false); }
   }, [projectId]);
+  const loadMoreMedia = async () => {
+    setMediaLoading(true); setMediaError('');
+    try {
+      const response = await mediaApi.list(projectId, mediaPage + 1, 20);
+      const more: MediaAsset[] = response.data.media_assets || [];
+      setMedia(current => [...current, ...more.filter(a => !current.some(x => x.id === a.id))]);
+      setMediaTotal(response.data.total ?? mediaTotal);
+      setMediaPage(mediaPage + 1);
+    } catch (error) { setMediaError(errorMessage(error, 'Could not load more media.')); }
+    finally { setMediaLoading(false); }
+  };
 
   const loadProject = useCallback(async () => {
     setIsLoading(true); setPageError('');
@@ -196,12 +230,14 @@ export default function ProjectDetailPage() {
       try {
         const templateResponse = await templateApi.list();
         setTemplates(Array.isArray(templateResponse.data) ? templateResponse.data : templateResponse.data?.templates || []);
-      } catch { setTemplates([]); }
+        setTemplatesError('');
+      } catch (error) { setTemplatesError(errorMessage(error, 'Could not load saved templates.')); }
       try {
         const presetResponse = await renderingApi.listRenderPresets();
         const available: RenderPreset[] = presetResponse.data.presets || [];
         setPresets(available); setSelectedPresetId(current => current || available.find(item => item.is_default)?.id || available[0]?.id || '');
-      } catch { setPresets([]); }
+        setPresetsError('');
+      } catch (error) { setPresetsError(errorMessage(error, 'Could not load render presets.')); }
     } catch (error) { setPageError(errorMessage(error, 'Could not load this project.')); }
     finally { setIsLoading(false); }
   }, [fetchMedia, fetchTimelines, projectId, setCurrentProject]);
@@ -214,15 +250,28 @@ export default function ProjectDetailPage() {
     if (!selectedMedia || selectedMedia.media_type !== 'video') { setSourceUrl(null); return; }
     const controller = new AbortController(); let objectUrl: string | null = null;
     setSourceLoading(true); setSourceError('');
-    mediaApi.streamBlob(selectedMedia.id, controller.signal).then(response => {
+    // Signed URL streams with range requests; blob (whole file in RAM)
+    // is only the fallback when signing is unavailable.
+    mediaApi.signedUrl(selectedMedia.id).then(async response => {
+      if (controller.signal.aborted) return;
+      const { apiAbsoluteUrl } = await import('@/lib/api');
+      setSourceUrl(apiAbsoluteUrl(response.data.signed_url));
+    }).catch(() => mediaApi.streamBlob(selectedMedia.id, controller.signal).then(response => {
       if (controller.signal.aborted) return;
       objectUrl = URL.createObjectURL(response.data); setSourceUrl(objectUrl);
-    }).catch(error => { if (!controller.signal.aborted) setSourceError(errorMessage(error, 'Source preview unavailable.')); })
+    })).catch(error => { if (!controller.signal.aborted) setSourceError(errorMessage(error, 'Source preview unavailable.')); })
       .finally(() => { if (!controller.signal.aborted) setSourceLoading(false); });
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [selectedMedia]);
 
   useEffect(() => () => { if (programUrl) URL.revokeObjectURL(programUrl); }, [programUrl]);
+  const programTimelineRef = useRef('');
+  useEffect(() => {
+    if (programTimelineRef.current && programTimelineRef.current !== selectedTimelineId) {
+      setProgramUrl(null);
+    }
+    programTimelineRef.current = selectedTimelineId;
+  }, [selectedTimelineId]);
 
   useEffect(() => {
     if (!selectedMediaId) {
@@ -275,40 +324,70 @@ export default function ProjectDetailPage() {
     }
   };
 
-  const upload = async (file: File) => {
+  const upload = async (files: File[]) => {
     setUploading(true); setUploadProgress(0); setPageError('');
-    try {
-      const response = await mediaApi.upload(projectId, file, setUploadProgress);
-      setMedia(current => [response.data, ...current]); setSelectedMediaId(response.data.id);
-    } catch (error) { setPageError(errorMessage(error, 'Upload failed.')); }
-    finally { setUploading(false); }
+    const failures: string[] = [];
+    for (const file of files) {
+      try {
+        const response = await mediaApi.upload(projectId, file, setUploadProgress);
+        setMedia(current => [response.data, ...current]);
+        setMediaTotal(t => t + 1);
+        setSelectedMediaId(response.data.id);
+      } catch (error) { failures.push(`${file.name}: ${errorMessage(error, 'Upload failed.')}`); }
+    }
+    if (failures.length) setPageError(failures.join(' · '));
+    setUploading(false);
   };
 
   const updateTimelineJson = useCallback(async (nextJson: TimelineJSON) => {
-    if (!selectedTimeline) return;
+    if (!selectedTimeline) throw new Error('No timeline selected.');
     setTimelineError('');
     try {
       const response = await aiDirectorApi.updateTimeline(projectId, selectedTimeline.id, { ...nextJson, expected_version: selectedTimeline.version_number });
       const updated = response.data?.timeline || response.data;
-      if (updated?.id) setTimelines(current => current.map(item => item.id === updated.id ? updated : item));
-      else await fetchTimelines();
+      if (updated?.id && updated?.timeline_json) setTimelines(current => current.map(item => item.id === updated.id ? updated : item));
+      else await fetchTimelines(selectedTimeline.id);
+      setProgramUrl(null); // rendered output no longer matches the timeline
     } catch (error) {
-      if (isConflict(error)) { setTimelineError('This timeline changed elsewhere. Reloaded the latest version; review your edit before saving again.'); await fetchTimelines(); }
+      if (isConflict(error)) { setTimelineError('This timeline changed elsewhere. Reloaded the latest version; review your edit before saving again.'); await fetchTimelines(selectedTimeline.id); }
       else setTimelineError(errorMessage(error, 'Could not save timeline edit.'));
+      throw error; // callers (Timeline rollback, panels) must see failure
     }
   }, [fetchTimelines, projectId, selectedTimeline]);
 
-  const persistTracks = useCallback((nextTracks: Parameters<typeof reconcileTracks>[1]) => {
+  /** Canonical patch entry point for inspector panels: they hand back a
+   * full next timeline_json (clip.properties / color_settings /
+   * graphics_layers) and this saves with expected_version + refresh,
+   * so panel writes can no longer stale the editor version. */
+  const patchTimelineJson = useCallback(async (nextJson: TimelineJSON) => {
+    await updateTimelineJson(nextJson);
+  }, [updateTimelineJson]);
+
+  const persistTracks = useCallback(async (nextTracks: Parameters<typeof reconcileTracks>[1]) => {
     if (!selectedTimeline) return;
-    try { void updateTimelineJson(reconcileTracks(selectedTimeline.timeline_json, nextTracks)); }
-    catch (error) { setTimelineError(errorMessage(error, 'Timeline edit was not valid.')); }
+    try { await updateTimelineJson(reconcileTracks(selectedTimeline.timeline_json, nextTracks)); }
+    catch (error) {
+      setTimelineError(errorMessage(error, 'Timeline edit was not valid.'));
+      throw error;
+    }
   }, [selectedTimeline, updateTimelineJson]);
 
-  const saveSettings = async (patch: Partial<TimelineJSON>) => {
+  const settingsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSettings = useRef<Partial<TimelineJSON>>({});
+  const saveSettings = (patch: Partial<TimelineJSON>) => {
     if (!selectedTimeline) return;
-    setSettingsSaving(true); setTimelineError('');
-    try { await updateTimelineJson({ ...selectedTimeline.timeline_json, ...patch }); }
-    finally { setSettingsSaving(false); }
+    // Slider ticks coalesce into one PATCH (was a request storm + 409s).
+    pendingSettings.current = { ...pendingSettings.current, ...patch };
+    if (settingsTimer.current) clearTimeout(settingsTimer.current);
+    const timelineSnapshot = selectedTimeline;
+    settingsTimer.current = setTimeout(() => {
+      const merged = pendingSettings.current;
+      pendingSettings.current = {};
+      setSettingsSaving(true);
+      void updateTimelineJson({ ...timelineSnapshot.timeline_json, ...merged })
+        .catch(() => {})
+        .finally(() => setSettingsSaving(false));
+    }, 600);
   };
 
   const runDirector = async () => {
@@ -375,10 +454,10 @@ export default function ProjectDetailPage() {
       <div className="min-w-0 flex-1"><div className="director-kicker">AI Video Director / Project</div><h1 className="mt-1 truncate text-base font-semibold">{project.name}</h1></div>
       <div className="hidden items-center gap-3 lg:flex"><span className="director-muted text-[11px]">{media.length} media · {timelines.length} versions</span><Badge status={project.status} /></div>
       <button className="director-btn" onClick={() => void fetchTimelines()} disabled={isLoading}><RefreshCw size={14} /> Refresh</button>
-      <button className="director-btn" onClick={() => void runDirector()} disabled={aiRunning || media.length === 0}>{aiRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} {aiRunning ? 'Analysing…' : 'AI auto edit'}</button>
+      <button className="director-btn" onClick={() => void runDirector()} disabled={aiRunning || !media.some(item => item.status === 'ready' || item.status === 'uploaded')}>{aiRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} {aiRunning ? 'Analysing…' : 'AI auto edit'}</button>
       <button className="director-btn" onClick={() => setIsShareModalOpen(true)}><Share2 size={14} /> Share</button>
       <button className="director-btn" onClick={() => setIsInterchangeModalOpen(true)} disabled={!selectedTimeline}>EDL / XML</button>
-      <button className="director-btn primary" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}><MonitorPlay size={14} /> Export</button>
+      <button className="director-btn primary" onClick={() => setIsExportModalOpen(true)} disabled={!selectedTimeline}><MonitorPlay size={14} /> Export</button><LogoutButton />
     </header>
     {pageError && <ErrorNotice onRetry={() => void loadProject()}>{pageError}</ErrorNotice>}
     {aiMessage && <div role={aiMessage.includes('failed') || aiMessage.includes('could not') ? 'alert' : 'status'} className={`director-notice ${aiMessage.includes('failed') || aiMessage.includes('could not') ? 'error' : ''}`}><Sparkles size={15} />{aiMessage}</div>}
@@ -389,7 +468,7 @@ export default function ProjectDetailPage() {
         <div className="director-panel-title"><h2>Media bin</h2><button className="director-btn icon" onClick={() => fileInput.current?.click()} disabled={uploading} title="Upload media" aria-label="Upload media"><Plus size={15} /></button></div>
         <div className="director-panel-body pb-3">
           <button className="director-btn w-full border-dashed" onClick={() => fileInput.current?.click()} disabled={uploading}><Upload size={14} /> {uploading ? `Uploading ${uploadProgress}%` : 'Import media'}</button>
-          <input ref={fileInput} type="file" className="hidden" aria-label="Upload media file" accept="video/*,audio/*,image/*" onChange={event => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ''; }} />
+          <input ref={fileInput} type="file" multiple className="hidden" aria-label="Upload media file" accept="video/*,audio/*,image/*" onChange={event => { const files = Array.from(event.target.files || []); if (files.length) void upload(files); event.target.value = ''; }} />
           {uploading && <div className="mt-3 director-progress" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadProgress}><div style={{ width: `${uploadProgress}%` }} /></div>}
         </div>
         <div className="director-tabs mx-3" role="group" aria-label="Media bin view">
@@ -401,11 +480,13 @@ export default function ProjectDetailPage() {
         </div>
         {binMode === 'media' ? (
           <div className="director-media">
-            {mediaLoading && <div className="director-empty">Loading media…</div>}
-            {!mediaLoading && media.length === 0 && <div className="director-empty"><FolderOpen size={28} /><strong>Your bin is empty</strong>Import a video, audio file, or image to get started.</div>}
+            {mediaError && <div className="director-empty" role="alert"><strong>Media failed to load</strong>{mediaError}<button className="director-btn mt-2" onClick={() => void fetchMedia()}>Retry</button></div>}
+            {mediaLoading && media.length === 0 && <div className="director-empty">Loading media…</div>}
+            {!mediaLoading && !mediaError && media.length === 0 && <div className="director-empty"><FolderOpen size={28} /><strong>Your bin is empty</strong>Import a video, audio file, or image to get started.</div>}
             {media.map(asset => <button key={asset.id} className="director-media-item" aria-pressed={asset.id === selectedMediaId} onClick={() => { setSelectedMediaId(asset.id); setMonitor('source'); }}>
               <span className="director-thumbnail">{asset.media_type === 'video' ? <Film size={18} /> : <Layers3 size={18} />}</span><span className="min-w-0 flex-1 text-left"><span className="block truncate text-xs">{asset.original_filename}</span><span className="mt-1 flex gap-1"><span className="director-muted text-[10px]">{asset.media_type}</span><Badge status={asset.status} /></span></span>
             </button>)}
+            {media.length < mediaTotal && <button className="director-btn w-full" onClick={() => void loadMoreMedia()} disabled={mediaLoading}>{mediaLoading ? 'Loading…' : `Load more media (${media.length} of ${mediaTotal})`}</button>}
           </div>
         ) : binMode === 'bins' ? (
           <div className="h-[calc(100%-80px)] overflow-hidden">
@@ -417,7 +498,7 @@ export default function ProjectDetailPage() {
             />
           </div>
         ) : binMode === 'reference' ? (
-          <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />
+          <ReferencePanel media={videoMedia} referenceId={referenceId} setReferenceId={setReferenceId} rawIds={rawIds} setRawIds={setRawIds} templates={templates} templatesError={templatesError} onClone={() => void cloneReference()} onApply={applyTemplate} busy={templateBusy} message={templateMessage} />
         ) : binMode === 'search' ? (
           <div className="p-2 h-[calc(100%-80px)]">
             <SemanticSearchPanel projectId={projectId} onSeek={handleSeek} className="h-full border-0 shadow-none bg-transparent" />
@@ -427,7 +508,9 @@ export default function ProjectDetailPage() {
             <AngleViewer
               projectId={projectId}
               timelineId={selectedTimeline?.id}
-              onFlattenToTimeline={() => void fetchTimelines()}
+              currentTime={currentTime}
+              media={media}
+              onFlattenToTimeline={() => void fetchTimelines(selectedTimeline?.id)}
             />
           </div>
         )}
@@ -436,7 +519,7 @@ export default function ProjectDetailPage() {
       <section className="director-panel director-monitor">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="director-tabs w-auto" role="group" aria-label="Monitor"><button aria-pressed={monitor === 'program'} onClick={() => setMonitor('program')}><MonitorPlay className="mr-1 inline" size={13} /> Program</button><button aria-pressed={monitor === 'source'} onClick={() => setMonitor('source')}><Scissors className="mr-1 inline" size={13} /> Source</button></div><div className="flex items-center gap-2 text-[11px] director-muted">{subtitleVttUrl ? <button className="director-btn" onClick={() => setSubtitlesEnabled(v => !v)} title="Toggle captions"><Subtitles size={13} /> {subtitlesEnabled ? 'CC On' : 'CC Off'}</button> : selectedMediaId ? <button className="director-btn" onClick={() => void handleGenerateSubtitles()} disabled={genSubsBusy} title="Generate SRT captions">{genSubsBusy ? <Loader2 size={13} className="animate-spin" /> : <Subtitles size={13} />} Gen CC</button> : null}{selectedTimeline ? <><span>v{selectedTimeline.version_number}</span><span>·</span><span>{timecode(selectedTimeline.total_duration)}</span></> : <span>No canonical timeline</span>}</div></div>
         <div className="director-screen">
-          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay playsInline aria-label="Program monitor video" className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls playsInline preload="metadata" aria-label="Source monitor video" className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
+          {monitor === 'program' && programUrl ? <video ref={programVideoRef} src={programUrl} controls autoPlay playsInline onTimeUpdate={handleVideoTimeUpdate} aria-label="Program monitor video" className="h-full w-full object-contain" /> : monitor === 'source' && sourceUrl ? <video ref={sourceVideoRef} src={sourceUrl} controls playsInline preload="metadata" onTimeUpdate={handleVideoTimeUpdate} aria-label="Source monitor video" className="h-full w-full object-contain">{subtitleVttUrl && subtitlesEnabled && <track kind="subtitles" src={subtitleVttUrl} label="Captions" default />}</video> : <div className="director-empty">{monitor === 'program' ? <><MonitorPlay size={35} /><strong>Program monitor</strong>{selectedTimeline ? 'Queue a preview render to see the persisted output here.' : 'Run AI auto edit or apply a reference to create a canonical timeline.'}</> : sourceLoading ? <><Loader2 size={30} className="animate-spin" /><strong>Loading source preview…</strong></> : <><Film size={35} /><strong>{selectedMedia ? selectedMedia.original_filename : 'Select source media'}</strong>{sourceError || 'Choose a video from the bin to preview it.'}</>}</div>}
         </div>
         {monitor === 'source' && selectedMedia && selectedMedia.file_size > 500 * 1024 * 1024 && <div className="mt-3 text-[10px] director-muted">Source preview uses an authenticated blob stream for now; large files may take longer to buffer.</div>}
         <div className="mt-4 flex items-center justify-between gap-3"><div className="min-w-0"><div className="director-kicker">{monitor === 'program' ? 'Rendered output' : 'Source monitor'}</div><div className="mt-1 truncate text-xs">{monitor === 'program' ? (programUrl ? 'Latest preview render' : 'No preview loaded') : (selectedMedia?.original_filename || 'No source selected')}</div></div><button className="director-btn" onClick={() => void queuePreview()} disabled={!selectedTimeline || renderingPreview}>{renderingPreview ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Queue preview</button></div>
@@ -479,7 +562,7 @@ export default function ProjectDetailPage() {
             <button aria-pressed={inspectorTab === 'perception'} onClick={() => setInspectorTab('perception')}>Perception</button>
             <button aria-pressed={inspectorTab === 'template'} onClick={() => setInspectorTab('template')}>Template</button>
           </div>
-          {inspectorTab === 'auto' && <AutoProPanel projectId={projectId} media={media} onMediaRefresh={() => fetchMedia()} onTimelineGenerated={() => fetchTimelines()} />}
+          {inspectorTab === 'auto' && <AutoProPanel projectId={projectId} media={media} mediaLoading={mediaLoading} onMediaRefresh={() => fetchMedia()} onTimelineGenerated={(timelineId) => fetchTimelines(timelineId)} />}
           {inspectorTab === 'timeline' && <TimelineInspector projectId={projectId} timelines={timelines} selectedId={selectedTimeline?.id || ''} onSelect={setSelectedTimelineId} onRefresh={() => void fetchTimelines()} stages={stages} decisions={decisions} clipCount={clipCount} />}
           {inspectorTab === 'critic' && (
             <AICriticPanel
@@ -487,7 +570,8 @@ export default function ProjectDetailPage() {
               timelineId={selectedTimeline?.id}
               timelineData={selectedTimeline?.timeline_json}
               selectedClipId={selectedClipId}
-              onTimelineRefresh={() => void fetchTimelines()}
+              onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
+              onTimelinePatch={patchTimelineJson}
               onSeek={handleSeek}
             />
           )}
@@ -497,8 +581,10 @@ export default function ProjectDetailPage() {
               timelineId={selectedTimeline?.id}
               selectedMediaId={selectedMediaId}
               selectedClipId={selectedClipId}
+              mediaDuration={selectedMedia?.duration ?? undefined}
+              timelineDuration={selectedTimeline?.total_duration}
               onSeek={handleSeek}
-              onTimelineRefresh={() => void fetchTimelines()}
+              onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
             />
           )}
           {inspectorTab === 'color' && (
@@ -506,6 +592,9 @@ export default function ProjectDetailPage() {
               <LumetriPanel
                 projectId={projectId}
                 activeTimelineId={selectedTimeline?.id}
+                timelineJson={selectedTimeline?.timeline_json}
+                onTimelinePatch={patchTimelineJson}
+                onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
               />
               <SettingsInspector title="Color settings" hint="Saved to timeline_json.color_settings" saving={settingsSaving} fields={[['brightness', color.brightness ?? 0, -100, 100], ['contrast', color.contrast ?? 0, -100, 100], ['saturation', color.saturation ?? 0, -100, 100]].map(([key, value, min, max]) => ({ key: key as string, value: Number(value), min: Number(min), max: Number(max) }))} onChange={(key, value) => void saveSettings({ color_settings: { ...color, [key]: value } })} />
             </div>
@@ -519,7 +608,9 @@ export default function ProjectDetailPage() {
           )}
           {inspectorTab === 'audio' && (
             <div className="space-y-4">
-              <AudioMixer projectId={projectId} activeTimelineId={selectedTimeline?.id} />
+              <AudioMixer projectId={projectId} activeTimelineId={selectedTimeline?.id}
+                timelineJson={selectedTimeline?.timeline_json ?? null}
+                onTimelinePatch={patchTimelineJson} />
               <AudioInspector settings={audio} saving={settingsSaving} onChange={(key, value) => void saveSettings({ audio_settings: { ...audio, [key]: value } })} />
             </div>
           )}
@@ -534,7 +625,7 @@ export default function ProjectDetailPage() {
                   <option value="">Select a preset…</option>
                   {presets.map(preset => <option key={preset.id} value={preset.id}>{preset.name} · {preset.width}×{preset.height} · {preset.fps}fps</option>)}
                 </select>
-                {presets.length === 0 && <p className="mt-2 text-[11px] director-muted">No render presets are available.</p>}
+                {presetsError ? <p className="mt-2 text-[11px] text-rose-300" role="alert">{presetsError} <button className="underline" onClick={() => void loadProject()}>Retry</button></p> : presets.length === 0 && <p className="mt-2 text-[11px] director-muted">No render presets are available.</p>}
               </div>
               <button className="director-btn w-full" onClick={() => void queueExport()} disabled={!selectedTimeline || !selectedPresetId || renderingExport}>
                 {renderingExport ? <Loader2 size={14} className="animate-spin" /> : <MonitorPlay size={14} />} Quick Queue preset
@@ -547,6 +638,7 @@ export default function ProjectDetailPage() {
               mediaId={selectedMediaId || undefined}
               projectId={projectId}
               timelineId={selectedTimeline?.id}
+              currentTime={currentTime}
               onSeek={handleSeek}
               onCutSuccess={() => void fetchTimelines()}
             />
@@ -556,6 +648,9 @@ export default function ProjectDetailPage() {
               projectId={projectId}
               activeTimelineId={selectedTimeline?.id}
               selectedClipId={selectedClipId || undefined}
+              timelineJson={selectedTimeline?.timeline_json}
+              onTimelinePatch={patchTimelineJson}
+              onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
             />
           )}
           {inspectorTab === 'compositing' && (
@@ -563,12 +658,18 @@ export default function ProjectDetailPage() {
               projectId={projectId}
               activeTimelineId={selectedTimeline?.id}
               selectedClipId={selectedClipId || undefined}
+              timelineJson={selectedTimeline?.timeline_json}
+              onTimelinePatch={patchTimelineJson}
+              onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
             />
           )}
           {inspectorTab === 'graphics' && (
             <EssentialGraphicsPanel
               projectId={projectId}
               activeTimelineId={selectedTimeline?.id}
+              timelineJson={selectedTimeline?.timeline_json}
+              onTimelinePatch={patchTimelineJson}
+              onTimelineRefresh={() => fetchTimelines(selectedTimeline?.id)}
             />
           )}
           {inspectorTab === 'image' && (
@@ -587,19 +688,20 @@ export default function ProjectDetailPage() {
             />
           )}
           {inspectorTab === 'review' && (
-            <CommentPanel projectId={projectId} onSeek={handleSeek} />
+            <CommentPanel projectId={projectId} onSeek={handleSeek} currentTime={currentTime} />
           )}
-          {inspectorTab === 'speed' && <SpeedRampPanel mediaId={selectedMediaId || undefined} mediaPath={selectedMedia?.original_filename ?? ''} />}
+          {inspectorTab === 'speed' && <SpeedRampPanel mediaId={selectedMediaId || undefined} mediaPath="" />}
           {inspectorTab === 'batch' && <BatchExportPanel projectId={projectId} selectedMediaId={selectedMediaId || undefined} />}
-          {inspectorTab === 'chapters' && <ChaptersPanel mediaId={selectedMediaId || undefined} segments={selectedTimeline?.timeline_json?.tracks?.flatMap((t: any) => t.clips ?? []) ?? []} filePath={selectedMedia?.original_filename ?? ''} />}
-          {inspectorTab === 'thumbnail' && <ThumbnailPanel mediaId={selectedMediaId || undefined} filePath={selectedMedia?.original_filename ?? ''} />}
-          {inspectorTab === 'titles' && <TitleCardsPanel />}
-          {inspectorTab === 'motion' && <MotionTrackingPanel mediaId={selectedMediaId || undefined} filePath={selectedMedia?.original_filename ?? ''} />}
-          {inspectorTab === 'script' && <ScriptToVideoPanel />}
+          {inspectorTab === 'chapters' && <ChaptersPanel mediaId={selectedMediaId || undefined} segments={selectedTimeline?.timeline_json?.tracks?.flatMap((t: any) => t.clips ?? []) ?? []} filePath="" />}
+          {inspectorTab === 'thumbnail' && <ThumbnailPanel mediaId={selectedMediaId || undefined} filePath="" />}
+          {inspectorTab === 'titles' && <TitleCardsPanel projectId={projectId} timelineId={selectedTimeline?.id} />}
+          {inspectorTab === 'motion' && <MotionTrackingPanel mediaId={selectedMediaId || undefined} filePath="" />}
+          {inspectorTab === 'script' && <ScriptToVideoPanel projectId={projectId} />}
           {inspectorTab === 'dub' && (
             <VoiceDubbingPanel
+              key={selectedMediaId || 'none'}
               mediaId={selectedMediaId || undefined}
-              videoPath={selectedMedia?.original_filename ?? ''}
+              videoPath=""
               audioOptions={media.filter(m => m.media_type === 'audio').map(m => ({ id: m.id, label: m.original_filename }))}
             />
           )}
@@ -633,7 +735,7 @@ export default function ProjectDetailPage() {
 
     <section className="director-sequence border-t border-[#29313b]">
       <div className="director-panel-title"><div className="flex items-center gap-3"><h2>Sequence</h2><span className="director-muted text-[10px]">{selectedTimeline ? `Version ${selectedTimeline.version_number} · ${clipCount} clips` : 'No timeline loaded'}</span></div><div className="flex items-center gap-4"><CollaborationBar projectId={projectId} timelineId={selectedTimeline?.id} /><span className="director-muted text-[10px]">{selectedTimeline ? `${timecode(selectedTimeline.total_duration)} duration` : 'Create a timeline to edit'}</span></div></div>
-      <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id + ':' + selectedTimeline.version_number} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} onPlaybackRateChange={handlePlaybackRate} onPlayheadSeek={handleSeek} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
+      <div className="director-sequence-body">{selectedTimeline ? <Timeline key={selectedTimeline.id} initialTracks={tracks} duration={Math.max(1, selectedTimeline.total_duration)} onChange={persistTracks} onPlaybackRateChange={handlePlaybackRate} onPlayheadSeek={handleSeek} /> : <div className="director-empty"><Scissors size={28} /><strong>Timeline is ready when you are</strong>Import footage, then run AI auto edit or use Reference edit in the media bin.</div>}</div>
     </section>
     <NLCommandBar
       projectId={projectId}
@@ -662,7 +764,7 @@ export default function ProjectDetailPage() {
   </div>;
 }
 
-function ReferencePanel({ media, referenceId, setReferenceId, rawIds, setRawIds, templates, onClone, onApply, busy, message }: { media: MediaAsset[]; referenceId: string; setReferenceId: (value: string) => void; rawIds: string[]; setRawIds: (value: string[]) => void; templates: SavedTemplate[]; onClone: () => void; onApply: (id: string) => void; busy: boolean; message: string }) {
+function ReferencePanel({ media, referenceId, setReferenceId, rawIds, setRawIds, templates, templatesError, onClone, onApply, busy, message }: { media: MediaAsset[]; referenceId: string; setReferenceId: (value: string) => void; rawIds: string[]; setRawIds: (value: string[]) => void; templates: SavedTemplate[]; templatesError?: string; onClone: () => void; onApply: (id: string) => void; busy: boolean; message: string }) {
   const reference = media.find(item => item.id === referenceId);
   const ready = (asset?: MediaAsset) => Boolean(asset && (asset.status === 'ready' || asset.status === 'uploaded'));
   const readyRawCount = rawIds.filter(id => ready(media.find(item => item.id === id))).length;
@@ -673,8 +775,8 @@ function ReferencePanel({ media, referenceId, setReferenceId, rawIds, setRawIds,
     <label className="director-label mt-4">Raw footage</label><div className="max-h-40 overflow-auto">{media.filter(item => item.id !== referenceId).map(item => <label className="director-check" key={item.id}><input type="checkbox" checked={rawIds.includes(item.id)} onChange={event => setRawIds(event.target.checked ? [...rawIds, item.id] : rawIds.filter(id => id !== item.id))} /><span className="min-w-0 flex-1 truncate">{item.original_filename}</span><Badge status={item.status} /></label>)}{media.length < 2 && <p className="text-[11px] director-muted">Add at least one reference and one raw video.</p>}</div>
     <div className="mt-3 flex items-center justify-between text-[10px]"><span className="director-muted">Readiness</span><span className={ready(reference) && allRawReady ? 'text-[#a9e9cc]' : 'text-[#e8c98c]'}>{ready(reference) ? 'Reference ready' : 'Reference processing'} · {readyRawCount}/{rawIds.length || 0} raw ready</span></div>
     <button className="director-btn primary mt-3 w-full" onClick={onClone} disabled={!ready(reference) || !allRawReady || busy}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />} Clone reference</button>
-    <div className="my-5 border-t border-[#29313b]" /><label className="director-label" htmlFor="saved-template">Saved template</label><select id="saved-template" className="director-input" defaultValue="" onChange={event => { if (event.target.value) onApply(event.target.value); }} disabled={busy || !allRawReady}><option value="">Select saved template…</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select>{templates.length === 0 && <p className="mt-2 text-[11px] director-muted">No saved templates available.</p>}{rawIds.length > 0 && !allRawReady && <p className="mt-2 text-[10px] text-[#e8c98c]">Wait for selected raw media to finish processing before applying a template.</p>}
-    {message && <p className="mt-3 text-[11px] text-[#a9e9cc]">{message}</p>}
+    <div className="my-5 border-t border-[#29313b]" /><label className="director-label" htmlFor="saved-template">Saved template</label><select id="saved-template" className="director-input" defaultValue="" onChange={event => { if (event.target.value) onApply(event.target.value); }} disabled={busy || !allRawReady}><option value="">Select saved template…</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select>{templatesError ? <p className="mt-2 text-[11px] text-rose-300" role="alert">{templatesError}</p> : templates.length === 0 && <p className="mt-2 text-[11px] director-muted">No saved templates available.</p>}{rawIds.length > 0 && !allRawReady && <p className="mt-2 text-[10px] text-[#e8c98c]">Wait for selected raw media to finish processing before applying a template.</p>}
+    {message && <p role={/fail|error|could not/i.test(message) ? 'alert' : 'status'} className={`mt-3 text-[11px] ${/fail|error|could not/i.test(message) ? 'text-rose-300' : 'text-[#a9e9cc]'}`}>{message}</p>}
   </div>;
 }
 

@@ -647,16 +647,58 @@ async def apply_edit_operation(
         body.parameters.get("json_patch") if isinstance(body.parameters, dict) else None
     )
 
+    # Multi-operation contract: ``operations`` + ``json_patch`` from the
+    # NL preview describe the SAME edits, so a non-empty patch is the
+    # complete application (applying both would double-apply).  With no
+    # patch, every operation is applied sequentially — previously only
+    # the first operation ran and the rest were silently dropped.
+    operations = body.operations or (
+        body.parameters.get("operations")
+        if isinstance(body.parameters, dict) else None
+    ) or []
+    applied_count = 0
     if patch_ops:
         updated_json = apply_rfc6902_patch(timeline.timeline_json or {}, patch_ops)
         updated_json = normalize_timeline(updated_json)
+        timeline.timeline_json = updated_json
+        timeline.total_duration = float(updated_json.get("total_duration", 0.0))
+        applied_count = len(operations) or len(patch_ops)
+    elif operations:
+        updated_json = timeline.timeline_json or {}
+        for op in operations:
+            if not isinstance(op, dict):
+                raise HTTPException(status_code=422, detail="Each operation must be an object")
+            target = op.get("target_item_id")
+            if not target:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Every operation needs target_item_id (or send json_patch)")
+            clip_ids = {
+                str(c.get("id"))
+                for t in (updated_json.get("tracks") or [])
+                for c in (t.get("clips") or [])
+            }
+            if str(target) not in clip_ids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Operation target clip '{target}' not on timeline; nothing applied")
+            try:
+                op_type = EditOperationType(
+                    str(op.get("operation_type") or op.get("type") or "move").lower())
+            except ValueError:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unknown operation_type '{op.get('operation_type')}'")
+            updated_json = apply_edit_to_timeline(
+                updated_json, op_type, op.get("parameters") or {}, str(target))
+            applied_count += 1
         timeline.timeline_json = updated_json
         timeline.total_duration = float(updated_json.get("total_duration", 0.0))
     else:
         if not body.target_item_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="target_item_id or non-empty json_patch is required",
+                detail="target_item_id, operations, or non-empty json_patch is required",
             )
         updated_json = apply_edit_to_timeline(
             timeline.timeline_json or {},
@@ -666,6 +708,7 @@ async def apply_edit_operation(
         )
         timeline.timeline_json = updated_json
         timeline.total_duration = float(updated_json.get("total_duration", 0.0))
+        applied_count = 1
 
     edit_op = EditOperation(
         project_id=project_id,
@@ -703,6 +746,7 @@ async def apply_edit_operation(
         "sequence_order": edit_op.sequence_order,
         "target_item_id": edit_op.target_item_id,
         "version_number": timeline.version_number,
+        "applied_count": applied_count,
         "timeline": timeline.timeline_json,
     }
 

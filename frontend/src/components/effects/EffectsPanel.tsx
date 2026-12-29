@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { aiDirectorApi, effectsApi } from '@/lib/api';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { effectsApi, errorMessage } from '@/lib/api';
+import { clipProperties, patchClipProperties, type TimelineJSON } from '@/lib/editor';
 import { Sparkles, Sliders, Zap, Film, Gauge, Eye, Check, Trash2, Plus, RefreshCw } from 'lucide-react';
 
 export interface EffectsPanelProps {
@@ -9,6 +10,9 @@ export interface EffectsPanelProps {
   activeTimelineId?: string;
   clipId?: string;
   selectedClipId?: string;
+  timelineJson?: TimelineJSON;
+  onTimelinePatch?: (next: TimelineJSON) => Promise<void>;
+  onTimelineRefresh?: () => void | Promise<unknown>;
 }
 
 interface ActiveEffectItem {
@@ -43,6 +47,9 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
   activeTimelineId,
   clipId,
   selectedClipId,
+  timelineJson,
+  onTimelinePatch,
+  onTimelineRefresh,
 }) => {
   const effectiveClipId = selectedClipId || clipId;
   const [activeTab, setActiveTab] = useState<'effects' | 'presets' | 'transitions' | 'chroma' | 'speed'>('effects');
@@ -88,7 +95,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           setPresets(res.data.presets);
         }
       })
-      .catch((err: any) => console.warn('Could not load effect presets:', err));
+      .catch((err: any) => setStatusMsg(errorMessage(err, 'Effect presets load nahi hue')));
   }, []);
 
   // Load active effects for effectiveClipId
@@ -104,7 +111,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
         setActiveEffects(res.data.effects);
       }
     } catch (err: any) {
-      console.warn('Could not load clip effects:', err);
+      setStatusMsg(errorMessage(err, 'Clip effects load nahi hue'));
     } finally {
       setIsLoadingEffects(false);
     }
@@ -139,6 +146,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
       });
       setStatusMsg('Effect applied!');
       loadActiveEffects();
+      await onTimelineRefresh?.();
       setTimeout(() => setStatusMsg(null), 2500);
     } catch (err: any) {
       setStatusMsg(`Error: ${err.message}`);
@@ -162,6 +170,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
       });
       setStatusMsg(`Applied ${preset.name}!`);
       loadActiveEffects();
+      await onTimelineRefresh?.();
       setTimeout(() => setStatusMsg(null), 2500);
     } catch (err: any) {
       setStatusMsg(`Error: ${err.message}`);
@@ -173,8 +182,9 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     try {
       await effectsApi.deleteEffect(effectId);
       loadActiveEffects();
+      await onTimelineRefresh?.();
     } catch (err: any) {
-      console.error('Failed to delete effect:', err);
+      setStatusMsg(errorMessage(err, 'Effect delete nahi hua'));
     }
   };
 
@@ -191,57 +201,86 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
         intensity: newIntensity,
         timeline_id: activeTimelineId,
       });
+      await onTimelineRefresh?.();
     } catch (err: any) {
-      console.error('Failed to update effect intensity:', err);
+      // Roll back the optimistic slider and say so.
+      setActiveEffects((prev) =>
+        prev.map((e) => (e.id === effect.id ? { ...e, intensity: effect.intensity } : e)));
+      setStatusMsg(errorMessage(err, 'Intensity save nahi hui'));
     }
   };
 
-  // Auto-sync debounced state to backend
+  // Hydrate legacy sliders from the selected clip's canonical
+  // properties; opening the panel writes nothing.
+  const dirtyRef = useRef(false);
+  const hydratedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!projectId || !activeTimelineId) return;
-    setIsSynced(false);
+    if (!effectiveClipId || hydratedForRef.current === effectiveClipId) return;
+    hydratedForRef.current = effectiveClipId;
+    dirtyRef.current = false;
+    const props = clipProperties(timelineJson, effectiveClipId);
+    const fx = Array.isArray(props.effects) ? props.effects as any[] : [];
+    const find = (t: string) => fx.find(e =>
+      String(e.type || e.effect_type || '').toLowerCase() === t)?.intensity;
+    setBlur(find('blur') ?? 0);
+    setSharpen(find('sharpen') ?? 0);
+    setVignette(find('vignette') ?? 0);
+    setGlow(find('glow') ?? 0);
+    const tr = props.transition as any;
+    if (tr?.type) setTransitionType(tr.type);
+    if (typeof tr?.duration === 'number') setTransitionDuration(tr.duration);
+    const ck = props.chroma_key as any;
+    setChromaEnabled(Boolean(ck));
+    if (ck?.color) setChromaColor(ck.color);
+    if (typeof ck?.similarity === 'number') setChromaSimilarity(ck.similarity);
+    if (typeof ck?.blend === 'number') setChromaBlend(ck.blend);
+    if (typeof props.speed === 'number') setSpeedMultiplier(props.speed);
+  }, [effectiveClipId, timelineJson]);
 
+  const markDirty = () => { dirtyRef.current = true; setIsSynced(false); };
+
+  // User-change-only sync to canonical clip.properties.* — the only
+  // locations the render compiler reads.
+  useEffect(() => {
+    if (!dirtyRef.current) return;
+    if (!effectiveClipId || !timelineJson || !onTimelinePatch) {
+      setStatusMsg('Pehle timeline par ek clip select karo');
+      return;
+    }
     const timeout = setTimeout(() => {
-      aiDirectorApi
-        .updateTimeline(projectId, activeTimelineId, {
-          effects: {
-            blur,
-            sharpen,
-            vignette,
-            glow,
-          },
-          transition: {
-            type: transitionType,
-            duration: transitionDuration,
-          },
-          chromakey: {
-            enabled: chromaEnabled,
-            color: chromaColor,
-            similarity: chromaSimilarity,
-            blend: chromaBlend,
-          },
+      dirtyRef.current = false;
+      const props = clipProperties(timelineJson, effectiveClipId);
+      const kept = (Array.isArray(props.effects) ? props.effects as any[] : [])
+        .filter(e => !['blur', 'sharpen', 'vignette', 'glow']
+          .includes(String(e.type || e.effect_type || '').toLowerCase()));
+      const sliderFx = [
+        ['blur', blur], ['sharpen', sharpen],
+        ['vignette', vignette], ['glow', glow],
+      ].filter(([, v]) => Number(v) > 0)
+        .map(([type, intensity]) => ({ type, intensity }));
+      try {
+        const next = patchClipProperties(timelineJson, effectiveClipId, {
+          effects: [...kept, ...sliderFx],
+          transition: { type: transitionType, duration: transitionDuration },
+          chroma_key: chromaEnabled
+            ? { color: chromaColor, similarity: chromaSimilarity, blend: chromaBlend }
+            : null,
           speed: speedMultiplier,
-        })
-        .then(() => setIsSynced(true))
-        .catch((err) => console.error('Failed to sync effects state:', err));
+        });
+        onTimelinePatch(next)
+          .then(() => setIsSynced(true))
+          .catch((err: any) => {
+            setIsSynced(false);
+            setStatusMsg(errorMessage(err, 'Effects save nahi hue'));
+          });
+      } catch (err: any) {
+        setStatusMsg(errorMessage(err, 'Effects save nahi hue'));
+      }
     }, 800);
-
     return () => clearTimeout(timeout);
-  }, [
-    projectId,
-    activeTimelineId,
-    transitionType,
-    transitionDuration,
-    blur,
-    sharpen,
-    vignette,
-    glow,
-    chromaEnabled,
-    chromaColor,
-    chromaSimilarity,
-    chromaBlend,
-    speedMultiplier,
-  ]);
+  }, [effectiveClipId, timelineJson, onTimelinePatch, transitionType,
+      transitionDuration, blur, sharpen, vignette, glow, chromaEnabled,
+      chromaColor, chromaSimilarity, chromaBlend, speedMultiplier]);
 
   const TRANSITIONS = [
     { id: 'crossfade', name: 'Crossfade', desc: 'Smooth dissolve blend' },
@@ -494,7 +533,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 max="2.0"
                 step="0.1"
                 value={transitionDuration}
-                onChange={(e) => setTransitionDuration(parseFloat(e.target.value))}
+                onChange={(e) => { markDirty(); setTransitionDuration(parseFloat(e.target.value)); }}
                 className="w-full accent-primary-500"
               />
             </div>
@@ -505,7 +544,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 {TRANSITIONS.map((t) => (
                   <button
                     key={t.id}
-                    onClick={() => setTransitionType(t.id)}
+                    onClick={() => { markDirty(); setTransitionType(t.id); }}
                     className={`w-full text-left p-2 rounded flex items-center justify-between transition-colors ${
                       transitionType === t.id
                         ? 'bg-primary-900/40 border border-primary-500 text-white'
@@ -532,7 +571,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               <input
                 type="checkbox"
                 aria-label="Enable green screen" checked={chromaEnabled}
-                onChange={(e) => setChromaEnabled(e.target.checked)}
+                onChange={(e) => { markDirty(); setChromaEnabled(e.target.checked); }}
                 className="w-4 h-4 accent-primary-500 cursor-pointer rounded"
               />
             </div>
@@ -545,7 +584,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                     <input aria-label="Key Color"
                       type="color"
                       value={chromaColor}
-                      onChange={(e) => setChromaColor(e.target.value)}
+                      onChange={(e) => { markDirty(); setChromaColor(e.target.value); }}
                       className="w-6 h-6 rounded bg-transparent border-0 cursor-pointer"
                     />
                     <span className="font-mono uppercase text-xs">{chromaColor}</span>
@@ -563,7 +602,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                     max="0.8"
                     step="0.05"
                     aria-label="Similarity threshold" value={chromaSimilarity}
-                    onChange={(e) => setChromaSimilarity(parseFloat(e.target.value))}
+                    onChange={(e) => { markDirty(); setChromaSimilarity(parseFloat(e.target.value)); }}
                     className="w-full accent-primary-500"
                   />
                 </div>
@@ -579,7 +618,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                     max="0.5"
                     step="0.02"
                     aria-label="Edge smoothness" value={chromaBlend}
-                    onChange={(e) => setChromaBlend(parseFloat(e.target.value))}
+                    onChange={(e) => { markDirty(); setChromaBlend(parseFloat(e.target.value)); }}
                     className="w-full accent-primary-500"
                   />
                 </div>
@@ -607,7 +646,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               ].map((s) => (
                 <button
                   key={s.val}
-                  onClick={() => setSpeedMultiplier(s.val)}
+                  onClick={() => { markDirty(); setSpeedMultiplier(s.val); }}
                   className={`p-2 rounded text-center font-medium transition-colors ${
                     speedMultiplier === s.val
                       ? 'bg-primary-600 text-white font-bold'
@@ -626,7 +665,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 max="4.0"
                 step="0.1"
                 aria-label="Speed multiplier" value={speedMultiplier}
-                onChange={(e) => setSpeedMultiplier(parseFloat(e.target.value))}
+                onChange={(e) => { markDirty(); setSpeedMultiplier(parseFloat(e.target.value)); }}
                 className="w-full accent-primary-500"
               />
               <div className="flex justify-between text-[10px] text-gray-400 mt-1">

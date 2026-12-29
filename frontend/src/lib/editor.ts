@@ -78,3 +78,45 @@ export function reconcileTracks(source: TimelineJSON, next: TrackData[]): Timeli
   const total = Math.max(0, ...tracks.flatMap(track => track.clips.map(clip => clip.timeline_end)));
   return { ...source, tracks, total_duration: total, duration: total };
 }
+
+/** Newest timeline first: created_at is the generation order;
+ * version_number is a per-timeline edit counter and must not decide
+ * which timeline auto-selects after AI/template generation. */
+export function sortTimelinesNewest<T extends EditorTimeline>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const ta = a.created_at ? Date.parse(a.created_at) : NaN;
+    const tb = b.created_at ? Date.parse(b.created_at) : NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+    return (b.updated_at ? Date.parse(b.updated_at) : 0)
+      - (a.updated_at ? Date.parse(a.updated_at) : 0);
+  });
+}
+
+/** Write per-clip render settings to the canonical location the
+ * compiler reads: clip.properties.* (never top-level timeline keys). */
+export function patchClipProperties(
+  source: TimelineJSON, clipId: string, props: Record<string, unknown>,
+): TimelineJSON {
+  let found = false;
+  const tracks = source.tracks.map(track => ({
+    ...track,
+    clips: track.clips.map(clip => {
+      if (clip.id !== clipId) return clip;
+      found = true;
+      return { ...clip, properties: { ...(clip.properties || {}), ...props } };
+    }),
+  }));
+  if (!found) throw new Error('Selected clip is no longer on this timeline.');
+  return { ...source, tracks };
+}
+
+export function clipProperties(
+  source: TimelineJSON | undefined, clipId: string | null | undefined,
+): Record<string, unknown> {
+  if (!source || !clipId) return {};
+  for (const track of source.tracks || []) {
+    const clip = track.clips.find(c => c.id === clipId);
+    if (clip) return (clip.properties || {}) as Record<string, unknown>;
+  }
+  return {};
+}

@@ -10,6 +10,30 @@ export function getApiBaseUrl(): string {
   return '/api/v1';
 }
 
+/** Turn a backend-relative path (e.g. /collaboration/review/…/video or
+ * /utility/download?…) into a URL on the API origin. Relative hrefs on
+ * the frontend origin 404 in localhost dev where the API is :8000. */
+export function apiAbsoluteUrl(path: string): string {
+  if (/^https?:\/\//.test(path) || path.startsWith('blob:')) return path;
+  const base = getApiBaseUrl().replace(/\/$/, '');
+  const clean = path.startsWith('/api/v1/') ? path.slice('/api/v1'.length) : path;
+  return `${base}${clean.startsWith('/') ? '' : '/'}${clean}`;
+}
+
+/** Download a signed utility output through the authenticated client
+ * (blob), never by showing the server filesystem path. */
+export async function downloadUtilityOutput(downloadUrl: string): Promise<void> {
+  const clean = downloadUrl.startsWith('/api/v1/')
+    ? downloadUrl.slice('/api/v1'.length) : downloadUrl;
+  const resp = await api.get<Blob>(clean, { responseType: 'blob' });
+  const disposition = String(resp.headers?.['content-disposition'] || '');
+  const name = /filename="?([^";]+)"?/.exec(disposition)?.[1] || 'output';
+  const url = URL.createObjectURL(resp.data);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 export function getCookieValue(name: string): string | null {
   if (typeof document === 'undefined') return null;
   const match = document.cookie
@@ -64,7 +88,9 @@ api.interceptors.response.use(
       const isPublicPath =
         path === '/login' || path === '/register' || path.startsWith('/review/');
       if (typeof window !== 'undefined' && !isPublicPath) {
-        window.location.href = '/login';
+        const next = encodeURIComponent(
+          window.location.pathname + window.location.search);
+        window.location.href = `/login?next=${next}`;
       }
     }
     return Promise.reject(error);
@@ -184,6 +210,10 @@ export const mediaApi = {
   get: (mediaId: string) => api.get(`/media/${mediaId}`),
   streamBlob: (mediaId: string, signal?: AbortSignal) =>
     api.get<Blob>(`/media/${mediaId}/stream`, { responseType: 'blob', signal }),
+  /** Time-limited signed URL so the monitor streams with range
+   * requests instead of downloading the whole file as a blob. */
+  signedUrl: (mediaId: string) =>
+    api.get<{ signed_url: string }>(`/media/${mediaId}/signed-url`),
   delete: (mediaId: string) => api.delete(`/media/${mediaId}`),
   getProxyStatus: (mediaId: string) =>
     api.get<{ media_id: string; proxy_ready: boolean; proxy_url: string | null; thumbnail_url: string | null }>(`/media/${mediaId}/proxy-status`),
@@ -212,7 +242,7 @@ export const aiDirectorApi = {
     api.post(`/projects/${projectId}/ai-director/analyze`, { max_story_candidates: maxStoryCandidates }),
   updateTimeline: (projectId: string, timelineId: string, data: any) =>
     api.patch(`/projects/${projectId}/timelines/${timelineId}`, data),
-  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; duration?: number; project_id?: string }) =>
+  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; source_start?: number; duration?: number; project_id?: string }) =>
     api.post(`/timelines/${timelineId}/clips`, data),
   getStatus: (projectId: string) =>
     api.get(`/projects/${projectId}/ai-director/status`),
@@ -482,6 +512,8 @@ export const editingApi = {
       operation_type: operationType,
       parameters,
       target_item_id: targetItemId,
+      json_patch: (parameters as any)?.json_patch,
+      operations: (parameters as any)?.operations,
     }),
 
   listEdits: (projectId: string, timelineId: string) =>
@@ -543,7 +575,7 @@ export const aiCriticApi = {
 };
 
 export const timelineApi = {
-  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; duration?: number; project_id?: string }) =>
+  addClip: (timelineId: string, data: { media_id: string; track_id?: string; timeline_start?: number; source_start?: number; duration?: number; project_id?: string }) =>
     api.post(`/timelines/${timelineId}/clips`, data),
 };
 
@@ -735,7 +767,7 @@ export async function analyzeSmartCuts(mediaId: string, opts?: {
   noiseDb?: number;
   silenceMinDuration?: number;
   sceneThreshold?: number;
-}): Promise<{ silence_regions: {start:number;end:number;duration:number}[]; scene_changes: {time:number;score:number}[]; suggested_cut_times: number[] }> {
+}): Promise<{ silence_regions: {start:number;end:number;duration:number}[]; scene_changes: {time:number;score:number}[]; suggested_cut_times: number[]; media_duration?: number | null }> {
   const res = await fetchWithAuth('/api/v1/smart-cut/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -760,7 +792,7 @@ export async function analyzeSmartCuts(mediaId: string, opts?: {
 }
 
 // AI Critic API helpers
-export async function getAICriticAnalysis(projectId: string): Promise<{
+export async function getAICriticAnalysis(projectId: string, timelineData?: unknown): Promise<{
   score: number | null;
   issues: { description: string; severity: 'low'|'medium'|'high'; clip_id?: string }[];
   overall_grade: string | null;
@@ -768,7 +800,7 @@ export async function getAICriticAnalysis(projectId: string): Promise<{
   const postRes = await fetchWithAuth('/api/v1/ai-critic/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timeline: { id: projectId, project_id: projectId } }),
+    body: JSON.stringify({ timeline: timelineData || { id: projectId, project_id: projectId } }),
   });
   if (postRes.ok) {
     const data = await postRes.json();
@@ -804,7 +836,7 @@ export const speedRampApi = {
       body: JSON.stringify({ speed }),
     }),
   apply: (opts: { input_path?: string; media_id?: string; output_path?: string; speed: number }) =>
-    apiJson<{ output_path: string; speed: number; status: string }>('/api/v1/speed-ramp/apply', {
+    apiJson<{ output_path: string; download_url?: string; speed: number; status: string }>('/api/v1/speed-ramp/apply', {
       method: 'POST',
       body: JSON.stringify(opts),
     }),
@@ -887,7 +919,7 @@ export const thumbnailApi = {
       body: JSON.stringify(opts),
     }),
   addTextOverlay: (image_path: string, title: string, subtitle?: string) =>
-    apiJson<{ output_path: string; exists: boolean }>('/api/v1/thumbnail/add-text-overlay', {
+    apiJson<{ output_path: string; download_url?: string; exists: boolean }>('/api/v1/thumbnail/add-text-overlay', {
       method: 'POST',
       body: JSON.stringify({ image_path, title, subtitle }),
     }),
@@ -897,7 +929,7 @@ export const thumbnailApi = {
 export const titleCardsApi = {
   listStyles: () => apiJson<{ styles: string[] }>('/api/v1/title-cards/styles'),
   generate: (text: string, style: string, width?: number, height?: number, duration?: number) =>
-    apiJson<{ output_path: string }>('/api/v1/title-cards/generate', {
+    apiJson<{ output_path: string; download_url?: string }>('/api/v1/title-cards/generate', {
       method: 'POST',
       body: JSON.stringify({ text, style, width, height, duration }),
     }),
@@ -1224,6 +1256,12 @@ export interface ReviewPortalComment {
 }
 
 export interface ReviewPortalData {
+  video?: {
+    render_job_id: string;
+    timeline_id?: string | null;
+    duration_seconds?: number | null;
+    stream_path: string;
+  } | null;
   token: string;
   project: { id: string; name: string; platform?: string | null };
   timeline: { id: string; version_number: number; total_duration: number } | null;
@@ -1239,7 +1277,7 @@ export const reviewPortalApi = {
     }),
   submitFeedback: (
     token: string,
-    body: { text: string; timestamp_seconds?: number; decision?: ReviewDecision; password?: string }
+    body: { text?: string; timestamp_seconds?: number; decision?: ReviewDecision; password?: string }
   ) =>
     fetchWithAuth(`/api/v1/collaboration/review/${token}/feedback`, {
       method: 'POST',
@@ -1548,7 +1586,7 @@ export function listTemplateCatalog(params?: {
 }
 export function applyCatalogTemplate(
   slug: string,
-  body: { project_id: string; media_asset_ids: string[]; instruction?: string }
+  body: { project_id: string; media_asset_ids: string[]; instruction?: string; render?: 'preview' | 'export' | 'none'; duration_seconds?: number; aspect_ratio?: string }
 ) {
   return api.post<AutoEditorResult & { template_slug: string }>(
     `/templates/catalog/${slug}/apply`, body);

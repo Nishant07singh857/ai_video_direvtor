@@ -426,6 +426,12 @@ class CatalogApplyRequest(BaseModel):
     audio_asset_id: Optional[uuid.UUID] = None
     # None = template default (ig-beat-sync on, others off).
     beat_sync: Optional[bool] = None
+    # Same render contract as POST /projects/{id}/auto-editor: applying a
+    # template must produce a render job (preview/download), not only a
+    # timeline. "none" keeps the old timeline-only behaviour explicitly.
+    render: str = Field(default="export", pattern="^(preview|export|none)$")
+    duration_seconds: Optional[float] = Field(default=None, gt=0, le=3600)
+    aspect_ratio: Optional[str] = None
 
 
 @router.get("/catalog", status_code=status.HTTP_200_OK)
@@ -473,9 +479,14 @@ async def apply_catalog_template(
             result = await build_auto_edit(
                 db, current_user, project_id=body.project_id,
                 instruction=body.instruction,
-                media_asset_ids=body.media_asset_ids, template_slug=slug)
+                media_asset_ids=body.media_asset_ids, template_slug=slug,
+                duration_seconds=body.duration_seconds,
+                aspect_ratio=body.aspect_ratio)
         except AutoEditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        from app.api.auto_editor import queue_render_for_result
+        result = await queue_render_for_result(
+            db, current_user, body.project_id, result, body.render)
         return {"template_slug": slug, **result}
     row = await seed_catalog_template(db, slug)
     assignments = None
@@ -496,6 +507,20 @@ async def apply_catalog_template(
                        if body.beat_sync is None else body.beat_sync))
     except TemplateFlowError as exc:
         raise _flow_http(exc)
+    # Normalize to the auto-editor result shape the UI renders
+    # (duration/aspect/explanations) and queue the render, so
+    # "Video Banao" with a template returns preview/download too.
+    timeline_json = result.get("timeline") or {}
+    result.setdefault("duration_seconds",
+                      timeline_json.get("total_duration") or tpl.get("duration_seconds"))
+    result.setdefault("aspect_ratio", tpl.get("aspect_ratio"))
+    result.setdefault("explanations",
+                      [f"Template '{tpl.get('name', slug)}' lagaya gaya — "
+                       f"{len(result.get('assignments') or [])} slot(s) me media rakha."])
+    result.setdefault("missing_requests", [])
+    from app.api.auto_editor import queue_render_for_result
+    result = await queue_render_for_result(
+        db, current_user, body.project_id, result, body.render)
     return {"template_slug": slug, "catalog_template_id": str(row.id), **result}
 
 

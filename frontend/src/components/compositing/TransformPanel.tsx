@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { aiDirectorApi, compositingApi } from '@/lib/api';
+import React, { useState, useEffect, useRef } from 'react';
+import { compositingApi, errorMessage } from '@/lib/api';
+import { clipProperties, patchClipProperties, type TimelineJSON } from '@/lib/editor';
 
 export interface TransformState {
   scale: number;
@@ -17,6 +18,9 @@ export interface TransformPanelProps {
   activeTimelineId?: string;
   clipId?: string;
   selectedClipId?: string;
+  timelineJson?: TimelineJSON;
+  onTimelinePatch?: (next: TimelineJSON) => Promise<void>;
+  onTimelineRefresh?: () => void | Promise<unknown>;
 }
 
 const BLEND_MODES = [
@@ -37,6 +41,8 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
   activeTimelineId,
   clipId,
   selectedClipId,
+  timelineJson,
+  onTimelinePatch,
 }) => {
   const effectiveClipId = selectedClipId || clipId;
 
@@ -50,16 +56,35 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
   });
 
   const [isSaving, setIsSaving] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const dirtyRef = useRef(false);
+  const hydratedForRef = useRef<string | null>(null);
 
-  // Fetch compositing settings when effectiveClipId changes
+  // Hydrate from canonical clip.properties (what the compiler reads);
+  // compositing API is only a fallback for clips without properties.
+  // Opening the panel writes nothing.
   useEffect(() => {
-    if (!effectiveClipId) return;
-
+    if (!effectiveClipId || hydratedForRef.current === effectiveClipId) return;
+    hydratedForRef.current = effectiveClipId;
+    dirtyRef.current = false;
+    const props = clipProperties(timelineJson, effectiveClipId);
+    if (Object.keys(props).length > 0) {
+      setState((prev) => ({
+        ...prev,
+        opacity: typeof props.opacity === 'number' ? Math.round(props.opacity * 100) : prev.opacity,
+        blendMode: typeof props.blend_mode === 'string' ? props.blend_mode : prev.blendMode,
+        positionX: typeof props.position_x === 'number' ? props.position_x : prev.positionX,
+        positionY: typeof props.position_y === 'number' ? props.position_y : prev.positionY,
+        scale: typeof props.scale_x === 'number' ? Math.round(props.scale_x * 100) : prev.scale,
+        rotation: typeof props.rotation === 'number' ? props.rotation : prev.rotation,
+      }));
+      return;
+    }
     compositingApi
       .getClipCompositing(effectiveClipId)
       .then((res: any) => {
         const data = res.data;
-        if (data) {
+        if (data && !dirtyRef.current) {
           setState((prev) => ({
             ...prev,
             opacity: data.opacity !== undefined ? Math.round(data.opacity * 100) : prev.opacity,
@@ -71,53 +96,57 @@ export const TransformPanel: React.FC<TransformPanelProps> = ({
           }));
         }
       })
-      .catch((err: any) => console.warn('No saved compositing state for clip:', err));
-  }, [effectiveClipId]);
+      .catch(() => { /* no saved compositing state: defaults stand */ });
+  }, [effectiveClipId, timelineJson]);
 
-  // Sync compositing state to compositing API and timeline
+  // User-change-only sync to canonical clip.properties.* through the
+  // parent (expected_version stays fresh; no top-level `transform`).
   useEffect(() => {
-    const timeout = setTimeout(async () => {
-      // 1. Sync directly to compositing API if clipId is present
-      if (effectiveClipId) {
-        setIsSaving(true);
-        try {
-          await compositingApi.applyBlendMode({
-            clip_id: effectiveClipId,
-            blend_mode: state.blendMode,
-            opacity: state.opacity / 100,
-          });
-        } catch (err: any) {
-          console.error('Failed to sync compositing API:', err);
-        } finally {
-          setIsSaving(false);
-        }
-      }
-
-      // 2. Sync to active timeline via aiDirectorApi if project/timeline available
-      if (projectId && activeTimelineId) {
-        aiDirectorApi
-          .updateTimeline(projectId, activeTimelineId, {
-            transform: state,
-          })
-          .catch((err: any) => console.error('Failed to sync transform to timeline:', err));
+    if (!dirtyRef.current) return;
+    if (!effectiveClipId || !timelineJson || !onTimelinePatch) {
+      setSyncError('Pehle timeline par ek clip select karo');
+      return;
+    }
+    const timeout = setTimeout(() => {
+      dirtyRef.current = false;
+      setIsSaving(true);
+      try {
+        const next = patchClipProperties(timelineJson, effectiveClipId, {
+          position_x: state.positionX,
+          position_y: state.positionY,
+          scale_x: state.scale / 100,
+          scale_y: state.scale / 100,
+          rotation: state.rotation,
+          opacity: state.opacity / 100,
+          blend_mode: state.blendMode,
+        });
+        onTimelinePatch(next)
+          .then(() => setSyncError(null))
+          .catch((err: any) => setSyncError(errorMessage(err, 'Transform save nahi hua')))
+          .finally(() => setIsSaving(false));
+      } catch (err: any) {
+        setSyncError(errorMessage(err, 'Transform save nahi hua'));
+        setIsSaving(false);
       }
     }, 500);
-
     return () => clearTimeout(timeout);
-  }, [state, effectiveClipId, projectId, activeTimelineId]);
+  }, [state, effectiveClipId, timelineJson, onTimelinePatch]);
 
   const handleChange = (key: keyof TransformState, value: string | number) => {
+    dirtyRef.current = true;
     const newState = { ...state, [key]: value };
     setState(newState);
     onChange?.(newState);
   };
 
   return (
-    <div className="flex flex-col w-64 h-full bg-gray-900 text-gray-200 border-l border-gray-800 p-4 space-y-6 overflow-y-auto">
+    <div className="flex flex-col w-full max-w-64 h-full bg-gray-900 text-gray-200 border-l border-gray-800 p-4 space-y-6 overflow-y-auto">
       <div className="flex items-center justify-between">
         <div className="text-sm font-semibold tracking-wider text-gray-400 uppercase">Transform</div>
         {isSaving && <span className="text-[10px] text-amber-400 animate-pulse">Saving...</span>}
       </div>
+      {!effectiveClipId && <p className="text-[11px] text-amber-300">No clip selected — timeline par clip click karo.</p>}
+      {syncError && <p role="alert" className="text-[11px] text-rose-300">{syncError}</p>}
 
       {/* Position */}
       <div className="space-y-3">

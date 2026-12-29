@@ -1,16 +1,17 @@
-import React, { createContext, useContext, useMemo, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, ReactNode } from 'react';
+import { useTimelineStore } from '@/store/timelineStore';
 
 /**
- * Split into two contexts on purpose: `currentTime` changes on every
- * playhead move, so keeping it in the same context as zoom/selection made
- * every Clip/Track/Ruler consumer re-render while scrubbing or playing.
- * Clips and tracks subscribe only to the stable editor state; only the
- * Playhead (and TimelineInner, which splits at the playhead) subscribe
- * to the time.
+ * Single source of truth: the zustand timeline store. This context is
+ * only a view over it (split so playhead moves don't re-render every
+ * clip) — selection/playhead/zoom/duration written here are the same
+ * values the editor page and inspector panels read. Previously the
+ * context and the store were two unsynced copies, so clip clicks never
+ * reached the panels and playhead time never reached the page.
  */
 interface TimelineEditorState {
-  duration: number; // in seconds
-  zoom: number; // pixels per second
+  duration: number;
+  zoom: number;
   selectedClipId: string | null;
   setCurrentTime: (time: number) => void;
   setZoom: (zoom: number) => void;
@@ -19,21 +20,29 @@ interface TimelineEditorState {
 }
 
 interface TimelineState extends TimelineEditorState {
-  currentTime: number; // in seconds
+  currentTime: number;
 }
 
 const TimelineEditorContext = createContext<TimelineEditorState | undefined>(undefined);
 const PlayheadContext = createContext<number>(0);
 
 export const TimelineProvider = ({ children, initialDuration = 60 }: { children: ReactNode, initialDuration?: number }) => {
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(initialDuration);
-  const [zoom, setZoom] = useState(10); // 10 pixels per second as default
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const currentTime = useTimelineStore((s) => s.currentTime);
+  const duration = useTimelineStore((s) => s.duration);
+  const zoom = useTimelineStore((s) => s.zoom);
+  const selectedClipId = useTimelineStore((s) => s.selectedClipId);
+  const setCurrentTime = useTimelineStore((s) => s.setCurrentTime);
+  const setZoom = useTimelineStore((s) => s.setZoom);
+  const setDuration = useTimelineStore((s) => s.setDuration);
+  const setSelectedClipId = useTimelineStore((s) => s.setSelectedClipId);
+
+  useEffect(() => {
+    if (initialDuration > 0) setDuration(initialDuration);
+  }, [initialDuration, setDuration]);
 
   const editorState = useMemo<TimelineEditorState>(
     () => ({ duration, zoom, selectedClipId, setCurrentTime, setZoom, setDuration, setSelectedClipId }),
-    [duration, zoom, selectedClipId]
+    [duration, zoom, selectedClipId, setCurrentTime, setZoom, setDuration, setSelectedClipId]
   );
 
   return (
@@ -45,7 +54,6 @@ export const TimelineProvider = ({ children, initialDuration = 60 }: { children:
   );
 };
 
-/** Stable editor state only — does not re-render on playhead moves. */
 export const useTimelineEditor = () => {
   const context = useContext(TimelineEditorContext);
   if (!context) {
@@ -54,10 +62,8 @@ export const useTimelineEditor = () => {
   return context;
 };
 
-/** Playhead time in seconds — re-renders on every playhead move. */
 export const usePlayheadTime = () => useContext(PlayheadContext);
 
-/** Full state including currentTime; subscribes to playhead moves. */
 export const useTimeline = (): TimelineState => {
   const editor = useTimelineEditor();
   const currentTime = usePlayheadTime();

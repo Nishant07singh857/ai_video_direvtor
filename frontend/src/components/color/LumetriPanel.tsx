@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import type { TimelineJSON } from '@/lib/editor';
+import { errorMessage } from '@/lib/api';
 import { ColorWheels } from './ColorWheels';
 import { aiDirectorApi } from '@/lib/api';
 import { api } from '@/lib/api';
@@ -21,17 +23,21 @@ interface LumetriPanelProps {
   projectId?: string;
   activeTimelineId?: string;
   className?: string;
+  timelineJson?: TimelineJSON;
+  onTimelinePatch?: (next: TimelineJSON) => Promise<void>;
+  onTimelineRefresh?: () => void | Promise<unknown>;
 }
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTimelineId, className = '' }) => {
+export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTimelineId, className = '', timelineJson, onTimelinePatch, onTimelineRefresh }) => {
   const [exposure, setExposure] = useState(0);
   const [contrast, setContrast] = useState(0);
-  const [highlights, setHighlights] = useState(0);
-  const [shadows, setShadows] = useState(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const dirtyRef = useRef(false);
+  const hydratedForRef = useRef<string | null>(null);
   const [lut, setLut] = useState('none');
 
   // Preset state
@@ -48,22 +54,49 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
     setLoadingPresets(true);
     api.get('/color/presets')
       .then((res: any) => setPresets(res.data.presets || []))
-      .catch((err: any) => console.error('Failed to load presets', err))
+      .catch((err: any) => setPresetError(errorMessage(err, 'Color presets load nahi hue')))
       .finally(() => setLoadingPresets(false));
   }, []);
 
-  // Debounced sync of basic sliders to API via PATCH /projects/{id}/timelines/{timeline_id} (300ms)
+  // Hydrate from saved canonical color_settings once per timeline.
+  // Opening the panel must never write defaults over saved settings.
   useEffect(() => {
-    if (!projectId || !activeTimelineId) return;
+    if (!activeTimelineId || hydratedForRef.current === activeTimelineId) return;
+    hydratedForRef.current = activeTimelineId;
+    dirtyRef.current = false;
+    const cs = (timelineJson?.color_settings || {}) as Record<string, unknown>;
+    if (typeof cs.exposure === 'number') setExposure(cs.exposure);
+    else if (typeof cs.brightness === 'number') setExposure(cs.brightness / 0.25);
+    if (typeof cs.contrast === 'number') {
+      setContrast(cs.contrast <= 3 ? Math.round((cs.contrast - 1) * 100) : cs.contrast);
+    }
+    if (typeof cs.lut === 'string') setLut(cs.lut);
+  }, [activeTimelineId, timelineJson]);
+
+  const markDirty = () => { dirtyRef.current = true; };
+
+  // Debounced sync ONLY after a user change, to canonical
+  // timeline_json.color_settings (what the compiler reads), through the
+  // parent so expected_version stays fresh.
+  useEffect(() => {
+    if (!dirtyRef.current || !timelineJson || !onTimelinePatch) return;
     const timeout = setTimeout(() => {
-      aiDirectorApi
-        .updateTimeline(projectId, activeTimelineId, {
-          color_grading: { exposure, contrast, highlights, shadows, lut },
-        })
-        .catch((err: any) => console.error('Failed to sync color', err));
-    }, 300);
+      dirtyRef.current = false;
+      const next: TimelineJSON = {
+        ...timelineJson,
+        color_settings: {
+          ...(timelineJson.color_settings || {}),
+          exposure,
+          brightness: Math.max(-1, Math.min(1, exposure * 0.25)),
+          contrast: Math.max(0.1, Math.min(3, 1 + contrast / 100)),
+        },
+      };
+      onTimelinePatch(next)
+        .then(() => setSyncError(null))
+        .catch((err: any) => setSyncError(errorMessage(err, 'Color save nahi hua')));
+    }, 500);
     return () => clearTimeout(timeout);
-  }, [exposure, contrast, highlights, shadows, lut, projectId, activeTimelineId]);
+  }, [exposure, contrast, lut, timelineJson, onTimelinePatch]);
 
   // Apply a named preset via API
   const handlePresetClick = useCallback(async (presetName: string) => {
@@ -79,12 +112,13 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
         preset: presetName,
       });
       setActivePreset(presetName);
+      await onTimelineRefresh?.();
     } catch (err: any) {
       setPresetError(err?.response?.data?.detail || 'Failed to apply preset.');
     } finally {
       setApplyingPreset(null);
     }
-  }, [activeTimelineId]);
+  }, [activeTimelineId, onTimelineRefresh]);
 
   // Rule-based preset picker (not AI): deterministic backend rules applied
   // to REAL shot analysis from the vision pipeline. No fabricated payload:
@@ -174,7 +208,10 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
         </div>
 
         {presetError && (
-          <p className="text-xs text-red-400 mb-2">{presetError}</p>
+          <p role="alert" className="text-xs text-red-400 mb-2">{presetError}</p>
+        )}
+        {syncError && (
+          <p role="alert" className="text-xs text-red-400 mb-2">{syncError}</p>
         )}
 
         {loadingPresets ? (
@@ -225,23 +262,6 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
         )}
       </div>
 
-      {/* ------------------------------------------------------------------ */}
-      {/* Input LUT Selection (log conversion)                                */}
-      {/* ------------------------------------------------------------------ */}
-      <div className="mb-6">
-        <label className="block text-sm font-medium text-gray-400 mb-2">Input LUT</label>
-        <select aria-label="Input LUT"
-          value={lut}
-          onChange={(e) => setLut(e.target.value)}
-          className="w-full bg-gray-800 border border-gray-700 rounded p-2 text-sm text-white focus:outline-none focus:border-blue-500 transition-colors"
-        >
-          <option value="none">None</option>
-          <option value="alexa-v3">Alexa V3 to Rec.709</option>
-          <option value="phantom">Phantom LOG</option>
-          <option value="s-log3">Sony S-Log3</option>
-          <option value="v-log">Panasonic V-Log</option>
-        </select>
-      </div>
 
       {/* ------------------------------------------------------------------ */}
       {/* Basic Correction Sliders                                            */}
@@ -261,7 +281,7 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             max="5"
             step="0.1"
             value={exposure}
-            onChange={(e) => setExposure(parseFloat(e.target.value))}
+            onChange={(e) => { markDirty(); setExposure(parseFloat(e.target.value)); }}
             className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
           />
         </div>
@@ -277,42 +297,11 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
             min="-100"
             max="100"
             value={contrast}
-            onChange={(e) => setContrast(parseInt(e.target.value))}
+            onChange={(e) => { markDirty(); setContrast(parseInt(e.target.value)); }}
             className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
           />
         </div>
 
-        {/* Highlights */}
-        <div>
-          <div className="flex justify-between mb-2">
-            <label className="text-sm text-gray-400">Highlights</label>
-            <span className="text-sm font-mono text-gray-300">{highlights}</span>
-          </div>
-          <input aria-label="Highlights"
-            type="range"
-            min="-100"
-            max="100"
-            value={highlights}
-            onChange={(e) => setHighlights(parseInt(e.target.value))}
-            className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
-          />
-        </div>
-
-        {/* Shadows */}
-        <div>
-          <div className="flex justify-between mb-2">
-            <label className="text-sm text-gray-400">Shadows</label>
-            <span className="text-sm font-mono text-gray-300">{shadows}</span>
-          </div>
-          <input aria-label="Shadows"
-            type="range"
-            min="-100"
-            max="100"
-            value={shadows}
-            onChange={(e) => setShadows(parseInt(e.target.value))}
-            className="w-full h-1.5 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
-          />
-        </div>
       </div>
 
       {/* ------------------------------------------------------------------ */}
@@ -324,17 +313,18 @@ export const LumetriPanel: React.FC<LumetriPanelProps> = ({ projectId, activeTim
           exposure={exposure}
           contrast={contrast}
           onChange={(wheelState) => {
-            if (projectId && activeTimelineId) {
-              void aiDirectorApi.updateTimeline(projectId, activeTimelineId, {
-                color_grading: {
+            if (timelineJson && onTimelinePatch) {
+              void onTimelinePatch({
+                ...timelineJson,
+                color_settings: {
+                  ...(timelineJson.color_settings || {}),
                   exposure,
-                  contrast,
-                  highlights,
-                  shadows,
-                  lut,
+                  brightness: Math.max(-1, Math.min(1, exposure * 0.25)),
+                  contrast: Math.max(0.1, Math.min(3, 1 + contrast / 100)),
                   color_wheels: wheelState,
                 },
-              });
+              }).catch((err: any) =>
+                setSyncError(errorMessage(err, 'Color wheels save nahi hue')));
             }
           }}
         />

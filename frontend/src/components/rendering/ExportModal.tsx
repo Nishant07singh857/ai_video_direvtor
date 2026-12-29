@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Check, Download, AlertCircle, Loader2, Ban } from 'lucide-react';
-import { renderingApi } from '@/lib/api';
+import { errorMessage as apiErrorMessage, renderingApi } from '@/lib/api';
 import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface ExportPresetConfig {
@@ -102,13 +102,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [progress, setProgress] = useState<number>(0);
   const [currentFrame, setCurrentFrame] = useState<number | null>(null);
   const [estimatedRemaining, setEstimatedRemaining] = useState<number | null>(null);
-  const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
 
   const modalRef = useFocusTrap(isOpen);
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pollFailuresRef = useRef(0);
+  const pollStartedRef = useRef(0);
+  const startCancelledRef = useRef(false);
+  const [downloading, setDownloading] = useState(false);
 
   // 7. Cleanup EventSource & poll timers on modal close or unmount
   const cleanupStream = useCallback(() => {
@@ -127,7 +130,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && status !== 'starting' && status !== 'rendering') onClose();
+      if (e.key === 'Escape' && status !== 'rendering') onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -140,7 +143,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       setProgress(0);
       setCurrentFrame(null);
       setEstimatedRemaining(null);
-      setOutputUrl(null);
       setErrorMessage(null);
       setActiveJobId(null);
       setIsCancelling(false);
@@ -163,7 +165,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       setEstimatedRemaining(data.estimated_remaining);
     }
     if (data.output_url) {
-      setOutputUrl(data.output_url);
     }
     if (data.error_message) {
       setErrorMessage(data.error_message);
@@ -188,16 +189,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   // Fallback poller if EventSource is unavailable or errors
   const startFallbackPolling = useCallback((jobId: string) => {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    pollFailuresRef.current = 0;
+    pollStartedRef.current = Date.now();
     pollTimerRef.current = setInterval(async () => {
+      // Bounded: 10 minutes or 5 consecutive failures -> honest error,
+      // never an infinite "rendering" spinner.
+      if (Date.now() - pollStartedRef.current > 10 * 60 * 1000) {
+        cleanupStream();
+        setStatus('failed');
+        setErrorMessage('Render status 10 minute se confirm nahi hua — Jobs tab me check karo.');
+        return;
+      }
       try {
         const res = await renderingApi.getProgress(jobId);
+        pollFailuresRef.current = 0;
         const data: ProgressStreamPayload = res.data || res;
         handleProgressUpdate(data);
       } catch (e) {
-        console.error('Fallback poll error:', e);
+        pollFailuresRef.current += 1;
+        if (pollFailuresRef.current >= 5) {
+          cleanupStream();
+          setStatus('failed');
+          setErrorMessage(apiErrorMessage(e, 'Render status nahi mil raha — Jobs tab me check karo.'));
+        }
       }
     }, 1500);
-  }, [handleProgressUpdate]);
+  }, [cleanupStream, handleProgressUpdate]);
 
   // 3. Connect SSE stream: new EventSource(`/api/v1/rendering/jobs/${jobId}/progress-stream`)
   const connectSSE = useCallback((jobId: string) => {
@@ -205,7 +222,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const streamUrl = renderingApi.progressStreamUrl(jobId);
 
     try {
-      const es = new EventSource(streamUrl);
+      const es = new EventSource(streamUrl, { withCredentials: true });
       eventSourceRef.current = es;
 
       es.onmessage = (event) => {
@@ -230,6 +247,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   // 2. On Export click: POST /api/v1/rendering/jobs {timeline_id, preset_name}
   const handleStartExport = async () => {
+    startCancelledRef.current = false;
     setStatus('starting');
     setErrorMessage(null);
     setProgress(0);
@@ -255,6 +273,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         throw new Error('No job ID returned from render service.');
       }
 
+      if (startCancelledRef.current) {
+        // User cancelled while the job was being created: cancel the
+        // job we just made instead of trapping them in the modal.
+        try { await renderingApi.cancelJob(jobId); } catch { /* job may already be done */ }
+        setStatus('cancelled');
+        return;
+      }
       setActiveJobId(jobId);
       setStatus('rendering');
       connectSSE(jobId);
@@ -267,15 +292,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   // 4. Cancel button during render -> POST /api/v1/rendering/jobs/{jobId}/cancel
   const handleCancelRender = async () => {
+    if (status === 'starting' && !activeJobId) {
+      startCancelledRef.current = true;
+      setStatus('cancelled');
+      return;
+    }
     if (!activeJobId) return;
     setIsCancelling(true);
-    cleanupStream();
     try {
       await renderingApi.cancelJob(activeJobId);
+      cleanupStream();
       setStatus('cancelled');
     } catch (err: any) {
-      console.error('Failed to cancel render job:', err);
-      setErrorMessage(err?.response?.data?.detail || 'Failed to cancel job');
+      setErrorMessage(apiErrorMessage(err, 'Failed to cancel job'));
     } finally {
       setIsCancelling(false);
     }
@@ -318,7 +347,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            disabled={isBusy}
+            disabled={status === 'rendering'}
             aria-label="Close export modal"
             className="p-1 text-neutral-400 hover:text-neutral-200 disabled:opacity-40 rounded hover:bg-neutral-800"
           >
@@ -443,7 +472,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         ? 'bg-emerald-500'
                         : 'bg-gradient-to-r from-blue-500 via-indigo-500 to-emerald-400'
                     }`}
-                    style={{ width: `${Math.max(5, progressPercent)}%` }}
+                    style={{ width: `${progressPercent}%` }}
                   />
                 </div>
 
@@ -464,14 +493,30 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {/* 5. Download Button on Completed */}
               {status === 'completed' && (
                 <div className="pt-2 w-full flex justify-center">
-                  <a
-                    href={outputUrl || `/api/v1/rendering/projects/${projectId}/renders/${activeJobId}/download`}
-                    download={`render_${selectedPreset}_${Date.now()}.mp4`}
-                    className="flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs rounded-lg transition-colors shadow-lg shadow-emerald-950"
+                  <button
+                    type="button"
+                    disabled={downloading || !activeJobId || !projectId}
+                    onClick={async () => {
+                      if (!activeJobId || !projectId) return;
+                      setDownloading(true); setErrorMessage(null);
+                      try {
+                        const resp = await renderingApi.downloadRender(projectId, activeJobId);
+                        const ext = selectedPreset === 'podcast_audio' ? 'mp3' : 'mp4';
+                        const url = URL.createObjectURL(resp.data);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `render_${selectedPreset}.${ext}`;
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 5000);
+                      } catch (err) {
+                        setErrorMessage(apiErrorMessage(err, 'Download nahi hua — Jobs tab se try karo.'));
+                      } finally { setDownloading(false); }
+                    }}
+                    className="flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-xs rounded-lg transition-colors shadow-lg shadow-emerald-950"
                   >
                     <Download className="w-4 h-4" />
-                    <span>Download Rendered Video</span>
-                  </a>
+                    <span>{downloading ? 'Download ho raha hai…' : 'Download Rendered Video'}</span>
+                  </button>
                 </div>
               )}
             </div>

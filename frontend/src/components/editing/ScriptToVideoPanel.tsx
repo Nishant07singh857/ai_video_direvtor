@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { scriptToVideoApi } from '@/lib/api';
+import { errorMessage, scriptToVideoApi } from '@/lib/api';
 
 function fmtDur(d: number) { return d < 60 ? `${d.toFixed(1)}s` : `${(d / 60).toFixed(1)}m`; }
 
@@ -10,7 +10,7 @@ const SHOT_COLORS: Record<string, string> = {
   tracking: 'bg-yellow-700', pan: 'bg-pink-700',
 };
 
-export function ScriptToVideoPanel() {
+export function ScriptToVideoPanel({ projectId }: { projectId?: string } = {}) {
   const [script, setScript] = useState('');
   const [fps, setFps] = useState(30);
   const [segments, setSegments] = useState<any[]>([]);
@@ -27,7 +27,7 @@ export function ScriptToVideoPanel() {
       setSegments(r.segments ?? []);
       setTotalDuration(r.timeline?.total_duration ?? 0);
       setBroll([]);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(errorMessage(e, 'Script parse fail hua')); }
     finally { setLoading(false); }
   }
 
@@ -37,7 +37,7 @@ export function ScriptToVideoPanel() {
     try {
       const r = await scriptToVideoApi.suggestBroll(script);
       setBroll(r.suggestions ?? []);
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { setError(errorMessage(e, 'Script parse fail hua')); }
     finally { setLoading(false); }
   }
 
@@ -67,6 +67,13 @@ export function ScriptToVideoPanel() {
         </button>
       </div>
 
+      {segments.length > 0 && (
+        <p className="rounded bg-neutral-800 p-2 text-[11px] text-neutral-300">
+          Ye sirf script ka shot plan hai — timeline/video banane ke liye
+          Video Banao tab me photo/video daal kar yehi script instruction
+          me likho{projectId ? '' : ' (project select karo pehle)'}.
+        </p>
+      )}
       {segments.length > 0 && (
         <div className="space-y-2">
           <div className="flex justify-between text-xs text-gray-400">

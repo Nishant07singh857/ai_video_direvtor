@@ -14,7 +14,7 @@ interface AutoProPanelProps {
   media: MediaAsset[];
   mediaLoading?: boolean;
   onMediaRefresh?: () => void | Promise<unknown>;
-  onTimelineGenerated?: () => void | Promise<unknown>;
+  onTimelineGenerated?: (timelineId?: string) => void | Promise<unknown>;
 }
 
 const GROUPS = [
@@ -27,7 +27,7 @@ function isReady(asset: MediaAsset) {
 }
 
 export function AutoProPanel({
-  projectId, media, onMediaRefresh, onTimelineGenerated,
+  projectId, media, mediaLoading, onMediaRefresh, onTimelineGenerated,
 }: AutoProPanelProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -41,6 +41,10 @@ export function AutoProPanel({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogTemplate[]>([]);
   const [catalogTotal, setCatalogTotal] = useState(0);
+  const [sectionTotal, setSectionTotal] = useState(0);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const catalogRequest = useRef(0);
   const [group, setGroup] = useState('');
   const [section, setSection] = useState<'library' | 'instagram'>('library');
   const [search, setSearch] = useState('');
@@ -54,20 +58,35 @@ export function AutoProPanel({
       .catch(() => setIntegrationsFailed(true));
   }, []);
 
-  const loadCatalog = useCallback(async () => {
+  const PAGE = 48;
+  const loadCatalog = useCallback(async (offset = 0) => {
+    const requestId = ++catalogRequest.current;
+    setCatalogLoading(true);
     try {
       const resp = await listTemplateCatalog({
         section, group: section === 'library' ? (group || undefined) : undefined,
-        q: search || undefined, limit: 48,
+        q: search || undefined, limit: PAGE, offset,
       });
-      setCatalog(resp.data.templates);
+      if (requestId !== catalogRequest.current) return; // stale response
+      setCatalog((cur) => offset === 0 ? resp.data.templates
+        : [...cur, ...resp.data.templates.filter(t => !cur.some(x => x.slug === t.slug))]);
       setCatalogTotal(resp.data.catalog_total);
-    } catch {
-      setCatalog([]);
+      setSectionTotal(resp.data.total);
+      setCatalogError(null);
+    } catch (e) {
+      if (requestId !== catalogRequest.current) return;
+      // Error is not "no templates": keep what we have, offer retry.
+      setCatalogError(errorMessage(e, 'Templates load nahi hue'));
+    } finally {
+      if (requestId === catalogRequest.current) setCatalogLoading(false);
     }
   }, [group, search, section]);
 
-  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
+  // Debounce search keystrokes; abort-by-sequence guards ordering.
+  useEffect(() => {
+    const t = setTimeout(() => { void loadCatalog(0); }, search ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [loadCatalog, search]);
   useEffect(() => () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
   }, [previewUrl]);
@@ -75,23 +94,10 @@ export function AutoProPanel({
   const usableMedia = media.filter(
     (a) => a.media_type !== 'audio' && isReady(a));
 
-  async function uploadFiles(): Promise<string[]> {
-    const ids: string[] = [];
-    for (const file of files) {
-      const resp = await mediaApi.upload(projectId, file);
-      ids.push(resp.data.id);
-    }
-    if (ids.length) await onMediaRefresh?.();
-    return ids;
-  }
-
   async function pollRender(jobId: string) {
-    for (let i = 0; i < 90; i += 1) {
-      const resp = await renderingApi.listRenderJobs(projectId, { limit: 20 });
-      const jobs = (resp.data as { jobs?: Array<Record<string, unknown>> }).jobs
-        || (Array.isArray(resp.data) ? resp.data : []);
-      const job = (jobs as Array<Record<string, unknown>>)
-        .find((j) => String(j.id) === jobId);
+    for (let i = 0; i < 150; i += 1) {
+      const resp = await renderingApi.getRenderJob(projectId, jobId);
+      const job = (resp.data?.job || resp.data) as Record<string, unknown>;
       const status = String(job?.status || '');
       if (status === 'completed' || status === 'succeeded') {
         const blob = await renderingApi.downloadRender(projectId, jobId);
@@ -106,16 +112,30 @@ export function AutoProPanel({
     throw new Error('Render abhi chal raha hai — Jobs tab me dekho');
   }
 
+  const uploadedRef = useRef<Map<string, string>>(new Map());
   async function makeVideo() {
-    setBusy('generate'); setError(null); setResult(null);
+    setBusy('generate'); setError(null); setResult(null); setPreviewUrl(null);
     try {
-      const uploaded = await uploadFiles();
+      // Reuse already-uploaded files on retry instead of duplicating.
+      const uploaded: string[] = [];
+      for (const file of files) {
+        const key = `${file.name}:${file.size}:${file.lastModified}`;
+        let id: string | undefined = uploadedRef.current.get(key);
+        if (!id) {
+          const resp = await mediaApi.upload(projectId, file);
+          id = String(resp.data.id);
+          uploadedRef.current.set(key, id);
+        }
+        uploaded.push(id);
+      }
+      if (uploaded.length) await onMediaRefresh?.();
       const ids = [...selectedIds, ...uploaded];
       if (!ids.length) throw new Error('Pehle photo ya video daalo');
       const resp = templateSlug
         ? await applyCatalogTemplate(templateSlug, {
             project_id: projectId, media_asset_ids: ids,
             instruction: instruction || undefined,
+            render: 'export', duration_seconds: duration, aspect_ratio: aspect,
           })
         : await runAutoEditor(projectId, {
             instruction: instruction || 'best storyline se video banao',
@@ -123,10 +143,12 @@ export function AutoProPanel({
             aspect_ratio: aspect, render: 'export',
           });
       setResult(resp.data);
-      await onTimelineGenerated?.();
+      await onTimelineGenerated?.(resp.data.timeline_id);
       if (resp.data.render_job_id) {
         setBusy('render');
         await pollRender(resp.data.render_job_id);
+      } else {
+        throw new Error('Timeline ban gayi lekin render queue nahi hua — Jobs tab se export karo.');
       }
     } catch (e) {
       setError(errorMessage(e, 'Video nahi ban paya'));
@@ -141,7 +163,7 @@ export function AutoProPanel({
     <div className="flex h-full flex-col overflow-hidden rounded border border-neutral-800 bg-neutral-900 text-neutral-200">
       <div className="border-b border-neutral-800 bg-neutral-950 p-2.5">
         <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-400">
-          <Sparkles size={13} /> Video Banao — bolkar edit
+          <Sparkles size={13} /> Video Banao — likhkar edit
         </h2>
         <p className="mt-1 text-[11px] text-neutral-400">
           Edit karna nahi aata? Koi baat nahi. Photo/video daalo, batao
@@ -157,18 +179,31 @@ export function AutoProPanel({
             <Upload size={16} /> Photo ya video chuno
           </button>
           <input ref={fileInput} type="file" multiple className="hidden"
-            aria-label="Photo ya video upload karo" accept="image/*,video/*,audio/*"
+            aria-label="Photo ya video upload karo" accept="image/*,video/*"
             onChange={(e) => {
-              setFiles(Array.from(e.target.files || []));
+              const picked = Array.from(e.target.files || [])
+                .filter(f => f.type.startsWith('image/') || f.type.startsWith('video/'));
+              setFiles((cur) => [...cur, ...picked.filter(f =>
+                !cur.some(x => x.name === f.name && x.size === f.size
+                  && x.lastModified === f.lastModified))]);
               e.target.value = '';
             }} />
           {files.map((f) => (
-            <p key={f.name} className="mt-1 truncate text-[11px]">{f.name}</p>
+            <p key={`${f.name}:${f.size}:${f.lastModified}`}
+              className="mt-1 flex items-center gap-2 text-[11px]">
+              <span className="min-w-0 flex-1 truncate">
+                {f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)
+              </span>
+              <button type="button" aria-label={`${f.name} hatao`}
+                className="text-rose-300"
+                onClick={() => setFiles(cur => cur.filter(x => x !== f))}>✕</button>
+            </p>
           ))}
+          {mediaLoading && <p className="mt-1 text-[11px] text-neutral-400">Media load ho raha hai…</p>}
           {usableMedia.length > 0 && (
             <div className="mt-2 space-y-1">
               <p className="text-[11px] text-neutral-400">Ya pehle se upload kiya hua chuno:</p>
-              {usableMedia.slice(0, 8).map((a) => (
+              {usableMedia.map((a) => (
                 <label key={a.id} className="director-check flex items-center gap-2 text-[11px]">
                   <input type="checkbox" checked={selectedIds.includes(a.id)}
                     onChange={(e) => setSelectedIds((cur) => e.target.checked
@@ -211,9 +246,17 @@ export function AutoProPanel({
           </div>
         </section>
 
+        {templateSlug && (
+          <p className="text-[11px] text-neutral-400">
+            Template ke saath upar wali Length/Size instruction ke saath
+            bheji jayegi; bina instruction ke template apna duration/size
+            rakhega.
+          </p>
+        )}
         <section aria-label={section === 'instagram' ? 'Instagram Templates section' : 'Template library section'}>
           <h3 className="director-label">
-            3 · Template chuno ({catalogTotal} templates)
+            3 · Template chuno ({sectionTotal} templates
+            {section === 'instagram' ? ' · Instagram' : ` · kul ${catalogTotal}`})
           </h3>
           <div className="director-tabs mb-2 flex gap-1" role="tablist" aria-label="Template section">
             <button type="button" role="tab" aria-selected={section === 'library'}
@@ -249,7 +292,7 @@ export function AutoProPanel({
                   templateSlug === t.slug
                     ? 'border-emerald-400' : 'border-neutral-700'}`}>
                 <span className="block h-12 p-1.5 text-[11px] font-semibold text-white"
-                  style={{ background: `linear-gradient(135deg, ${t.preview_gradient[0]}, ${t.preview_gradient[1]})` }}>
+                  style={{ background: `linear-gradient(135deg, ${t.preview_gradient?.[0] || '#334155'}, ${t.preview_gradient?.[1] || '#0f172a'})` }}>
                   {t.category_name}{t.three_d ? ' · 3D' : ''}
                 </span>
                 <span className="block p-1.5 text-[10px] text-neutral-300">
@@ -258,6 +301,26 @@ export function AutoProPanel({
               </button>
             ))}
           </div>
+          {catalogError && (
+            <p role="alert" className="mt-2 rounded bg-rose-950 p-2 text-[11px] text-rose-200">
+              {catalogError}{' '}
+              <button type="button" className="underline"
+                onClick={() => void loadCatalog(catalog.length)}>Retry</button>
+            </p>
+          )}
+          {!catalogError && !catalogLoading && catalog.length === 0 && (
+            <p className="mt-2 text-[11px] text-neutral-400">
+              Is search/category me koi template nahi mila.
+            </p>
+          )}
+          {catalog.length < sectionTotal && (
+            <button type="button" className="director-btn mt-2 w-full"
+              disabled={catalogLoading}
+              onClick={() => void loadCatalog(catalog.length)}>
+              {catalogLoading ? 'Load ho raha hai…'
+                : `Aur templates dikhao (${catalog.length} of ${sectionTotal})`}
+            </button>
+          )}
           {templateSlug && (
             <p className="mt-1 text-[11px] text-emerald-300" role="status">
               Template chuna gaya — Video Banao dabane par tumhari photo/video lagegi.
@@ -276,7 +339,11 @@ export function AutoProPanel({
         {result && (
           <section className="space-y-2 rounded bg-emerald-950/60 p-2">
             <p role="status" className="text-[11px] text-emerald-200">
-              Video taiyaar hai — {result.duration_seconds}s, {result.aspect_ratio}
+              {previewUrl
+                ? `Video taiyaar hai${result.duration_seconds ? ` — ${Math.round(result.duration_seconds)}s` : ''}${result.aspect_ratio ? `, ${result.aspect_ratio}` : ''}`
+                : busy === 'render'
+                  ? 'Timeline ban gayi — video render ho raha hai…'
+                  : 'Timeline ban gayi hai.'}
             </p>
             {previewUrl && (
               <>

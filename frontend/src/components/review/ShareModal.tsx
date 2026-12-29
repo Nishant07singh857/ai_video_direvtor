@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useFocusTrap } from '@/lib/useFocusTrap';
-import { reviewLinksApi } from '@/lib/api';
+import { errorMessage, reviewLinksApi } from '@/lib/api';
 
 interface ShareModalProps {
   isOpen: boolean;
@@ -23,8 +23,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
     try {
       const res = await reviewLinksApi.list(projectId);
       setLinks(res?.links || []);
-    } catch {
-      setLinks([]);
+    } catch (e) {
+      setError(errorMessage(e, 'Review links load nahi hue — ye khaali list nahi hai'));
     }
   }, [projectId]);
 
@@ -61,7 +61,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
       setPassword('');
       await loadLinks();
     } catch (err: any) {
-      setError(err?.response?.data?.detail || err?.message || 'Failed to generate review link');
+      setError(errorMessage(err, 'Review link nahi bana'));
     } finally {
       setBusy(false);
     }
@@ -69,18 +69,24 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
 
   const handleRevoke = async (linkId: string) => {
     if (!projectId) return;
+    if (!window.confirm('Ye review link band kar dein? Client isse video nahi dekh payega.')) return;
+    setError('');
     try {
       await reviewLinksApi.revoke(projectId, linkId);
       await loadLinks();
-    } catch {
-      // ignore
+    } catch (e) {
+      setError(errorMessage(e, 'Link revoke nahi hua'));
     }
   };
 
-  const handleCopy = (url: string, id: string) => {
-    navigator.clipboard.writeText(url).catch(console.error);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+  const handleCopy = async (url: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch {
+      setError('Copy nahi hua — link select karke manually copy karo.');
+    }
   };
 
   return (
@@ -145,7 +151,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
             <div className="p-3 bg-gray-800 border border-emerald-700/50 rounded-md flex items-center justify-between">
               <span className="text-xs text-emerald-300 truncate mr-2">{latestUrl}</span>
               <button
-                onClick={() => handleCopy(latestUrl, 'latest')}
+                onClick={() => void handleCopy(latestUrl, 'latest')}
                 className="text-blue-400 hover:text-blue-300 text-xs font-medium flex-shrink-0"
               >
                 {copiedId === 'latest' ? 'Copied' : 'Copy'}
@@ -166,7 +172,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, project
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <button
-                        onClick={() => handleCopy(full, lk.id)}
+                        onClick={() => void handleCopy(full, lk.id)}
                         className="text-blue-400 hover:text-blue-300"
                       >
                         {copiedId === lk.id ? 'Copied' : 'Copy'}

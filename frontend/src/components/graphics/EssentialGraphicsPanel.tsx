@@ -1,13 +1,17 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { aiDirectorApi, graphicsApi } from '@/lib/api';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { aiDirectorApi, errorMessage, graphicsApi } from '@/lib/api';
+import type { TimelineJSON } from '@/lib/editor';
 import { Type, Subtitles, Wand2, Sparkles, Check, Layers, Trash2, Edit3, Plus, CornerDownRight } from 'lucide-react';
 
 export interface EssentialGraphicsPanelProps {
   onUpdate?: (graphicsData: any) => void;
   projectId?: string;
   activeTimelineId?: string;
+  timelineJson?: TimelineJSON;
+  onTimelinePatch?: (next: TimelineJSON) => Promise<void>;
+  onTimelineRefresh?: () => void | Promise<unknown>;
 }
 
 interface GraphicsLayerItem {
@@ -30,6 +34,9 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
   onUpdate,
   projectId,
   activeTimelineId,
+  timelineJson,
+  onTimelinePatch,
+  onTimelineRefresh,
 }) => {
   const [activeTab, setActiveTab] = useState<'titles' | 'lowerthird' | 'layers' | 'subtitles'>('titles');
 
@@ -77,7 +84,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
         setLayers(res.data.layers);
       }
     } catch (err: any) {
-      console.warn('Could not load graphics layers:', err);
+      setActionStatus(errorMessage(err, 'Graphics layers load nahi hue'));
     } finally {
       setIsLoadingLayers(false);
     }
@@ -108,6 +115,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
       });
       setActionStatus('Title added successfully!');
       loadLayers();
+      await onTimelineRefresh?.();
       setTimeout(() => setActionStatus(null), 3000);
     } catch (err: any) {
       setActionStatus(`Error adding title: ${err.message}`);
@@ -131,6 +139,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
       });
       setActionStatus('Lower third added!');
       loadLayers();
+      await onTimelineRefresh?.();
       setTimeout(() => setActionStatus(null), 3000);
     } catch (err: any) {
       setActionStatus(`Error: ${err.message}`);
@@ -169,6 +178,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
       setActionStatus('Layer updated!');
       setSelectedLayerId(null);
       loadLayers();
+      await onTimelineRefresh?.();
       setTimeout(() => setActionStatus(null), 3000);
     } catch (err: any) {
       setActionStatus(`Update failed: ${err.message}`);
@@ -183,61 +193,53 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
         setSelectedLayerId(null);
       }
       loadLayers();
+      await onTimelineRefresh?.();
     } catch (err: any) {
-      console.error('Failed to delete layer:', err);
+      setActionStatus(errorMessage(err, 'Layer delete nahi hua'));
     }
   };
 
-  // Auto-sync debounced state to project/timeline
+  // Title/lower-third fields are a draft until Add is clicked — no
+  // mount-time autosync overwriting saved graphics. Subtitle style
+  // persists only when real caption segments exist, preserving them.
+  const subtitleDirtyRef = useRef(false);
+  const subtitleHydratedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!projectId || !activeTimelineId) return;
-    setIsSynced(false);
+    if (!activeTimelineId || subtitleHydratedRef.current === activeTimelineId) return;
+    subtitleHydratedRef.current = activeTimelineId;
+    subtitleDirtyRef.current = false;
+    const subs = (timelineJson as any)?.subtitles;
+    if (subs && typeof subs === 'object') {
+      setSubtitlesEnabled(Boolean(subs.enabled && subs.segments?.length));
+      if (subs.style) setSubtitleStyle(subs.style);
+      if (subs.position) setSubtitlePosition(subs.position);
+      if (typeof subs.fontSize === 'number') setSubtitleFontSize(subs.fontSize);
+      if (typeof subs.hasBox === 'boolean') setSubtitleBox(subs.hasBox);
+    }
+  }, [activeTimelineId, timelineJson]);
 
-    const payload = {
-      essential_graphics: {
-        text,
-        font,
-        fontSize,
-        color,
-        positionX: positionX / 100,
-        positionY: positionY / 100,
-      },
-      subtitles: {
-        enabled: subtitlesEnabled,
-        style: subtitleStyle,
-        position: subtitlePosition,
-        fontSize: subtitleFontSize,
-        hasBox: subtitleBox,
-      },
-    };
-
+  useEffect(() => {
+    if (!subtitleDirtyRef.current || !timelineJson || !onTimelinePatch) return;
+    const subs = (timelineJson as any)?.subtitles;
+    if (!subs?.segments?.length) return; // style alone renders nothing
     const timeout = setTimeout(() => {
-      aiDirectorApi
-        .updateTimeline(projectId, activeTimelineId, payload)
-        .then(() => {
-          setIsSynced(true);
-          onUpdate?.(payload);
-        })
-        .catch((err) => console.error('Failed to sync graphics/subtitles:', err));
+      subtitleDirtyRef.current = false;
+      void onTimelinePatch({
+        ...timelineJson,
+        subtitles: {
+          ...subs, enabled: subtitlesEnabled, style: subtitleStyle,
+          position: subtitlePosition, fontSize: subtitleFontSize,
+          hasBox: subtitleBox,
+        },
+      } as TimelineJSON).then(() => setIsSynced(true))
+        .catch((err: any) => {
+          setIsSynced(false);
+          setSubtitlesStatus(errorMessage(err, 'Subtitle style save nahi hua'));
+        });
     }, 800);
-
     return () => clearTimeout(timeout);
-  }, [
-    projectId,
-    activeTimelineId,
-    text,
-    font,
-    fontSize,
-    color,
-    positionX,
-    positionY,
-    subtitlesEnabled,
-    subtitleStyle,
-    subtitlePosition,
-    subtitleFontSize,
-    subtitleBox,
-    onUpdate,
-  ]);
+  }, [subtitlesEnabled, subtitleStyle, subtitlePosition, subtitleFontSize,
+      subtitleBox, timelineJson, onTimelinePatch]);
 
   const SUBTITLE_STYLES = [
     { id: 'viral-yellow', name: 'Viral Reel', color: '#FACC15', desc: 'Bold yellow standard' },
@@ -268,6 +270,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
         `Attached ${segments.length} existing timed transcript segment(s) as captions.`,
       );
       setSubtitlesEnabled(true);
+      await onTimelineRefresh?.();
       onUpdate?.({
         subtitles: {
           enabled: true,
@@ -292,7 +295,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-gray-900 text-white w-64 border-l border-gray-800 text-xs overflow-hidden">
+    <div className="flex flex-col h-full bg-gray-900 text-white w-full max-w-64 border-l border-gray-800 text-xs overflow-hidden">
       {/* Header */}
       <div className="p-3 border-b border-gray-800 flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -691,7 +694,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                     {SUBTITLE_STYLES.map((st) => (
                       <button
                         key={st.id}
-                        onClick={() => setSubtitleStyle(st.id)}
+                        onClick={() => { subtitleDirtyRef.current = true; setIsSynced(false); setSubtitleStyle(st.id); }}
                         className={`w-full text-left p-2 rounded flex items-center justify-between transition-colors ${
                           subtitleStyle === st.id
                             ? 'bg-primary-900/40 border border-primary-500 text-white'
@@ -717,7 +720,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                     {(['bottom', 'center', 'top'] as const).map((pos) => (
                       <button
                         key={pos}
-                        onClick={() => setSubtitlePosition(pos)}
+                        onClick={() => { subtitleDirtyRef.current = true; setIsSynced(false); setSubtitlePosition(pos); }}
                         className={`py-1.5 text-center capitalize rounded text-xs transition-colors ${
                           subtitlePosition === pos
                             ? 'bg-primary-600 text-white font-bold'
@@ -751,7 +754,7 @@ export const EssentialGraphicsPanel: React.FC<EssentialGraphicsPanelProps> = ({
                   <input
                     type="checkbox"
                     aria-label="Dark background pill box" checked={subtitleBox}
-                    onChange={(e) => setSubtitleBox(e.target.checked)}
+                    onChange={(e) => { subtitleDirtyRef.current = true; setIsSynced(false); setSubtitleBox(e.target.checked); }}
                     className="w-4 h-4 accent-primary-500 cursor-pointer rounded"
                   />
                 </div>

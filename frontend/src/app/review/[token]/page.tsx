@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRef } from 'react';
 import {
+  apiAbsoluteUrl,
   reviewPortalApi,
   ReviewDecision,
   ReviewPortalData,
@@ -33,6 +35,8 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitOk, setSubmitOk] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const load = useCallback(
     async (pwd?: string) => {
@@ -74,13 +78,19 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
 
   async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (passwordBusy) return;
+    setPasswordBusy(true);
     setPasswordError('');
-    await load(password);
+    try { await load(password); } finally { setPasswordBusy(false); }
   }
 
   async function handleFeedbackSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (state.kind !== 'ready' || !feedback.trim()) return;
+    if (state.kind !== 'ready') return;
+    if (!feedback.trim() && decision === 'pending') {
+      setSubmitError('Feedback likho, ya Approve/Reject decision chuno.');
+      return;
+    }
     setSubmitting(true);
     setSubmitError('');
     setSubmitOk(false);
@@ -153,9 +163,10 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
             />
             <button
               type="submit"
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              disabled={passwordBusy}
+              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              Open review
+              {passwordBusy ? 'Khul raha hai…' : 'Open review'}
             </button>
           </form>
         )}
@@ -182,6 +193,10 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
           <div className="mt-8">
             <h1 className="text-2xl font-bold">Something went wrong</h1>
             <p className="mt-2 text-sm text-rose-400">{state.message}</p>
+            <button type="button" onClick={() => void load(password || undefined)}
+              className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+              Retry
+            </button>
           </div>
         )}
 
@@ -191,10 +206,37 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
               <h1 className="text-2xl font-bold">{state.data.project.name}</h1>
               <p className="mt-1 text-sm text-gray-400">
                 {state.data.timeline
-                  ? `Timeline v${state.data.timeline.version_number} · ${state.data.timeline.total_duration.toFixed(1)}s`
+                  ? `Timeline v${state.data.timeline.version_number} · ${(state.data.timeline.total_duration ?? 0).toFixed(1)}s`
                   : 'No timeline has been created for this project yet.'}
               </p>
             </header>
+
+            {state.data.video ? (
+              <section>
+                {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                <video
+                  ref={videoRef}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  src={apiAbsoluteUrl(state.data.video.stream_path)}
+                  className="w-full rounded-md bg-black"
+                  aria-label="Review video"
+                  onTimeUpdate={(e) =>
+                    setTimestamp(e.currentTarget.currentTime.toFixed(1))}
+                />
+                <p className="mt-1 text-xs text-gray-400">
+                  Video dekho, phir feedback/decision bhejo — timestamp
+                  video ke current time se bhar jayega.
+                </p>
+              </section>
+            ) : (
+              <p className="rounded-md border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-200">
+                Is project ka completed render abhi nahi hai — video
+                preview uplabdh nahi. Editor se export karne ko kaho,
+                phir ye link dobara kholo.
+              </p>
+            )}
 
             <section>
               <h2 className="text-base font-semibold">
@@ -210,10 +252,20 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
                       className="rounded-md border border-gray-800 bg-gray-900 p-3"
                     >
                       <p className="text-sm">{comment.text}</p>
-                      <p className="mt-1 text-xs text-gray-400">
-                        at {comment.timestamp_seconds.toFixed(1)}s · {comment.status} ·{' '}
+                      <button type="button" className="mt-1 text-left text-xs text-gray-400 underline-offset-2 hover:underline"
+                        onClick={() => {
+                          if (videoRef.current) {
+                            videoRef.current.currentTime = comment.timestamp_seconds ?? 0;
+                            void videoRef.current.play().catch(() => {});
+                          }
+                          setTimestamp(String(comment.timestamp_seconds ?? 0));
+                        }}>
+                        at {(comment.timestamp_seconds ?? 0).toFixed(1)}s · {{
+                          pending: 'Comment', approved: 'Approved',
+                          rejected: 'Rejected', needs_revision: 'Needs revision',
+                        }[comment.status] || comment.status} ·{' '}
                         {new Date(comment.created_at).toLocaleString()}
-                      </p>
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -227,15 +279,15 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
                 <p className="text-sm text-emerald-400">Feedback sent. Thank you.</p>
               )}
               <textarea
-                required
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
-                placeholder="Your feedback for the editor…"
+                placeholder="Your feedback for the editor… (Approve/Reject ke liye khaali bhi chalega)"
                 aria-label="Feedback"
                 rows={4}
                 maxLength={2000}
                 className="w-full rounded-md border border-gray-700 bg-gray-900 p-2 text-sm focus:border-blue-500 focus:outline-none"
               />
+              <p className="text-right text-xs text-gray-500">{feedback.length}/2000</p>
               <div className="flex flex-wrap gap-3">
                 <label className="text-sm text-gray-300">
                   Timestamp (seconds)
@@ -265,7 +317,7 @@ export default function ReviewPortalPage({ params }: { params: { token: string }
               </div>
               <button
                 type="submit"
-                disabled={submitting || !feedback.trim()}
+                disabled={submitting || (!feedback.trim() && decision === 'pending')}
                 className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 {submitting ? 'Sending…' : 'Send feedback'}

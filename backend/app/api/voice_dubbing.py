@@ -52,7 +52,8 @@ async def replace_audio(
         out = await svc.replace_audio(
             vpath, apath, body.output_path, body.keep_original_volume, body.new_audio_volume
         )
-        return {"output_path": out, "status": "done"}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"output_path": out, "status": "done"})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -71,7 +72,8 @@ async def extract_audio(
     svc = get_voice_dubbing_service()
     try:
         out = await svc.extract_audio(vpath, body.output_path)
-        return {"output_path": out, "status": "done"}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"output_path": out, "status": "done"})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -90,7 +92,8 @@ async def mute_video(
     svc = get_voice_dubbing_service()
     try:
         out = await svc.mute_video(vpath, body.output_path)
-        return {"output_path": out, "status": "done"}
+        from app.services.utility_download import with_download_url
+        return with_download_url({"output_path": out, "status": "done"})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

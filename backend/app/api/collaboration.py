@@ -76,7 +76,9 @@ class ReviewLinkCreate(BaseModel):
 
 
 class PublicReviewFeedbackIn(BaseModel):
-    text: str = Field(..., min_length=1, max_length=2000)
+    # Optional so a client can Approve/Reject without typing feedback;
+    # the endpoint still requires text OR a non-pending decision.
+    text: str = Field(default="", max_length=2000)
     timestamp_seconds: float = Field(0.0, ge=0.0)
     decision: Optional[ReviewStatus] = None
     password: Optional[str] = None
@@ -329,6 +331,29 @@ async def revoke_review_link(
     await db.commit()
 
 
+def _sign_review_video(link_id: str, job_id: str, expires: int) -> str:
+    import hashlib
+    import hmac as _hmac
+
+    from app.core.config import settings
+    msg = f"review-video:{link_id}:{job_id}:{expires}".encode()
+    return _hmac.new(settings.SECRET_KEY.encode(), msg, hashlib.sha256).hexdigest()
+
+
+async def _latest_completed_render(db: AsyncSession, project_id):
+    from app.models.rendering import RenderJob, RenderJobStatus
+    return (
+        await db.execute(
+            select(RenderJob)
+            .where(RenderJob.project_id == project_id,
+                   RenderJob.status == RenderJobStatus.COMPLETED,
+                   RenderJob.output_storage_key.isnot(None))
+            .order_by(RenderJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 @router.get("/review/{token}")
 async def get_public_review_portal(
     token: str,
@@ -347,7 +372,7 @@ async def get_public_review_portal(
         await db.execute(
             select(Timeline)
             .where(Timeline.project_id == project.id)
-            .order_by(Timeline.version_number.desc())
+            .order_by(Timeline.created_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -359,6 +384,25 @@ async def get_public_review_portal(
             .order_by(ReviewComment.timestamp.asc())
         )
     ).scalars().all()
+
+    # Signed stream of the latest completed render (issued only after
+    # the portal password check above; None = honest "no preview yet").
+    from app.core.config import settings as _settings
+    render_job = await _latest_completed_render(db, project.id)
+    video = None
+    if render_job is not None:
+        import time as _time
+        expires = int(_time.time()) + 3600
+        sig = _sign_review_video(str(link.id), str(render_job.id), expires)
+        video = {
+            "render_job_id": str(render_job.id),
+            "timeline_id": str(render_job.timeline_id) if render_job.timeline_id else None,
+            "duration_seconds": render_job.duration,
+            "stream_path": (
+                f"{_settings.API_V1_PREFIX}/collaboration/review/{link.id}/video"
+                f"?expires={expires}&sig={sig}"
+            ),
+        }
 
     return {
         "token": str(link.id),
@@ -374,6 +418,7 @@ async def get_public_review_portal(
         }
         if latest_tl
         else None,
+        "video": video,
         "comments": [
             {
                 "id": str(c.id),
@@ -395,10 +440,18 @@ async def submit_public_review_feedback(
     db: AsyncSession = Depends(get_db),
 ):
     link = await _validate_review_link(db, token, x_review_password or body.password)
+    text = (body.text or "").strip()
+    if not text and (body.decision is None or body.decision == ReviewStatus.PENDING):
+        raise HTTPException(
+            status_code=422,
+            detail="Feedback text or an approve/reject decision is required")
+    if not text:
+        text = {"approved": "Approved", "rejected": "Rejected",
+                "needs_revision": "Needs revision"}.get(body.decision.value, "Decision")
     comment = ReviewComment(
         project_id=link.project_id,
         user_id=None,
-        text=body.text,
+        text=text,
         timestamp=body.timestamp_seconds,
         status=body.decision or ReviewStatus.PENDING,
     )
@@ -413,6 +466,55 @@ async def submit_public_review_feedback(
         "status": comment.status.value,
         "created_at": comment.created_at.isoformat(),
     }
+
+
+@router.get("/review/{token}/video")
+async def stream_public_review_video(
+    token: str,
+    expires: int = Query(...),
+    sig: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stream the latest completed render to the review portal.
+
+    The signed URL is only issued by the (password-gated) portal GET;
+    here we re-check link validity (revoked/expired links stop working)
+    and the HMAC signature, so no password travels in the video URL.
+    """
+    import hmac as _hmac
+    import os
+    import time as _time
+
+    from fastapi.responses import FileResponse
+
+    if int(_time.time()) > expires:
+        raise HTTPException(status_code=403, detail="Review video link has expired")
+    # Link must still exist and be unexpired (password already checked
+    # when the signed URL was issued).
+    link_uuid = _parse_uuid(token, "review token")
+    link = (
+        await db.execute(select(ReviewLink).where(ReviewLink.id == link_uuid))
+    ).scalar_one_or_none()
+    if not link:
+        raise HTTPException(status_code=404, detail="Review link not found")
+    if link.expires_at is not None:
+        exp = link.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        if exp < datetime.now(UTC):
+            raise HTTPException(status_code=410, detail="Review link has expired")
+    render_job = await _latest_completed_render(db, link.project_id)
+    if render_job is None:
+        raise HTTPException(status_code=404, detail="No completed render for this project yet")
+    expected = _sign_review_video(str(link.id), str(render_job.id), expires)
+    if not _hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=403, detail="Invalid review video signature")
+    from app.services.storage import get_storage_service
+    file_path = get_storage_service().get_path(render_job.output_storage_key)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Render file not found on disk")
+    return FileResponse(file_path, media_type="video/mp4",
+                        headers={"Accept-Ranges": "bytes"})
 
 
 # ── Timeline Locks & Presence Cursors (Phase 30) ─────────────────────────────

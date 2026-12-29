@@ -7,6 +7,7 @@ import {
   FolderArchive, Loader2, RefreshCw, ShieldCheck, Wrench,
 } from 'lucide-react';
 import { adminOpsApi, errorMessage, isForbidden, nleAdvancedApi, privacyApi } from '@/lib/api';
+import { LogoutButton } from '@/components/LogoutButton';
 
 const SUPERUSER_REQUIRED_MSG =
   'Superuser access required: this Operations Console is restricted to superuser accounts. ' +
@@ -23,6 +24,8 @@ export default function AdminOperationsPage() {
   const [projects, setProjects] = useState<any[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [backups, setBackups] = useState<any[]>([]);
+  const [backupsError, setBackupsError] = useState('');
+  const [privacyError, setPrivacyError] = useState('');
   const [privacy, setPrivacy] = useState<any>(null);
   const [evalResult, setEvalResult] = useState<any>(null);
   const [queueInfo, setQueueInfo] = useState<any>(null);
@@ -40,8 +43,10 @@ export default function AdminOperationsPage() {
     try {
       const res = await adminOpsApi.listBackups(pid);
       setBackups(res?.backups || []);
-    } catch {
+      setBackupsError('');
+    } catch (err) {
       setBackups([]);
+      setBackupsError(describeAdminError(err, 'Backups load nahi hue'));
     }
   }, []);
 
@@ -68,11 +73,12 @@ export default function AdminOperationsPage() {
       if (m.status === 'fulfilled') setMetrics(m.value);
       if (c.status === 'fulfilled') setCaps(c.value);
       if (q.status === 'fulfilled') setQueueInfo(q.value);
-      if (pr.status === 'fulfilled') setPrivacy(pr.value);
+      if (pr.status === 'fulfilled') { setPrivacy(pr.value); setPrivacyError(''); }
+      else setPrivacyError(errorMessage(pr.reason, 'Privacy settings load nahi hui'));
       const list = p.status === 'fulfilled' ? p.value?.projects || [] : [];
       setProjects(list);
       const firstId = list[0]?.id || '';
-      setSelectedProjectId((cur) => cur || firstId);
+      setSelectedProjectId((cur) => (list.some((p: any) => p.id === cur) ? cur : firstId));
       if (forbidden) {
         setErrorMsg(SUPERUSER_REQUIRED_MSG);
       } else {
@@ -100,6 +106,7 @@ export default function AdminOperationsPage() {
   }, [selectedProjectId, loadBackups]);
 
   const handleRecover = async () => {
+    if (!window.confirm('Stalled jobs recover karein aur orphan temp files delete karein?')) return;
     setBusyAction('recover');
     setStatusMsg('');
     try {
@@ -134,6 +141,7 @@ export default function AdminOperationsPage() {
 
   const handleRestore = async (filename: string) => {
     if (!selectedProjectId) return;
+    if (!window.confirm(`${filename} se timelines restore karein? Current timelines ke saath naye versions judenge.`)) return;
     setBusyAction('restore');
     setStatusMsg('');
     try {
@@ -183,12 +191,16 @@ export default function AdminOperationsPage() {
         ai_training_opt_in: !privacy.ai_training_opt_in,
       });
       setPrivacy(updated);
+      setPrivacyError('');
+    } catch (err) {
+      setPrivacyError(errorMessage(err, 'Privacy setting save nahi hui'));
     } finally {
       setBusyAction('');
     }
   };
 
   const handleDownloadGdpr = async () => {
+    try {
     const data = await privacyApi.exportData();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -199,6 +211,9 @@ export default function AdminOperationsPage() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    } catch (err) {
+      setPrivacyError(errorMessage(err, 'GDPR export download nahi hua'));
+    }
   };
 
   return (
@@ -211,9 +226,10 @@ export default function AdminOperationsPage() {
           <div className="director-kicker">AI Video Director · Operations</div>
           <h1 className="mt-1 text-base font-semibold">System Monitoring, Backups &amp; Governance</h1>
         </div>
-        <button className="director-btn" onClick={() => void loadAll()} disabled={loading}>
+        <button className="director-btn" onClick={() => void loadAll()} disabled={loading} aria-label="Refresh admin data">
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
         </button>
+        <LogoutButton />
       </header>
 
       <main id="main-content" className="mx-auto max-w-6xl px-5 py-8 space-y-6">
@@ -232,8 +248,8 @@ export default function AdminOperationsPage() {
           <div className="director-panel p-4 rounded-xl border border-[#29313b]">
             <div className="text-xs director-muted">HTTP Requests (p95 ms)</div>
             <div className="mt-2 text-2xl font-semibold">
-              {metrics?.requests_total ?? 0}{' '}
-              <span className="text-xs director-muted">({metrics?.latency_ms?.p95 ?? 0}ms)</span>
+              {metrics?.requests_total ?? '—'}{' '}
+              <span className="text-xs director-muted">({metrics?.latency_ms?.p95 ?? '—'}ms)</span>
             </div>
           </div>
           <div className="director-panel p-4 rounded-xl border border-[#29313b]">
@@ -259,7 +275,7 @@ export default function AdminOperationsPage() {
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
               <span className="director-badge">
-                FFmpeg: {caps?.ffmpeg_available ? 'Ready' : 'Missing'}
+                FFmpeg: {caps == null ? '—' : caps.ffmpeg_available ? 'Ready' : 'Missing'}
               </span>
               {caps?.hardware_encoders &&
                 Object.entries(caps.hardware_encoders).map(([enc, ok]) => {
@@ -327,7 +343,7 @@ export default function AdminOperationsPage() {
                 <Cpu size={16} /> Isolated Celery Worker Queues
               </div>
               <span className="text-[11px] director-muted">
-                {queueInfo?.celery_enabled ? 'Celery Active' : 'Local Sync Fallback'}
+                {queueInfo == null ? '—' : queueInfo.celery_enabled ? 'Celery Active' : 'Local Sync Fallback'}
               </span>
             </div>
             <div className="space-y-1.5 text-xs">
@@ -383,6 +399,7 @@ export default function AdminOperationsPage() {
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
               >
+                {projects.length === 0 && <option value="">Koi project nahi / access nahi</option>}
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
@@ -396,7 +413,8 @@ export default function AdminOperationsPage() {
               </button>
             </div>
             <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
-              {backups.length === 0 && <div className="director-muted">No ZIP backups yet for selected project.</div>}
+              {backupsError && <div role="alert" className="text-rose-300">{backupsError}</div>}
+              {!backupsError && backups.length === 0 && <div className="director-muted">No ZIP backups yet for selected project.</div>}
               {backups.map((b) => (
                 <div key={b.filename} className="flex items-center justify-between bg-[#10151c] p-2 rounded">
                   <span className="truncate mr-2">{b.filename}</span>
@@ -416,6 +434,10 @@ export default function AdminOperationsPage() {
             <div className="flex items-center gap-2 font-semibold text-sm">
               <ShieldCheck size={16} /> Privacy &amp; GDPR Controls
             </div>
+            {privacyError && <p role="alert" className="text-xs text-rose-300">{privacyError}</p>}
+            {!privacy && !privacyError && !loading && (
+              <p className="text-xs director-muted">Privacy settings uplabdh nahi hain.</p>
+            )}
             {privacy && (
               <div className="space-y-3 text-xs">
                 <label className="director-check">
