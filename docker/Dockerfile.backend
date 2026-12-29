@@ -2,7 +2,9 @@
 # libpq-dev in the final image); runtime keeps only ffmpeg + curl +
 # postgresql-client-16 (pg_dump/psql matching pgvector/pgvector:pg16;
 # Debian bookworm's default client is 15 and pg_dump refuses a newer
-# server). Test deps are NOT installed (requirements-dev.txt is CI-only).
+# server; PGDG repo codename follows the base image -- python:3.11-slim
+# moved bookworm->trixie and a hardcoded bookworm-pgdg broke the build).
+# Test deps are NOT installed (requirements-dev.txt is CI-only).
 FROM python:3.11-slim AS builder
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
@@ -23,7 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
        | gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
-    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
        > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client-16 \
