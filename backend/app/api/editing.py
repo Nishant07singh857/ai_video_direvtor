@@ -901,7 +901,7 @@ async def execute_nl_command(
             )
         )
         if not proj_res.scalar_one_or_none():
-            raise HTTPException(status_code=403, detail="Not authorized to access this timeline")
+            raise HTTPException(status_code=404, detail="Timeline not found")
         if not target_timeline:
             target_timeline = timeline_record.timeline_json
     elif request.project_id:
@@ -912,7 +912,7 @@ async def execute_nl_command(
             )
         )
         if not proj_res.scalar_one_or_none():
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+            raise HTTPException(status_code=404, detail="Project not found")
 
     if not target_timeline:
         raise HTTPException(
@@ -982,7 +982,7 @@ async def execute_transcript_cut(
             )
         )
         if not proj_res.scalar_one_or_none():
-            raise HTTPException(status_code=403, detail="Not authorized to access this timeline")
+            raise HTTPException(status_code=404, detail="Timeline not found")
         if not target_timeline:
             target_timeline = timeline_record.timeline_json
 

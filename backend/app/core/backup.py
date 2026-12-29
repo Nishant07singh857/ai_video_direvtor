@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid as _uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,7 +66,17 @@ def _sha256_file(path: str) -> str:
 MAX_ZIP_ENTRIES = 10_000
 MAX_MANIFEST_BYTES = 10 * 1024 * 1024
 MAX_DUMP_BYTES = 256 * 1024 * 1024
-MAX_MEDIA_ENTRY_BYTES = 5 * 1024 * 1024 * 1024  # == default MAX_UPLOAD_SIZE
+# Follows the operator upload cap so raising MAX_UPLOAD_SIZE does not
+# make existing backups unrestorable (L-6); read dynamically below.
+def _max_media_entry_bytes() -> int:
+    # Module constant is the tighten-able cap (tests/operators); when it
+    # is at its default, follow the operator upload cap instead.
+    if MAX_MEDIA_ENTRY_BYTES < 5 * 1024 * 1024 * 1024:
+        return int(MAX_MEDIA_ENTRY_BYTES)
+    return max(int(settings.MAX_UPLOAD_SIZE), MAX_MEDIA_ENTRY_BYTES)
+
+
+MAX_MEDIA_ENTRY_BYTES = 5 * 1024 * 1024 * 1024  # floor; see _max_media_entry_bytes
 MAX_TOTAL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024 * 1024
 _ZIP_CHUNK_BYTES = 1024 * 1024
 
@@ -75,7 +86,7 @@ def _entry_cap(name: str, dump_name: str) -> int:
         return MAX_MANIFEST_BYTES
     if dump_name and name == dump_name:
         return MAX_DUMP_BYTES
-    return MAX_MEDIA_ENTRY_BYTES
+    return _max_media_entry_bytes()
 
 
 def _check_entry_name(name: str) -> None:
@@ -134,6 +145,21 @@ def _hash_entry_capped(zf: zipfile.ZipFile, name: str, cap: int) -> str:
                 )
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+# Scoped-dump restore denylist (S-2 defense-in-depth): account/global/
+# transient tables must never be insertable from an archive, even a
+# crafted one. Everything else is project-scoped by FK closure, and
+# owner-ish columns are rewritten to the restoring user below.
+_RESTORE_DENYLIST = {
+    "users", "user_preferences", "organizations", "organization_members",
+    "teams", "notifications", "idempotency_keys", "outbox_events",
+    "error_events", "ai_error_events", "model_registry", "render_presets",
+    "video_templates", "editor_decision_patterns", "content_calendar_entries",
+    "error_to_learning_pipeline", "project_collaborators", "review_links",
+    "project_locks", "collaborator_cursors",
+}
+_OWNER_COLUMNS = {"user_id", "owner_id", "created_by", "invited_by", "uploaded_by"}
 
 
 class DatabaseBackupManager:
@@ -331,99 +357,135 @@ class DatabaseBackupManager:
 
         storage = get_storage_service()
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        filename = f"project_{project.id}_{stamp}.zip"
+        # Unique suffix: second-resolution names overwrote each other.
+        filename = f"project_{project.id}_{stamp}_{_uuid.uuid4().hex[:8]}.zip"
         dest = (self.backup_dir / filename).resolve()
 
         scoped_rows = await self._collect_project_rows(db, project)
         dump_name = "project_scoped_dump.json"
         checksums: Dict[str, str] = {}
-        media_entries: List[Dict[str, Any]] = []
 
-        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            # Stream the JSON dump into the archive while hashing it;
-            # never materialise dump + every media file in RAM (audit #14).
-            dump_hash = hashlib.sha256()
-            with zf.open(dump_name, "w") as entry:
-                class _HashingWriter:
-                    def write(self, text: str) -> int:
-                        data = text.encode("utf-8")
-                        dump_hash.update(data)
-                        entry.write(data)
-                        return len(text)
-                json.dump(
-                    {"scope": "project", "project_id": str(project.id),
-                     "tables": scoped_rows},
-                    _HashingWriter(), indent=2, default=str)  # type: ignore[arg-type]
-            checksums[dump_name] = dump_hash.hexdigest()
-
-            for asset in assets:
-                src_path = storage.get_path(asset.storage_key)
-                if not src_path or not os.path.isfile(src_path):
-                    raise HTTPException(
-                        status_code=500,
-                        detail=f"Cannot create full backup: media file missing for asset {asset.id}",
-                    )
-                arc_name = f"media/{asset.storage_key}".replace("\\", "/")
-                digest = _sha256_file(src_path)
-                checksums[arc_name] = digest
-                zf.write(src_path, arc_name)  # streamed by zipfile
-                media_entries.append(
-                    {
-                        "id": str(asset.id),
-                        "original_filename": asset.original_filename,
-                        "storage_key": asset.storage_key,
-                        "archive_path": arc_name,
-                        "sha256": digest,
-                        "mime_type": asset.mime_type,
-                        "checksum": asset.checksum or digest,
-                        "media_type": asset.media_type.value if hasattr(asset.media_type, "value") else str(asset.media_type),
-                        "status": asset.status.value if hasattr(asset.status, "value") else str(asset.status),
-                        "duration": asset.duration,
-                        "width": asset.width,
-                        "height": asset.height,
-                        "file_size": os.path.getsize(src_path),
-                    }
+        # Resolve+validate every source BEFORE opening the archive, so a
+        # missing asset cannot leave a truncated zip behind (H-5).
+        sources: List[tuple[Any, str]] = []
+        for asset in assets:
+            src_path = storage.get_path(asset.storage_key)
+            if not src_path or not os.path.isfile(src_path):
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Cannot create full backup: media file missing for asset {asset.id}",
                 )
+            sources.append((asset, src_path))
 
-            manifest = {
-                "schema": "ai-video-director-backup-v3",
-                "dump_scope": "project",
-                "scoped_tables": {name: len(rows) for name, rows in scoped_rows.items()},
-                "created_at": datetime.now(UTC).isoformat(),
-                "db_dump_file": dump_name,
-                "checksums": checksums,
-                "project": {
-                    "id": str(project.id),
-                    "user_id": str(project.user_id),
-                    "name": project.name,
-                    "description": project.description,
-                    "platform": project.platform,
-                },
-                "timelines": [
-                    {
-                        "id": str(t.id),
-                        "version_number": t.version_number,
-                        "total_duration": float(t.total_duration or 0.0),
-                        "status": t.status.value if hasattr(t.status, "value") else str(t.status),
-                        "timeline_json": t.timeline_json,
+        def _write_archive() -> List[Dict[str, Any]]:
+            """Streamed zip write (runs in a thread: compression of a
+            multi-GB asset must not block the event loop or RAM)."""
+            entries: List[Dict[str, Any]] = []
+            tmp_dest = dest.with_name(f".{dest.name}.partial")
+            try:
+                with zipfile.ZipFile(tmp_dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    # Stream the JSON dump into the archive while hashing
+                    # it; never materialise it in RAM (audit #14).
+                    dump_hash = hashlib.sha256()
+                    with zf.open(dump_name, "w") as entry:
+                        class _HashingWriter:
+                            def write(self, text: str) -> int:
+                                data = text.encode("utf-8")
+                                dump_hash.update(data)
+                                entry.write(data)
+                                return len(text)
+                        json.dump(
+                            {"scope": "project", "project_id": str(project.id),
+                             "tables": scoped_rows},
+                            _HashingWriter(), indent=2, default=str)  # type: ignore[arg-type]
+                    checksums[dump_name] = dump_hash.hexdigest()
+                    for asset, src_path in sources:
+                        arc_name = f"media/{asset.storage_key}".replace("\\", "/")
+                        hasher = hashlib.sha256()
+                        size = 0
+                        with open(src_path, "rb") as src, zf.open(arc_name, "w") as out:
+                            while chunk := src.read(_ZIP_CHUNK_BYTES):
+                                hasher.update(chunk)
+                                size += len(chunk)
+                                out.write(chunk)
+                        digest = hasher.hexdigest()
+                        checksums[arc_name] = digest
+                        entries.append(
+                            {
+                                "id": str(asset.id),
+                                "original_filename": asset.original_filename,
+                                "storage_key": asset.storage_key,
+                                "archive_path": arc_name,
+                                "sha256": digest,
+                                "mime_type": asset.mime_type,
+                                "checksum": asset.checksum or digest,
+                                "media_type": asset.media_type.value if hasattr(asset.media_type, "value") else str(asset.media_type),
+                                "status": asset.status.value if hasattr(asset.status, "value") else str(asset.status),
+                                "duration": asset.duration,
+                                "width": asset.width,
+                                "height": asset.height,
+                                "file_size": size,
+                            }
+                        )
+                    manifest = {
+                        "schema": "ai-video-director-backup-v3",
+                        "dump_scope": "project",
+                        "scoped_tables": {name: len(rows) for name, rows in scoped_rows.items()},
+                        "created_at": datetime.now(UTC).isoformat(),
+                        "db_dump_file": dump_name,
+                        "checksums": checksums,
+                        "project": {
+                            "id": str(project.id),
+                            "user_id": str(project.user_id),
+                            "name": project.name,
+                            "description": project.description,
+                            "platform": project.platform,
+                        },
+                        "timelines": [
+                            {
+                                "id": str(tl.id),
+                                "version_number": tl.version_number,
+                                "total_duration": float(tl.total_duration or 0.0),
+                                "status": tl.status.value if hasattr(tl.status, "value") else str(tl.status),
+                                "timeline_json": tl.timeline_json,
+                            }
+                            for tl in timelines
+                        ],
+                        "media_assets": entries,
                     }
-                    for t in timelines
-                ],
-                "media_assets": media_entries,
-            }
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2, default=str))
+                    zf.writestr("manifest.json", json.dumps(manifest, indent=2, default=str))
+                os.replace(tmp_dest, dest)  # atomic publish
+            except BaseException:
+                tmp_dest.unlink(missing_ok=True)
+                raise
+            return entries
 
+        import asyncio
+
+        media_entries = await asyncio.to_thread(_write_archive)
+        self._prune_old_backups(project.id)
         return {
             "filename": filename,
-            "path": str(dest),
+            # No absolute server path in the API response (M-6).
             "size_bytes": dest.stat().st_size,
             "db_dump_file": dump_name,
             "dump_scope": "project",
             "scoped_rows_backed_up": sum(len(r) for r in scoped_rows.values()),
             "timelines_backed_up": len(timelines),
             "media_assets_backed_up": len(media_entries),
-            "created_at": manifest["created_at"],
+            "created_at": datetime.now(UTC).isoformat(),
         }
+
+    def _prune_old_backups(self, project_id: UUID) -> None:
+        """Retention: keep newest BACKUP_RETENTION_PER_PROJECT archives."""
+        keep = max(1, int(settings.BACKUP_RETENTION_PER_PROJECT))
+        archives = sorted(
+            self.backup_dir.glob(f"project_{project_id}_*.zip"),
+            key=lambda pth: pth.stat().st_mtime,
+            reverse=True,
+        )
+        for stale in archives[keep:]:
+            stale.unlink(missing_ok=True)
 
     def list_backups(self, project_id: UUID | None = None) -> List[Dict[str, Any]]:
         bdir = self.backup_dir
@@ -623,6 +685,7 @@ class DatabaseBackupManager:
 
         storage = get_storage_service()
         restored_media = 0
+        staged: List[tuple[str, str]] = []  # (staged_key, final_key)
         with zipfile.ZipFile(archive_path, "r") as zf:
             for item in media_items:
                 asset_uuid = UUID(str(item["id"]))
@@ -642,15 +705,20 @@ class DatabaseBackupManager:
                     with zf.open(item["archive_path"], "r") as fh:
                         while chunk := fh.read(_ZIP_CHUNK_BYTES):
                             media_size += len(chunk)
-                            if media_size > MAX_MEDIA_ENTRY_BYTES:
+                            if media_size > _max_media_entry_bytes():
                                 raise HTTPException(
                                     status_code=400,
                                     detail="Backup media entry exceeds size limit "
-                                           f"({MAX_MEDIA_ENTRY_BYTES} bytes)",
+                                           f"({_max_media_entry_bytes()} bytes)",
                                 )
                             spool.write(chunk)
                     spool.seek(0)
-                    storage.save(item["storage_key"], cast(BinaryIO, spool))
+                    # Stage beside the final key; swap only after the DB
+                    # commit succeeds, so a failed restore cannot clobber
+                    # current media bytes (M-3).
+                    staged_key = f"{item['storage_key']}.restore-{_uuid.uuid4().hex[:8]}"
+                    storage.save(staged_key, cast(BinaryIO, spool))
+                    staged.append((staged_key, item["storage_key"]))
                 if existing_asset is None:
                     db.add(
                         MediaAsset(
@@ -724,7 +792,7 @@ class DatabaseBackupManager:
             from app.core.database import Base
             import app.models  # noqa: F401
 
-            handled = {"projects", "media_assets", "timelines"}
+            handled = {"projects", "media_assets", "timelines"} | _RESTORE_DENYLIST
             for table in Base.metadata.sorted_tables:
                 if table.name in handled:
                     continue
@@ -736,6 +804,9 @@ class DatabaseBackupManager:
                     }
                     if "project_id" in values and values["project_id"] is not None:
                         values["project_id"] = project.id
+                    for owner_col in _OWNER_COLUMNS & values.keys():
+                        if values[owner_col] is not None:
+                            values[owner_col] = user_id
                     pk_cols = list(table.primary_key.columns)
                     if pk_cols:
                         cond = [c == values.get(c.name) for c in pk_cols]
@@ -761,7 +832,20 @@ class DatabaseBackupManager:
                 "(would clobber other projects); manifest restore only"
             )
 
-        await db.commit()
+        try:
+            await db.commit()
+        except Exception:
+            for staged_key, _final in staged:
+                try:
+                    storage.delete(staged_key)
+                except Exception:
+                    pass
+            raise
+        for staged_key, final_key in staged:
+            staged_path = Path(storage.get_path(staged_key))
+            final_path = Path(storage.get_path(final_key))
+            final_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged_path, final_path)
         return {
             "status": "restored",
             "project_id": str(project.id),

@@ -96,6 +96,12 @@ async def seed_demo_project(
     force: bool = False,
 ) -> dict[str, Any]:
     """Create (or return) the demo user/project/timeline.  See module doc."""
+    if settings.ENVIRONMENT.strip().lower() in {"staging", "production", "prod"} \
+            and not (password or os.getenv("DEMO_USER_PASSWORD")):
+        raise DemoSeedError(
+            "demo seed in staging/production requires an explicit "
+            "DEMO_USER_PASSWORD/--password; the built-in default is refused"
+        )
     storage = get_storage_service()
     if not isinstance(storage, LocalStorageService):
         raise DemoSeedError(

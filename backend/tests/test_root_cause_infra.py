@@ -161,12 +161,12 @@ def test_dead_deps_and_files_gone():
 
 def test_doc_counts_match_code():
     readme = (ROOT / "README.md").read_text()
-    assert "51 API modules; 337 routes" in readme
+    assert "51 API modules; 343 routes" in readme
     assert "59 SQLAlchemy ORM tables" in readme
-    assert "16 explicit-DDL" in readme
+    assert "17 explicit-DDL" in readme
     assert "cp backend/.env.example backend/.env" in readme
     api = (ROOT / "docs/API.md").read_text()
     assert "196" in api and "98 categories" in api
     arch = (ROOT / "docs/ARCHITECTURE.md").read_text()
-    assert "59 SQLAlchemy tables" in arch and "16 explicit-DDL" in arch
+    assert "59 SQLAlchemy tables" in arch and "17 explicit-DDL" in arch
     assert "graphify-out" not in (ROOT / "CLAUDE.md").read_text().split("NO graphify")[0]

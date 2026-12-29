@@ -444,7 +444,7 @@ class CatalogApplyRequest(BaseModel):
 @router.get("/catalog", status_code=status.HTTP_200_OK)
 async def list_catalog(
     q: str = "", category: str = "", group: str = "", section: str = "",
-    aspect_ratio: str = "", limit: int = 60, offset: int = 0,
+    aspect_ratio: str = "", limit: int = Query(60, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
     current_user: User = Depends(get_current_user),
 ) -> Dict[str, Any]:
     from app.services.template_catalog_service import search_catalog

@@ -105,7 +105,7 @@ FastAPI application assembled in `backend/app/main.py`:
   (EDL/FCPXML/XMEML/OTIO), AI director/critic, perception, transcription,
   storage abstraction (`services/storage/`), autosave, privacy/GDPR export.
 - `app/workers/` — Celery app + task definitions (see §2.4).
-- `backend/alembic/` — 16 explicit-DDL revisions covering all 59 tables,
+- `backend/alembic/` — 17 explicit-DDL revisions covering all 59 tables,
   including `e1a2b3c4d5f6` which creates the pgvector `vector` extension.
   Migrations are the schema source of truth in production; the API container
   runs `alembic upgrade head` before starting uvicorn.

@@ -67,8 +67,21 @@ class Settings(BaseSettings):
     # Security - no hardcoded default key
     SECRET_KEY: str = ""
     ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=1, le=60 * 24 * 30)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=5, le=1440)
     CSRF_ENABLED: bool = True
+    # Only behind a proxy that strips/overwrites X-Forwarded-For: rate
+    # limiting then keys on the real client IP instead of one shared
+    # proxy bucket for everyone (L-5). Never enable when directly exposed.
+    TRUST_PROXY: bool = False
+    # Password-reset tokens are HMAC-signed, short-lived, single-purpose;
+    # delivery is via operator-configured mail/webhook -- see auth API.
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=5, le=240)
+    # Chunked-upload sessions idle longer than this are swept (M-5).
+    CHUNKED_UPLOAD_TTL_HOURS: int = Field(default=24, ge=1, le=720)
+    # Backups kept per project; older archives pruned on create (H-5).
+    BACKUP_RETENTION_PER_PROJECT: int = Field(default=10, ge=1, le=1000)
+    # Global JSON/non-upload body cap enforced by middleware (H-4).
+    MAX_JSON_BODY_BYTES: int = Field(default=10 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
 
     # CORS
     BACKEND_CORS_ORIGINS: str | list[str] = "http://localhost:3000"
@@ -82,7 +95,7 @@ class Settings(BaseSettings):
     FFPROBE_PATH: Optional[str] = None
 
     # Upload limits
-    MAX_UPLOAD_SIZE: int = Field(default=5 * 1024 * 1024 * 1024, ge=1, le=64 * 1024**3)  # 5 GiB
+    MAX_UPLOAD_SIZE: int = Field(default=5 * 1024 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024 * 1024)  # 5 GB
 
     # Storage (for Phase 2+)
     STORAGE_PROVIDER: Literal["local", "s3"] = "local"
@@ -96,7 +109,7 @@ class Settings(BaseSettings):
     LLM_API_URL: Optional[str] = None
     LLM_API_KEY: Optional[str] = None
     LLM_MODEL: str = ""
-    LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0, le=3600)
+    LLM_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0, le=600)
     LLM_ENABLED: bool = False
     # Optional Hugging Face model route for the LLM planner (e.g. the
     # fine-tuned GGUF Julmi45/AIVideoDirector-Model).  Opt-in only: set
@@ -109,7 +122,7 @@ class Settings(BaseSettings):
     # Speech-to-text is opt-in: enabling downloads the faster-whisper model
     # on first use into the HF cache. Never implicit.
     TRANSCRIPTION_ENABLED: bool = False
-    TRANSCRIPTION_TIMEOUT_SECONDS: float = Field(default=600.0, gt=0, le=86400)
+    TRANSCRIPTION_TIMEOUT_SECONDS: float = Field(default=600.0, gt=0, le=7200)
     # Model size: tiny/base Hindi is poor (live evidence 2026-12-23: tiny
     # garbled romanized, base right words in Urdu script).  "small"
     # (~244MB) is the Hindi-usable default; "medium" is better still on a
@@ -142,7 +155,7 @@ class Settings(BaseSettings):
     PERCEPTION_OCR_ENGINE: Literal["paddleocr", "easyocr", "tesseract"] = "tesseract"
     PERCEPTION_SAMPLE_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=3600)
     PERCEPTION_CONFIDENCE_THRESHOLD: float = Field(default=0.25, ge=0.0, le=1.0)
-    PERCEPTION_MAX_FRAMES: int = Field(default=900, ge=1, le=100000)
+    PERCEPTION_MAX_FRAMES: int = Field(default=900, ge=1, le=10000)
     # Custom class label mapping for generic COCO detections, e.g.
     # PERCEPTION_LABEL_MAP="teddy bear=Monto,person=Anchor".  This is a
     # user-declared rename, NOT custom training: every "teddy bear" box
@@ -160,7 +173,10 @@ class Settings(BaseSettings):
     BLENDER_PATH: Optional[str] = None
 
     # Queue/render behaviour.
-    RENDER_SYNC_FALLBACK: bool = True
+    # Safe default OFF: a deploy that forgets Celery must fail renders
+    # honestly, not run FFmpeg inside the API process. Local dev opts in
+    # via RENDER_SYNC_FALLBACK=true (backend/.env.example does).
+    RENDER_SYNC_FALLBACK: bool = False
     CELERY_ENABLED: bool = False
 
     # Load-hardening caps (formerly ad-hoc os.getenv reads scattered across
@@ -309,9 +325,24 @@ class Settings(BaseSettings):
                 "that prefix, any other value would break signed URLs "
                 "without moving routes"
             )
+        # S3 fail-fast (H-3): most of the product addresses media by local
+        # filesystem path (39 get_path call sites: stream/proxy/thumbnail/
+        # render/backup). Accepting STORAGE_PROVIDER=s3 booted fine and
+        # then 500'd per-request. Refuse at startup, honestly, until S3
+        # is implemented end-to-end (presigned stream + temp-download for
+        # FFmpeg); setting S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY does not
+        # enable it. The S3StorageService class stays for that future work.
+        if self.STORAGE_PROVIDER == "s3":
+            raise ValueError(
+                "STORAGE_PROVIDER=s3 is not supported yet: media streaming, "
+                "proxies, rendering and backup require local filesystem "
+                "paths (S3_BUCKET alone cannot serve them). Use "
+                "STORAGE_PROVIDER=local (shared volume in multi-container "
+                "deploys) until S3 support lands."
+            )
         # Staging is internet-facing like production: same guard set
         # (placeholder/short secret, DEBUG, wildcard CORS, SQLite,
-        # default DB creds, s3/celery cross-field) -- audit #6.
+        # default DB creds, celery cross-field) -- audit #6 + M-7.
         if environment in {"production", "prod", "staging"}:
             if len(self.SECRET_KEY) < 32:
                 raise ValueError("SECRET_KEY must be a random value of at least 32 characters in staging/production")
@@ -342,13 +373,11 @@ class Settings(BaseSettings):
             if "sqlite" in self.DATABASE_URL.lower():
                 raise ValueError("SQLite is not allowed in staging/production; configure PostgreSQL DATABASE_URL")
             if "postgres:postgres@" in self.DATABASE_URL or "postgres:postgres@" in self.DATABASE_URL_SYNC:
-                raise ValueError("DATABASE_URL must not use default postgres:postgres credentials in staging/production")
-            if self.STORAGE_PROVIDER == "s3" and not (
-                self.S3_BUCKET and self.S3_ACCESS_KEY and self.S3_SECRET_KEY
-            ):
+                raise ValueError("DATABASE_URL must not use default postgres:postgres credentials")
+            if environment in {"production", "prod"} and self.RENDER_SYNC_FALLBACK:
                 raise ValueError(
-                    "STORAGE_PROVIDER=s3 requires S3_BUCKET, S3_ACCESS_KEY "
-                    "and S3_SECRET_KEY (no hardcoded bucket fallback)"
+                    "RENDER_SYNC_FALLBACK must be false in production; "
+                    "renders belong on Celery workers, not in the API process"
                 )
             if not self.CELERY_ENABLED and self.RENDER_SYNC_FALLBACK:
                 raise ValueError(
@@ -356,6 +385,13 @@ class Settings(BaseSettings):
                     "not allowed in staging/production: renders would run "
                     "inside the API process; enable Celery workers"
                 )
+            if environment in {"production", "prod"}:
+                _redis_authority = str(self.REDIS_URL).split("://", 1)[-1]
+                if "@" not in _redis_authority:
+                    raise ValueError(
+                        "REDIS_URL must include a password in production "
+                        "(redis://:password@host:6379/0)"
+                    )
 
     def validate_production_config(self) -> dict[str, object]:
         """Audit runtime settings against production deployment safety rules."""

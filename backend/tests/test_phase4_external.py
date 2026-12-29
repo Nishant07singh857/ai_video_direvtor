@@ -384,7 +384,6 @@ def test_s3_presigned_url_is_real_local_signing(s3_service):
 def test_storage_factory_honours_provider_env(monkeypatch):
     pytest.importorskip("boto3")
     from app.services import storage
-    from app.services.storage.s3_storage import S3StorageService
 
     monkeypatch.setattr(storage, "_storage_manager", None)
     monkeypatch.setattr(settings, "STORAGE_PROVIDER", "local")
@@ -394,8 +393,11 @@ def test_storage_factory_honours_provider_env(monkeypatch):
     monkeypatch.setattr(settings, "S3_BUCKET", "phase4-test-bucket")
     monkeypatch.setattr(settings, "S3_ACCESS_KEY", "test-access-key")
     monkeypatch.setattr(settings, "S3_SECRET_KEY", "test-secret-key")
-    # Constructing the S3 client performs no network I/O; first use would.
-    assert isinstance(storage.get_storage_service(), S3StorageService)
+    # S3 is not supported end-to-end (get_path call sites): the factory
+    # fails fast instead of returning a backend that 500s per request,
+    # even with bucket/keys configured.
+    with pytest.raises(RuntimeError, match="not supported"):
+        storage.get_storage_service()
 
 
 # ---------------------------------------------------------------------------

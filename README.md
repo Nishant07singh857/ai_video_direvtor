@@ -30,14 +30,14 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (51 API modules; 337 routes, CI-asserted EXPECTED_ROUTE_COUNT 2026-12-29)
+├── backend/                  # FastAPI application (51 API modules; 343 routes, CI-asserted EXPECTED_ROUTE_COUNT 2026-12-29)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
 │   │   ├── models/           # 59 SQLAlchemy ORM tables
 │   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
 │   │   └── workers/          # Celery task definitions & separated queues
-│   ├── alembic/              # 16 explicit-DDL (frozen) Alembic revisions covering all 59 ORM tables
+│   ├── alembic/              # 17 explicit-DDL (frozen) Alembic revisions covering all 59 ORM tables
 │   └── tests/                # Pytest backend & FFmpeg E2E test suites
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/

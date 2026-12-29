@@ -171,8 +171,12 @@ async def test_catalog_api_and_apply(client, auth_headers, db_session, test_proj
 async def test_every_catalog_template_structure_valid():
     for tpl in build_catalog():
         assert tpl["duration_seconds"] > 0
-        total = sum(s["duration"] for s in tpl["slots"])
+        # Advertised = final: slot sum minus transition overlap.
+        total = sum(s["duration"] for s in tpl["slots"]) - sum(
+            s["transition"]["duration"] for s in tpl["slots"])
         assert abs(total - tpl["duration_seconds"]) < 0.01, tpl["slug"]
+        assert abs(tpl["final_duration_seconds"]
+                   - tpl["duration_seconds"]) < 0.01, tpl["slug"]
         for slot in tpl["slots"]:
             assert slot["duration"] > 0
             assert slot["text_placeholder"]

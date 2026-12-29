@@ -359,7 +359,7 @@ async def test_p2_multicam_real_fft_audio_sync_and_color_wheels_render(
 
 def test_p2_single_source_presets_and_ffmpeg_filter_escaping():
     assert get_ffmpeg_args_for_preset("youtube_1080p") == batch_args_getter("youtube_1080p")
-    assert f"scale={EXPORT_PRESETS['youtube_1080p']['width']}:{EXPORT_PRESETS['youtube_1080p']['height']}" in get_ffmpeg_args_for_preset("youtube_1080p")
+    assert f"scale={EXPORT_PRESETS['youtube_1080p']['width']}:{EXPORT_PRESETS['youtube_1080p']['height']}" in " ".join(get_ffmpeg_args_for_preset("youtube_1080p"))
     cmd = build_export_ffmpeg_cmd(
         "in.mp4",
         "out.mp4",

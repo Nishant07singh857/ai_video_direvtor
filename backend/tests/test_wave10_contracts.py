@@ -157,9 +157,16 @@ async def test_billing_usage_plans_and_subscribe(client, auth_headers, test_medi
     assert plans.status_code == 200, plans.text
     assert len(plans.json()["plans"]) >= 3
 
+    # Paid plan is NOT a free self-upgrade (no payment provider): 501,
+    # and the active plan must remain self-hosted.
     sub = await client.post("/api/v1/billing/subscribe", json={"plan": "pro"}, headers=auth_headers)
-    assert sub.status_code == 200, sub.text
-    assert sub.json()["plan"] == "pro"
+    assert sub.status_code == 501, sub.text
+    plan_after = await client.get("/api/v1/billing/plan", headers=auth_headers)
+    assert plan_after.json()["plan"] == "self-hosted"
+    free = await client.post(
+        "/api/v1/billing/subscribe", json={"plan": "self-hosted"}, headers=auth_headers)
+    assert free.status_code == 200, free.text
+    assert free.json()["plan"] == "self-hosted"
 
 
 async def test_social_ai_and_broll_contracts(client, auth_headers):

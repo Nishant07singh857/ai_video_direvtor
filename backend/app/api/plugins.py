@@ -56,8 +56,9 @@ async def disable_plugin(plugin_name: str, current_user: User = Depends(require_
         return {"status": "disabled", "plugin": plugin_name}
     raise HTTPException(status_code=404, detail=f"Plugin '{plugin_name}' not found")
 
+# Hook execution runs loaded plugin code: superuser-only, like load/unload.
 @router.post('/hook/{hook_name}')
-async def execute_hook(hook_name: str, current_user: User = Depends(get_current_user)):
+async def execute_hook(hook_name: str, current_user: User = Depends(require_superuser)):
     mgr = get_plugin_manager()
     try:
         results = mgr.execute_hook(hook_name)

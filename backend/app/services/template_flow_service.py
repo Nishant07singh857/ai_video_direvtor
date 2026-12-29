@@ -143,15 +143,31 @@ async def _get_project_assets(
 
 def _slots_of(template: VideoTemplate) -> list[dict[str, Any]]:
     slots = [dict(s) for s in (template.media_slots or []) if isinstance(s, dict)]
-    slots.sort(key=lambda s: s.get("slot_index", 0))
     if not slots:
         raise TemplateFlowError(422, "Template has no media slots")
+    seen: set[int] = set()
     for i, slot in enumerate(slots):
         slot.setdefault("slot_index", i)
-        if not slot.get("duration") or float(slot["duration"]) <= 0:
+        try:
+            idx = int(slot["slot_index"])
+        except (TypeError, ValueError):
             raise TemplateFlowError(
-                422, f"Template slot {slot['slot_index']} has no real duration"
-            )
+                422, f"Template slot_index {slot['slot_index']!r} is not an integer")
+        if idx in seen:
+            raise TemplateFlowError(422, f"Duplicate template slot_index {idx}")
+        seen.add(idx)
+        slot["slot_index"] = idx
+        # Non-numeric duration used to 500, NaN slipped through (P2-10).
+        try:
+            dur = float(slot.get("duration"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise TemplateFlowError(
+                422, f"Template slot {idx} duration is not a number")
+        if not math.isfinite(dur) or dur <= 0:
+            raise TemplateFlowError(
+                422, f"Template slot {idx} has no real duration")
+        slot["duration"] = dur
+    slots.sort(key=lambda s: s["slot_index"])
     return slots
 
 
@@ -317,9 +333,12 @@ async def extract_template_from_video(
             e for e in overlapping
             if e.kind == "ocr_text" and e.text and e.text.strip()
         ]
-        # Longest OCR snippet wins (titles beat watermarks); confidence breaks ties.
-        ocr.sort(key=lambda e: (len((e.text or "").strip()), float(e.confidence or 0.0)),
-                 reverse=True)
+        # Confidence-weighted length: a long low-confidence watermark /
+        # gibberish must not beat a short confident title (P3-12).
+        ocr.sort(key=lambda e: (
+            float(e.confidence or 0.0)
+            * min(len((e.text or "").strip()), 40) ** 0.5,
+            len((e.text or "").strip())), reverse=True)
         text_placeholder = (ocr[0].text or "").strip() if ocr else None
         salience.append(sum(label_weights.values()) + (0.5 if ocr else 0.0))
         slot_extras.append({
@@ -717,7 +736,17 @@ async def generate_timeline_from_template(
                     [item["duration"] for item in plan],
                     beat_info["beats"])
                 for item, new_dur in zip(plan, snapped):
-                    item["duration"] = new_dur
+                    # Snap ke baad duration asset se bada na ho (P2-10).
+                    asset = item["asset"]
+                    if asset.media_type == MediaType.VIDEO and asset.duration \
+                            and new_dur > float(asset.duration):
+                        warnings.append(
+                            f"slot {item['slot']['slot_index']}: beat snap "
+                            f"{new_dur:.2f}s asset duration "
+                            f"{float(asset.duration):.2f}s se bada tha, "
+                            "clamp kiya")
+                        new_dur = float(asset.duration)
+                    item["duration"] = max(0.05, new_dur)
                 beat_info["snap_report"] = report
                 n_snap = sum(1 for r in report if r["snapped"])
                 warnings.append(
@@ -727,39 +756,53 @@ async def generate_timeline_from_template(
                 warnings.append(
                     "beat detection: " + str(beat_info.get("reason")))
 
-    # Transitions between adjacent slots.  The compiler's xfade chain needs
-    # a real transition on every adjacent pair or none at all (a "none" in
-    # the middle desyncs its label chain), so mixed none/fade is coerced.
+    # Transitions between adjacent slots.  "none" is an explicit
+    # hard cut; the compiler chain handles mixed hard-cut/fade.
     transitions: list[Optional[dict[str, Any]]] = []
+    _KNOWN_TRANSITIONS = {
+        "fade", "dissolve", "wipe_left", "wipe_right", "slide_left",
+        "slide_right", "wipeleft", "wiperight", "slideleft", "slideright",
+        "cube_flip", "cubeflip", "page_turn", "pageturn",
+        "perspective_zoom", "zoom_in", "zoomin", "circle_open",
+        "hard_cut", "cut", "radial", "none"}
     for i in range(len(plan) - 1):
         raw = plan[i]["slot"].get("transition") or global_transition
         if isinstance(raw, str):
             raw = {"type": raw, "duration": 0.5}
+        if not isinstance(raw, dict):
+            raw = dict(_DEFAULT_TRANSITION)
         ttype = str(raw.get("type") or raw.get("transition_type") or "fade").lower()
-        if ttype == "none":
-            transitions.append(None)
+        if ttype not in _KNOWN_TRANSITIONS:
+            warnings.append(
+                f"unknown transition {ttype!r} slot {i} par fade kar diya")
+            ttype = "fade"
+        if ttype in ("none", "hard_cut", "cut"):
+            # Compiler mixed none+fade ko 1-frame hard cut se chalata
+            # hai; pehle ye fade me coerce hokar timing badal deta tha.
+            transitions.append({"type": "hard_cut", "duration": 0.0})
         else:
-            tdur = float(raw.get("duration") or raw.get("duration_seconds") or 0.5)  # type: ignore[arg-type]
-            tdur = min(tdur, 0.45 * min(plan[i]["duration"], plan[i + 1]["duration"]))
-            transitions.append({"type": ttype, "duration": round(max(tdur, 0.05), 3)})
-    if transitions and any(t is None for t in transitions) and any(
-        t is not None for t in transitions
-    ):
-        warnings.append(
-            "mixed none/fade transitions coerced to fade: the compiler's "
-            "xfade chain requires a transition on every adjacent pair"
-        )
-        transitions = [t or {"type": "fade", "duration": 0.3} for t in transitions]
-    if transitions and all(t is None for t in transitions):
-        transitions = [None] * len(transitions)
+            try:
+                tdur = float(raw.get("duration")
+                             or raw.get("duration_seconds") or 0.5)
+            except (TypeError, ValueError):
+                raise TemplateFlowError(
+                    422, f"Slot {i} transition duration is not a number")
+            if not math.isfinite(tdur) or tdur <= 0:
+                raise TemplateFlowError(
+                    422, f"Slot {i} transition duration must be positive")
+            tdur = min(tdur, 0.45 * min(plan[i]["duration"],
+                                        plan[i + 1]["duration"]))
+            transitions.append({"type": ttype,
+                                "duration": round(max(tdur, 0.05), 3)})
     if beat_info and beat_info.get("beats"):
         # A crossfade straddling the beat blurs the cut the beat sync
         # just placed; beat-synced templates cut hard on the beat.
-        if any(t is not None for t in transitions):
+        if any(t and t["type"] != "hard_cut" for t in transitions):
             warnings.append(
                 "beat sync ke liye transitions hard cut kar diye "
                 "(xfade beat ko dhundla kar deta)")
-        transitions = [None] * len(transitions)
+        transitions = [{"type": "hard_cut", "duration": 0.0}
+                       for _ in transitions]
 
     clips: list[dict[str, Any]] = []
     graphics_layers: list[dict[str, Any]] = []
@@ -787,8 +830,32 @@ async def generate_timeline_from_template(
             props["effects"] = effects
         if slot.get("punch_in") and asset.media_type == MediaType.VIDEO:
             props["punch_in"] = slot["punch_in"]
-        if slot.get("speed_ramp") and not asset.audio_codec:
-            props["speed_ramp"] = slot["speed_ramp"]
+        source_dur = dur
+        if slot.get("speed_ramp") and not asset.audio_codec \
+                and asset.media_type == MediaType.VIDEO:
+            # Ramp output == slot duration ke liye source span shrink
+            # karo (auto-editor jaisa); warna ramp ka end trim ho
+            # jata tha (audit P2-10).
+            ramp = slot["speed_ramp"]
+            try:
+                factor = sum(
+                    f / v for f, v in zip(
+                        ramp["segments"],
+                        (ramp["start"], ramp["mid"], ramp["end"])))
+                need = dur / factor
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                need = None
+                warnings.append(f"slot {idx}: speed_ramp invalid, skip kiya")
+            if need is not None:
+                avail = float(asset.duration) if asset.duration else need
+                if avail >= need:
+                    source_dur = need
+                    props["speed_ramp"] = ramp
+                else:
+                    warnings.append(
+                        f"slot {idx}: speed ramp ke liye {need:.2f}s "
+                        f"source chahiye par asset {avail:.2f}s hai; "
+                        "ramp skip kiya")
         if slot.get("genre"):
             props["genre"] = slot["genre"]
         if asset.media_type == MediaType.IMAGE and slot.get("nested_zoom"):
@@ -805,7 +872,11 @@ async def generate_timeline_from_template(
             warnings.append(
                 f"slot {idx}: nested zoom sirf photo par hota hai; "
                 "video par normal clip lagega")
-        if i < len(transitions) and transitions[i] is not None:
+        # All-hard-cut timelines carry no transition prop (overlay
+        # path); mixed timelines carry explicit hard_cut so the
+        # compiler chain includes every clip.
+        if i < len(transitions) and transitions[i] is not None and any(
+                t and t["type"] != "hard_cut" for t in transitions):
             props["transition"] = transitions[i]
 
         text = text_map.get(idx)
@@ -813,9 +884,15 @@ async def generate_timeline_from_template(
             text = slot.get("text_placeholder")
         if text:
             props["text_overlay"] = {"text": text, "slot_index": idx}
-            tp = slot.get("text_plan") or rb.text_plan(
+            # Slot text_plan placeholder ke liye bana tha; user ke
+            # asal text par recompute karo (audit P2-8).
+            tp = rb.text_plan(
                 text, genre=slot.get("genre") or "general",
                 role=slot.get("role") or "scene")
+            if tp.get("truncated"):
+                warnings.append(
+                    f"slot {idx}: text lamba hai, poora rakha "
+                    "(compiler wrap karega, kata nahi)")
             # Exact segment-boundary sync: the visible segment ends
             # where the next clip starts (cursor + dur - overlap),
             # NOT at cursor + dur -- the old duration ran the slot
@@ -855,8 +932,8 @@ async def generate_timeline_from_template(
                 "storage_key": asset.storage_key,
             },
             "source_start": 0.0,
-            "source_end": round(dur, 3),
-            "source_duration": round(dur, 3),
+            "source_end": round(source_dur, 3),
+            "source_duration": round(source_dur, 3),
             "timeline_start": round(cursor, 3),
             "timeline_duration": round(dur, 3),
             "timeline_end": round(cursor + dur, 3),
@@ -871,9 +948,29 @@ async def generate_timeline_from_template(
     source = global_effects.get("source") or {}
     width = source.get("width") or (slots[0].get("width") if slots else None)
     height = source.get("height") or (slots[0].get("height") if slots else None)
+    _ASPECT_SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080),
+                     "1:1": (1080, 1080), "4:5": (1080, 1350),
+                     "4:3": (1440, 1080), "3:4": (1080, 1440)}
+    slot_aspect = str(slots[0].get("aspect_ratio") or "") if slots else ""
     if not width or not height:
-        ar = _parse_aspect(slots[0].get("aspect_ratio")) if slots else None
-        width, height = (1080, 1920) if (ar and ar < 1) else (1920, 1080)
+        # Exact aspect map: 1:1 ko 1920x1080 aur 4:5 ko 1080x1920
+        # milta tha pehle (audit P2-10).
+        if slot_aspect in _ASPECT_SIZES:
+            width, height = _ASPECT_SIZES[slot_aspect]
+        else:
+            ar = _parse_aspect(slot_aspect)
+            if ar:
+                # Long side 1920, dusri side aspect se, even round.
+                if ar >= 1:
+                    width, height = 1920, max(2, round(1920 / ar / 2) * 2)
+                else:
+                    width, height = max(2, round(1920 * ar / 2) * 2), 1920
+            else:
+                width, height = 1920, 1080
+    # Extracted odd size (719x1279) seedha resolution ban kar libx264
+    # fail karta tha; even round karo.
+    width = max(2, int(round(float(width) / 2)) * 2)
+    height = max(2, int(round(float(height) / 2)) * 2)
 
     timeline_json: dict[str, Any] = {
         "version": 1,
@@ -915,7 +1012,9 @@ async def generate_timeline_from_template(
         # source < timeline would be tempo-stretched by the compiler).
         audio_clips = []
         cursor_a, order = 0.0, 0
-        while cursor_a < total_duration - 1e-6 and order < 100:
+        if src_len <= 0:
+            src_len = total_duration
+        while cursor_a < total_duration - 1e-6 and order < 1000:
             seg = min(src_len, total_duration - cursor_a)
             audio_clips.append({
                 "id": str(uuid.uuid4()), "type": "audio",
@@ -938,6 +1037,10 @@ async def generate_timeline_from_template(
             })
             cursor_a += seg
             order += 1
+        if cursor_a < total_duration - 1e-6:
+            warnings.append(
+                f"audio bahut chhota hai ({src_len:g}s); "
+                f"{cursor_a:g}s ke baad silence hoga (loop cap)")
         timeline_json["tracks"].append({
             "id": "audio-1", "type": "audio", "track_index": 1,
             "clips": audio_clips,
@@ -954,21 +1057,37 @@ async def generate_timeline_from_template(
             await _get_project_assets(db, project.id, [template.audio_asset_id])
         ).get(template.audio_asset_id)
         if audio is not None:
-            timeline_json["tracks"].append({
-                "id": "audio-1", "type": "audio", "track_index": 1,
-                "clips": [{
+            # Source range asset duration par clamp + loop; chhota
+            # audio EOF ke paar nahi padhega (audit P2-10).
+            src_len = float(audio.duration or total_duration)
+            if src_len <= 0:
+                src_len = total_duration
+            audio_clips = []
+            cursor_a, order = 0.0, 0
+            while cursor_a < total_duration - 1e-6 and order < 1000:
+                seg = min(src_len, total_duration - cursor_a)
+                audio_clips.append({
                     "id": str(uuid.uuid4()), "type": "audio",
                     "source": {"media_asset_id": str(audio.id),
                                "storage_key": audio.storage_key},
                     "source_start": 0.0,
-                    "source_end": round(total_duration, 3),
-                    "source_duration": round(total_duration, 3),
-                    "timeline_start": 0.0,
-                    "timeline_duration": round(total_duration, 3),
-                    "timeline_end": round(total_duration, 3),
-                    "sequence_order": 0,
+                    "source_end": round(seg, 3),
+                    "source_duration": round(seg, 3),
+                    "timeline_start": round(cursor_a, 3),
+                    "timeline_duration": round(seg, 3),
+                    "timeline_end": round(cursor_a + seg, 3),
+                    "sequence_order": order,
                     "properties": {"role": "background_music"},
-                }],
+                })
+                cursor_a += seg
+                order += 1
+            if cursor_a < total_duration - 1e-6:
+                warnings.append(
+                    "template audio bahut chhota hai; "
+                    f"{cursor_a:g}s ke baad silence hoga (loop cap)")
+            timeline_json["tracks"].append({
+                "id": "audio-1", "type": "audio", "track_index": 1,
+                "clips": audio_clips,
             })
         else:
             warnings.append(

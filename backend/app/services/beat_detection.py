@@ -163,6 +163,9 @@ def detect_beats(path: str | Path,
     # percussive hit is >0.5.  Relative thresholds alone invent beats
     # out of pad wobble.
     if tempo is None or len(onsets) < 4 or float(env.max(initial=0)) < 0.08:
+        # Do not hand back wobble "onsets" from a soft pad: consumers
+        # would treat them as hits (audit P3-12).
+        base["onsets"] = []
         base["reason"] = ("koi saaf beat/pulse nahi mila (bahut soft ya "
                           "bina rhythm wala audio); cuts beat par snap "
                           "nahi hue")
@@ -181,10 +184,33 @@ def detect_beats(path: str | Path,
             best_phase, best_score = phase, score
     beats: list[float] = []
     t = best_phase + ONSET_OFFSET
-    while t <= duration:
+    # Grid only where hits actually are: no invented beats through a
+    # silent intro/outro, and a hit at t=0 is a real first beat.
+    first_onset, last_onset = onsets[0], onsets[-1]
+    while t < first_onset - period / 2:
+        t += period
+    if first_onset <= 0.07 and t > 0.07:
+        beats.append(round(max(0.0, first_onset), 3))
+    elif t - period <= 0.07 and first_onset - period <= 0.07:
+        # Onset picker t=0 click miss karta hai (pehla analysis
+        # window); grid ~0 par extrapolate ho aur shuru me asal
+        # energy ho to pehla beat 0 hai (audit P3-12).
+        import numpy as np
+
+        head = pcm[:int(0.05 * SAMPLE_RATE)]
+        head_rms = float(np.sqrt(np.mean(head.astype(np.float64) ** 2))) \
+            if len(head) else 0.0
+        body_rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2))) \
+            if len(pcm) else 0.0
+        if head_rms > 0.05 and head_rms > body_rms:
+            beats.append(0.0)
+            t = max(t, period)
+    while t <= min(duration, last_onset + period / 2):
         snap = min(onsets, key=lambda o: abs(o - t), default=None)
-        beats.append(round(snap if snap is not None
-                           and abs(snap - t) <= 0.07 else t, 3))
+        beat = round(snap if snap is not None
+                     and abs(snap - t) <= 0.07 else t, 3)
+        if not beats or beat - beats[-1] > period / 2:
+            beats.append(beat)
         t += period
     base.update({"bpm": bpm, "beats": beats, "confidence": confidence})
     return base
@@ -192,7 +218,7 @@ def detect_beats(path: str | Path,
 
 def snap_boundaries_to_beats(
     durations: list[float], beats: list[float], *,
-    min_segment: float = 0.4, max_shift_ratio: float = 0.45,
+    min_segment: float = 0.5, max_shift_ratio: float = 0.45,
 ) -> tuple[list[float], list[dict[str, float]]]:
     """Snap internal cut boundaries to the nearest beat.
 

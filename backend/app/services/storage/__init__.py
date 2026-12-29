@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -128,7 +129,17 @@ def get_storage_manager() -> StorageManager:
 
 
 def get_storage_service() -> StorageService:
-    provider = settings.STORAGE_PROVIDER.lower()
-    if provider == "s3":
-        return get_storage_manager().s3
+    # Either source saying s3 fails fast: config refuses s3 at boot, and
+    # a post-boot env/settings override must not resurrect it either.
+    providers = {settings.STORAGE_PROVIDER.lower(),
+                 os.environ.get("STORAGE_PROVIDER", "").lower()}
+    if "s3" in providers:
+        # Fail fast, honestly (H-3): config already refuses s3 at boot;
+        # an env override after boot must not resurrect per-request 500s
+        # from the 39 get_path call sites S3 cannot serve.
+        raise RuntimeError(
+            "STORAGE_PROVIDER=s3 is not supported yet: media streaming, "
+            "proxies, rendering and backup require local filesystem paths. "
+            "Use STORAGE_PROVIDER=local."
+        )
     return _local_storage

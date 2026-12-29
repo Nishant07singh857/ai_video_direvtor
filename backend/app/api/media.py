@@ -95,7 +95,7 @@ EXTENSION_MEDIA_TYPES = {
 }
 
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
+# Upload cap is settings.MAX_UPLOAD_SIZE (single source of truth).
 
 
 def validate_media_file(filename: str, content_type: str) -> tuple[MediaType, str]:
@@ -131,6 +131,54 @@ def validate_media_file(filename: str, content_type: str) -> tuple[MediaType, st
     }[media_type]
     return media_type, content_type or fallback_mime
 
+
+
+# Extension -> acceptable magic-byte signatures. Declared MIME/extension
+# alone let a text file named .mp4 in as "video" (M-2); the stored bytes
+# must actually look like the claimed container. Returns the
+# server-detected MIME, or None when the head matches nothing known.
+def sniff_media_mime(head: bytes, ext: str) -> str | None:
+    ext = ext.lower()
+    if len(head) < 4:
+        return None
+    riff = head[:4] == b"RIFF" and len(head) >= 12
+    ftyp = len(head) >= 12 and head[4:8] == b"ftyp"
+    if ext == ".m4a":
+        return "audio/mp4" if ftyp else None
+    if ext in {".mp4", ".3gp", ".3g2"}:
+        return "video/mp4" if ftyp else None
+    if ext == ".mov":
+        return "video/quicktime" if ftyp else None
+    if ext == ".avi":
+        return "video/x-msvideo" if riff and head[8:12] == b"AVI " else None
+    if ext in {".mkv", ".webm"}:
+        return ("video/x-matroska" if ext == ".mkv" else "video/webm") \
+            if head[:4] == b"\x1a\x45\xdf\xa3" else None
+    if ext == ".flv":
+        return "video/x-flv" if head[:3] == b"FLV" else None
+    if ext in {".mpeg", ".mpg"}:
+        return "video/mpeg" if head[:4] in {b"\x00\x00\x01\xba", b"\x00\x00\x01\xb3"} else None
+    if ext == ".mp3":
+        ok = head[:3] == b"ID3" or (head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
+        return "audio/mpeg" if ok else None
+    if ext == ".wav":
+        return "audio/wav" if riff and head[8:12] == b"WAVE" else None
+    if ext == ".ogg":
+        return "audio/ogg" if head[:4] == b"OggS" else None
+    if ext == ".flac":
+        return "audio/flac" if head[:4] == b"fLaC" else None
+    if ext == ".aac":
+        ok = head[0] == 0xFF and head[1] & 0xF6 in {0xF0, 0xF2} or head[:4] == b"ADIF"
+        return "audio/aac" if ok else None
+    if ext in {".jpg", ".jpeg"}:
+        return "image/jpeg" if head[:3] == b"\xff\xd8\xff" else None
+    if ext == ".png":
+        return "image/png" if head[:8] == b"\x89PNG\r\n\x1a\n" else None
+    if ext == ".webp":
+        return "image/webp" if riff and head[8:12] == b"WEBP" else None
+    if ext == ".gif":
+        return "image/gif" if head[:6] in {b"GIF87a", b"GIF89a"} else None
+    return None
 
 
 async def calculate_checksum(file_obj, chunk_size: int = 8192) -> str:
@@ -228,9 +276,12 @@ async def _upload_media_impl(
     # the complete byte stream and checksum have been accepted.  A cancelled
     # upload can therefore never become renderable media.
     temporary_file_path = f"{final_file_path}.uploading"
+    head = b""
     try:
         async with aiofiles.open(temporary_file_path, "wb") as out_file:
             while chunk := await file.read(1024 * 1024):  # 1 MB chunks: fewer syscalls, still bounded RAM
+                if len(head) < 16:
+                    head = (head + chunk)[:16]
                 file_size += len(chunk)
                 if file_size > settings.MAX_UPLOAD_SIZE:
                     raise HTTPException(
@@ -239,6 +290,18 @@ async def _upload_media_impl(
                     )
                 hasher.update(chunk)
                 await out_file.write(chunk)
+        if file_size == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Empty file upload rejected",
+            )
+        detected_mime = sniff_media_mime(head, ext)
+        if detected_mime is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="File content does not match its media extension",
+            )
+        mime_type = detected_mime  # server-detected, never client-declared
         os.replace(temporary_file_path, final_file_path)
     except Exception:
         try:
@@ -266,6 +329,12 @@ async def _upload_media_impl(
         await db.refresh(media_asset)
     except Exception as exc:
         await db.rollback()
+        # Compensating cleanup: file was published before commit, so a
+        # failed commit must not leave an orphan (M-3).
+        try:
+            storage.delete(storage_key)
+        except Exception:
+            logger.warning("orphan cleanup failed for %s", storage_key)
         raise db_error_http_exception(exc, "media upload") from exc
     
     # Queue bounded, deduplicated processing (analysis + proxy/thumbnail).
@@ -394,7 +463,7 @@ async def create_signed_media_url(
         await db.execute(select(Project).where(Project.id == media.project_id))
     ).scalar_one_or_none()
     if not project or project.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this media")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
 
     expires = int(time.time()) + ttl_seconds
     sig = _sign_media_access(str(media.id), expires, kind=kind)
@@ -451,6 +520,10 @@ async def stream_signed_media(
         ).scalar_one_or_none()
         if not proj or str(proj.user_id) != str(payload["sub"]):
             raise HTTPException(status_code=403, detail="Not authorized to access this media")
+        owner = await db.get(User, proj.user_id)
+        if owner is None or not owner.is_active or \
+                int(payload.get("tv") or 0) != int(owner.token_version or 0):
+            raise HTTPException(status_code=403, detail="Revoked credentials for signed media")
 
     if kind == "proxy":
         rel_key = f"projects/{media.project_id}/proxy/{media.id}_proxy.mp4"
@@ -479,15 +552,26 @@ async def delete_media(
     """Delete a media asset."""
     # Get media and verify ownership
     media = await get_media(media_id, db, current_user)
-    
-    # Delete from storage
-    storage = get_storage_service()
-    storage.delete(media.storage_key)
-    
-    # Delete from database
+    storage_key = media.storage_key
+    project_id, asset_id = str(media.project_id), str(media.id)
+
+    # DB first: a commit failure must not leave a row pointing at a
+    # deleted file. Files (incl. derivatives) go after commit; a failed
+    # file delete is an orphan for cleanup, not a broken row (M-3).
     await db.delete(media)
     await db.commit()
-    
+
+    storage = get_storage_service()
+    for key in (
+        storage_key,
+        f"projects/{project_id}/proxy/{asset_id}_proxy.mp4",
+        f"projects/{project_id}/thumbnails/{asset_id}.jpg",
+        f"projects/{project_id}/waveforms/{asset_id}.json",
+    ):
+        try:
+            storage.delete(key)
+        except Exception:
+            logger.warning("media file cleanup failed for %s", key)
     return None
 
 
@@ -786,11 +870,25 @@ async def put_chunked_upload_chunk(
     from app.services import chunked_upload
 
     await get_project(project_id, db, current_user)
-    data = await request.body()
+    # Stream with a running count and abort at the cap: request.body()
+    # buffered the whole (potentially multi-GB) body before the check.
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > 64 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Chunk too large (max 64 MB)")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length")
+    chunks: list[bytes] = []
+    total = 0
+    async for piece in request.stream():
+        total += len(piece)
+        if total > 64 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Chunk too large (max 64 MB)")
+        chunks.append(piece)
+    data = b"".join(chunks)
     if not data:
         raise HTTPException(status_code=400, detail="Empty chunk")
-    if len(data) > 64 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Chunk too large (max 64 MB)")
     return await chunked_upload.append_chunk(
         project_id, upload_id, offset=offset, data=data
     )

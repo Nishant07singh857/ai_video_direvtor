@@ -39,22 +39,20 @@ async def get_system_stats(
     db: AsyncSession = Depends(get_db),
 ):
     user_count = (await db.execute(select(func.count(User.id)))).scalar() or 0
+    # Superuser ops view: ALL counts are global (previously user/error
+    # counts were global while project/media/job counts were self-scoped,
+    # which made the numbers mutually inconsistent -- L-7).
     project_count = (
-        await db.execute(select(func.count(Project.id)).where(Project.user_id == current_user.id))
+        await db.execute(select(func.count(Project.id)))
     ).scalar() or 0
     media_bytes = (
         await db.execute(
             select(func.coalesce(func.sum(MediaAsset.file_size), 0))
-            .join(Project, Project.id == MediaAsset.project_id)
-            .where(Project.user_id == current_user.id)
         )
     ).scalar() or 0
     active_jobs = (
         await db.execute(
-            select(func.count(RenderJob.id))
-            .join(Project, Project.id == RenderJob.project_id)
-            .where(
-                Project.user_id == current_user.id,
+            select(func.count(RenderJob.id)).where(
                 RenderJob.status.in_([RenderJobStatus.QUEUED, RenderJobStatus.RUNNING]),
             )
         )
@@ -64,7 +62,7 @@ async def get_system_stats(
     ).scalar() or 0
 
     return {
-        "user_count": user_count if current_user.is_superuser else 1,
+        "user_count": user_count,
         "project_count": project_count,
         "active_jobs": active_jobs,
         "storage_used_bytes": media_bytes,

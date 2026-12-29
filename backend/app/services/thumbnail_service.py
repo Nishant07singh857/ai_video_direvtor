@@ -106,11 +106,12 @@ class ThumbnailService:
             raise ValueError(f"Invalid font_color '{font_color}'")
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         def _esc(t: str) -> str:
-            return (t.replace("\\", "\\\\").replace("'", "").replace('"', "")
-                     .replace(":", "\\:").replace("%", "\\%").replace(",", "\\,")
+            # expansion=none below: % is literal; quotes are escaped,
+            # not stripped (stripping changed the title, audit P2-9).
+            return (t.replace("\\", "\\\\")
+                     .replace("'", "'\\\\\\''")
+                     .replace(":", "\\:").replace(",", "\\,")
                      .replace(";", "\\;"))
-        safe_title = _esc(title)
-        safe_sub = _esc(subtitle)
 
         font_path = TimelineCompiler._resolve_font_path("Arial")
         font_param = (
@@ -119,16 +120,46 @@ class ThumbnailService:
             else ""
         )
 
+        from video_engine.rendering.timeline_to_ffmpeg import (
+            wrap_text_for_frame)
+
+        if font_size < 8 or font_size > 400:
+            raise ValueError("font_size must be in [8, 400]")
+        # Probe the image width so the title wraps to the real frame
+        # instead of running off it; fall back to 1280 (thumbnail size).
+        img_w = 1280
+        try:
+            probe = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width", "-of", "csv=p=0", image_path,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE)
+            out_b, _ = await asyncio.wait_for(probe.communicate(), timeout=15)
+            img_w = int(out_b.decode().strip() or 1280)
+        except Exception:
+            pass
+        title_lines, fitted = wrap_text_for_frame(title, img_w, font_size,
+                                                  max_lines=2)
         filters = [
             "drawbox=x=0:y=ih-200:w=iw:h=200:color=black@0.6:t=fill",
-            f"drawtext=text='{safe_title}'{font_param}:fontsize={font_size}:fontcolor={font_color}:"
-            "x=(w-text_w)/2:y=h-180:shadowcolor=black:shadowx=2:shadowy=2",
         ]
-        if safe_sub:
+        line_h = fitted * 1.22
+        for li, line in enumerate(title_lines or [title]):
+            y = 180 - (len(title_lines) - 1 - li) * line_h if title_lines else 180
             filters.append(
-                f"drawtext=text='{safe_sub}'{font_param}:fontsize={font_size // 2}:fontcolor=yellow:"
-                "x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=1:shadowy=1"
-            )
+                f"drawtext=text='{_esc(line)}':expansion=none{font_param}"
+                f":fontsize={fitted}:fontcolor={font_color}"
+                f":x=(w-text_w)/2:y=h-{y:g}"
+                ":shadowcolor=black:shadowx=2:shadowy=2")
+        if subtitle:
+            sub_lines, sub_fitted = wrap_text_for_frame(
+                subtitle, img_w, max(12, font_size // 2), max_lines=1)
+            for line in sub_lines:
+                filters.append(
+                    f"drawtext=text='{_esc(line)}':expansion=none{font_param}"
+                    f":fontsize={sub_fitted}:fontcolor=yellow"
+                    ":x=(w-text_w)/2:y=h-100"
+                    ":shadowcolor=black:shadowx=1:shadowy=1")
 
         cmd = [
             "ffmpeg", "-y", "-i", image_path,

@@ -172,7 +172,9 @@ def build_catalog() -> list[dict[str, Any]]:
         # Variant A is always a vertical reel; variant B rotates
         # YouTube/square so every aspect is covered across the library.
         if group == "3d_animation":
-            variants = [_3D_VARIANTS[0], _3D_VARIANTS[1 + ci % 2]]
+            # Rotate B through youtube/square/slow so reel-3d-slow
+            # (pace=slow) is actually selectable (audit P2-5).
+            variants = [_3D_VARIANTS[0], _3D_VARIANTS[1 + ci % 3]]
         elif group == "instagram_trending":
             # Instagram = vertical reel dono variants (fast 15s / story 30s)
             variants = [_VARIANTS[0], _VARIANTS[1]]
@@ -182,9 +184,63 @@ def build_catalog() -> list[dict[str, Any]]:
                  grade_name, three_d) in enumerate(variants):
             slug = f"{cat_slug}-{suffix}"
             genre = rb.genre_for(mood, group, cat_slug)
-            # Rulebook pacing curve slot durations (rapid open, held
-            # climax, snap CTA) — barabar slots nahi.
-            slot_durs = rb.pacing_durations(slot_count, duration, genre)
+            is_nested = cat_slug == "ig-photo-inside-photo"
+
+            def _slot_transitions(durs: list[float]) -> list[dict[str, Any]]:
+                trans_list: list[dict[str, Any]] = []
+                visible_cursor = 0.0
+                for i in range(slot_count):
+                    role = _ROLES[min(i * len(_ROLES) // slot_count,
+                                      len(_ROLES) - 1)]
+                    if i == 0:
+                        role = "hook"
+                    if i == slot_count - 1:
+                        role = "resolution"
+                    if i == slot_count - 1:
+                        # No dead transition on the last slot.
+                        trans_list.append({
+                            "type": "none", "duration": 0.0,
+                            "why": "Last slot hai, aage koi clip nahi"})
+                        continue
+                    next_role = ("resolution" if i == slot_count - 2 else
+                                 "climax" if i == slot_count - 3 else "scene")
+                    trans = rb.transition_for(
+                        i, slot_count, role=role, next_role=next_role,
+                        genre=genre,
+                        # Template ki advertised transition har slot
+                        # par honor hoti hai, sirf 3D par nahi.
+                        explicit_style=transition,
+                        timeline_time=visible_cursor)
+                    tdur = min(float(trans["duration"]),
+                               0.45 * min(durs[i], durs[i + 1]))
+                    if is_nested:
+                        trans = {"type": "none", "duration": 0.0,
+                                 "why": "seamless loop: last frame = first "
+                                        "frame, transition ki zaroorat nahi"}
+                        tdur = 0.0
+                    trans_list.append({"type": trans["type"],
+                                       "duration": round(tdur, 3),
+                                       "why": trans["why"]})
+                    visible_cursor += durs[i] - tdur
+                return trans_list
+
+            # Advertised duration = FINAL duration.  Xfade overlaps
+            # shrink the timeline, so slot durations are compensated
+            # by the total overlap (audit P2-5: 15s template 14.1s
+            # banta tha).  Pace shapes the pacing curve.
+            slot_durs = rb.pacing_durations(slot_count, duration, genre,
+                                            pace=pace)
+            transitions = _slot_transitions(slot_durs)
+            overlap = sum(t["duration"] for t in transitions)
+            if overlap > 0:
+                slot_durs = rb.pacing_durations(
+                    slot_count, duration + overlap, genre, pace=pace)
+                transitions = _slot_transitions(slot_durs)
+                overlap = sum(t["duration"] for t in transitions)
+                # Rounding drift: last slot absorbs it so
+                # sum(slots) - overlap == advertised exactly.
+                drift = round(duration - (sum(slot_durs) - overlap), 3)
+                slot_durs[-1] = round(slot_durs[-1] + drift, 3)
             slots = []
             cursor = 0.0
             for i in range(slot_count):
@@ -200,13 +256,7 @@ def build_catalog() -> list[dict[str, Any]]:
                         slot_kind, text = "cta", texts[-1]
                     elif i == slot_count - 2:
                         slot_kind = "offer_price"
-                next_role = ("resolution" if i == slot_count - 2 else
-                             "climax" if i == slot_count - 3 else "scene")
-                trans = rb.transition_for(
-                    i, slot_count, role=role, next_role=next_role,
-                    genre=genre,
-                    explicit_style=transition if three_d else None,
-                    timeline_time=cursor)
+                trans = transitions[i]
                 tp = rb.text_plan(text, genre=genre, role=role)
                 # Photo-inside-photo is a real nested composite with a
                 # seamless loop zoom, not Ken Burns + xfade: every slot
@@ -215,22 +265,17 @@ def build_catalog() -> list[dict[str, Any]]:
                 nested_zoom = (
                     {"inner_scale": 0.5, "levels": 5,
                      "border_frac": 0.012, "seamless_loop": True}
-                    if cat_slug == "ig-photo-inside-photo" else None)
-                if nested_zoom:
-                    trans = {"type": "none", "duration": 0.0,
-                             "why": "seamless loop: last frame = first "
-                                    "frame, transition ki zaroorat nahi"}
+                    if is_nested else None)
                 slots.append({
                     "slot_index": i,
                     "duration": slot_durs[i],
+                    "start": round(cursor, 3),
                     "role": role,
                     "slot_kind": slot_kind,
                     "aspect_ratio": aspect,
                     "target_theme": cat_slug,
                     "text_placeholder": text,
-                    "transition": {"type": trans["type"],
-                                   "duration": trans["duration"],
-                                   "why": trans["why"]},
+                    "transition": trans,
                     "color": _GRADES[grade_name],
                     "effect": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
                                if three_d else None),
@@ -245,7 +290,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "visual_change_deadline": round(
                         cursor + rb.profile(genre)["visual_change_max"], 3),
                 })
-                cursor += slot_durs[i]
+                cursor += slot_durs[i] - trans["duration"]
             catalog.append({
                 "slug": slug,
                 "name": f"{name} — {suffix.replace('-', ' ').title()}",
@@ -257,6 +302,10 @@ def build_catalog() -> list[dict[str, Any]]:
                                f"{int(duration)}s, {pace} pace)",
                 "aspect_ratio": aspect,
                 "duration_seconds": duration,
+                "final_duration_seconds": round(cursor, 3),
+                "slot_duration_sum": round(sum(slot_durs), 3),
+                "transition_overlap_seconds": round(
+                    sum(t["duration"] for t in transitions), 3),
                 "slot_count": slot_count,
                 "slots": slots,
                 "pace": pace,
@@ -315,6 +364,10 @@ def search_catalog(q: str = "", category: str = "", group: str = "",
                  or needle in t["category"] or needle in t["group"]
                  or any(needle in tag for tag in t["tags"])]
     total = len(items)
+    # Negative limit/offset used to slice from the end (limit=-1
+    # returned 195 items); clamp instead of trusting API validation.
+    limit = max(0, min(int(limit), 500))
+    offset = max(0, int(offset))
     page = items[offset:offset + limit]
     return {
         "templates": [{k: v for k, v in t.items() if k != "slots"} | {
@@ -342,7 +395,10 @@ async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
         id=uuid.uuid5(uuid.NAMESPACE_URL, f"ai-video-director-catalog:{slug}"),
         name=name,
         description=tpl["description"],
-        beatmap=[round(s["slot_index"] * s["duration"], 3) for s in tpl["slots"]],
+        # Cumulative visible starts (slot durations are unequal and
+        # transitions overlap; slot_index*own_duration was a lie).
+        beatmap=[s.get("start", 0.0) for s in tpl["slots"]]
+        + [tpl["duration_seconds"]],
         media_slots=tpl["slots"],
         global_effects={
             "transitions": {"type": tpl["transition"], "duration": 0.4},

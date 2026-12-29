@@ -167,12 +167,24 @@ def pacing_weights(n_clips: int) -> list[float]:
 
 
 def pacing_durations(n_clips: int, total_seconds: float,
-                     genre: str = "general") -> list[float]:
-    """Pacing-curve durations summing to total, visual-change capped."""
+                     genre: str = "general",
+                     pace: Optional[str] = None) -> list[float]:
+    """Pacing-curve durations summing to total, visual-change capped.
+
+    ``pace`` actually shapes the curve (audit P2-5: template pace was
+    advertised but never used): fast exaggerates rapid-open/held
+    contrast, slow flattens toward equal held shots.
+    """
     if n_clips <= 0:
         return []
     total = max(0.3, float(total_seconds))
     weights = pacing_weights(n_clips)
+    if pace == "fast":
+        weights = [w ** 1.6 for w in weights]
+    elif pace == "slow":
+        weights = [w ** 0.35 for w in weights]
+    elif pace not in (None, "normal"):
+        raise ValueError(f"unknown pace {pace!r}")
     cap = profile(genre)["visual_change_max"]
     # Cap only binds when enough clips exist to fill total under the cap;
     # footage/total honesty wins over the cap (never invent clips here).
@@ -219,14 +231,23 @@ def transition_for(index: int, n_clips: int, *, role: str = "scene",
     if match_cut:
         return out("hard_cut", 1.0 / fps,
                    "Match cut — same shape/motion par hard cut, aankh follow karti hai")
+    if explicit_style:
+        # Advertised/user-chosen style must actually appear in the
+        # slots (audit P2-5: 94 dissolve templates had 3 dissolve
+        # slots).  Hook hard cuts above still win for momentum.
+        dur = {"hard_cut": 1.0 / fps, "dissolve": 0.5, "fade": 0.5,
+               "zoom_in": ZOOM_TRANSITION["frames"] / fps,
+               "perspective_zoom": 0.4, "cube_flip": 0.4,
+               "page_turn": 0.4, "circle_open": 0.4,
+               "slide_left": 0.35, "wipe_left": 0.35}.get(explicit_style, 0.4)
+        return out(explicit_style, dur,
+                   "Template/user ki chuni hui transition style")
     if next_role == "climax":  # zoom INTO the reveal, not out of it
         return out("zoom_in", ZOOM_TRANSITION["frames"] / fps,
                    "Reveal/climax zoom transition 100->130% ~10 frames",
                    zoom=dict(ZOOM_TRANSITION))
     if next_role == "resolution" or index == n_clips - 2:
         return out("fade", 0.5, "Resolution/end fade — kahani band hoti hai")
-    if explicit_style:
-        return out(explicit_style, 0.4, "User ki mangi hui transition style")
     palette = profile(genre)["transitions"]
     ttype = palette[index % len(palette)]
     dur = {"hard_cut": 1.0 / fps, "dissolve": 0.5, "fade": 0.5,
@@ -469,6 +490,8 @@ def text_plan(text: str, *, genre: str = "general", role: str = "scene",
         anim, anim_dur = "fade", TEXT_FADE_SECONDS
     return {
         "text": shown,
+        "full_text": text,
+        "omitted_words": words[max_words:],
         "truncated": len(words) > max_words,
         "font_size": int(p["text_font_size"]) if role == "hook"
         else max(40, int(p["text_font_size"]) - 12),
@@ -477,6 +500,27 @@ def text_plan(text: str, *, genre: str = "general", role: str = "scene",
         "why": ("Kids/punchline: 2-4 bade shabd, pop animation"
                 if anim == "pop" else "Calm: soft fade, padhne ka waqt"),
     }
+
+
+def caption_chunk_spans(text: str, genre: str = "general",
+                        span_seconds: float = 0.0) -> list[tuple[str, float, float]]:
+    """Caption chunks with (text, start_offset, end_offset) in seconds.
+
+    Chunk time is proportional to chunk length (words/chars), not an
+    equal split -- a 1-word chunk does not need a 6-word chunk's time
+    (audit P3-11).
+    """
+    chunks = caption_chunks(text, genre)
+    if not chunks or span_seconds <= 0:
+        return [(c, 0.0, 0.0) for c in chunks]
+    weights = [max(1, len(c)) for c in chunks]
+    total_w = sum(weights)
+    out, cursor = [], 0.0
+    for chunk, w in zip(chunks, weights):
+        dur = span_seconds * w / total_w
+        out.append((chunk, round(cursor, 3), round(cursor + dur, 3)))
+        cursor += dur
+    return out
 
 
 def caption_chunks(text: str, genre: str = "general") -> list[str]:

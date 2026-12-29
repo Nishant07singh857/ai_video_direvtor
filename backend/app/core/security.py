@@ -28,8 +28,11 @@ def _should_skip_redis_now(now_mono: float) -> bool:
 
 
 def get_password_hash(password: str) -> str:
-    password_bytes = password.encode("utf-8")[:72]
-    return pwd_context.hash(password_bytes.decode("utf-8", "ignore"))
+    # Reject instead of silently truncating to bcrypt's 72-byte limit:
+    # truncation made distinct long passwords collide on their prefix.
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("password must be at most 72 bytes")
+    return pwd_context.hash(password)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -53,15 +56,20 @@ async def verify_password_async(plain_password: str, hashed_password: str) -> bo
     return await asyncio.to_thread(verify_password, plain_password, hashed_password)
 
 
-def create_access_token(subject: str | Any, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(subject: str | Any, expires_delta: Optional[timedelta] = None, token_version: int = 0) -> str:
     if expires_delta:
         expire = datetime.now(UTC) + expires_delta
     else:
         expire = datetime.now(UTC) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode = {
         "exp": expire,
+        "iat": datetime.now(UTC),
         "sub": str(subject),
         "jti": uuid.uuid4().hex,
+        "purpose": "access",
+        # Bumped on password change/reset: every older session dies,
+        # precisely (no epoch/second race), across all workers (DB).
+        "tv": int(token_version),
     }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -73,7 +81,10 @@ def verify_token(token: str) -> Optional[dict[str, Any]]:
         # unmaintained ecdsa/pyasn1 chain with no fixes). HS* tokens are
         # plain JWS, so tokens issued before the migration still verify.
         # algorithms= is an allowlist: alg=none / RS256 confusion rejected.
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("purpose") not in (None, "access"):
+            return None
+        return payload
     except jwt.PyJWTError:
         return None
 
@@ -148,3 +159,44 @@ async def is_jti_revoked(jti: Optional[str]) -> bool:
         if settings.ENVIRONMENT.strip().lower() != "production":
             _REDIS_BACKOFF_UNTIL = now_mono + 30.0
         return False
+
+
+# --- Password-reset tokens (single-purpose, fingerprint-bound) ---
+def create_password_reset_token(subject: object, password_hash: str) -> str:
+    """Reset token bound to the current password hash.
+
+    Changing the password changes the hash, so a used (or superseded)
+    reset token can never be replayed -- single-use without a DB table.
+    """
+    import hashlib
+
+    fingerprint = hashlib.sha256(password_hash.encode()).hexdigest()[:32]
+    payload = {
+        "exp": datetime.now(UTC)
+        + timedelta(minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES),
+        "iat": datetime.now(UTC),
+        "sub": str(subject),
+        "jti": uuid.uuid4().hex,
+        "purpose": "password_reset",
+        "pwf": fingerprint,
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def verify_password_reset_token(token: str, password_hash: str) -> Optional[str]:
+    """Return subject iff token is a live reset token for this password."""
+    import hashlib
+
+    try:
+        payload = jwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+        )
+    except jwt.PyJWTError:
+        return None
+    if payload.get("purpose") != "password_reset":
+        return None
+    fingerprint = hashlib.sha256(password_hash.encode()).hexdigest()[:32]
+    if payload.get("pwf") != fingerprint:
+        return None
+    subject = payload.get("sub")
+    return str(subject) if subject else None
