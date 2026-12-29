@@ -672,12 +672,14 @@ class TimelineCompiler:
         Colons (e.g. C:\\) must also be escaped.
         """
         path = str(path)
-        if any(ch in path for ch in "'\n\r,;[]"):
+        if "\n" in path or "\r" in path:
             raise ValueError(f"unsafe filter file path: {path!r}")
         # Normalise to forward slashes (works cross-platform in FFmpeg)
         path = path.replace("\\", "/")
-        # Escape colons for drawtext/lut3d filter syntax
-        path = path.replace(":", "\\:")
+        # Escape filter separators so a path can never break out of
+        # its quoted filter option into another filter.
+        for ch in (":", "'", ",", ";", "[", "]"):
+            path = path.replace(ch, "\\" + ch)
         return path
 
     def compile(

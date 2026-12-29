@@ -129,7 +129,10 @@ async def reframe_for_platform(
         crop_x = max(0, min(crop_x, source_w - crop_w))
         ffmpeg_crop = f"crop={crop_w}:{source_h}:{crop_x}:0,scale={target_w}:{target_h}"
     else:
-        ffmpeg_crop = f"scale={target_w}:{target_h}"
+        ffmpeg_crop = (
+            f"scale={target_w}:{target_h}"
+            ":force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
 
     return {
         "platform": body.platform,
