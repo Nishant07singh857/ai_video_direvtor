@@ -11,12 +11,15 @@ def _preset_to_cli_args(p: Dict[str, object]) -> list[str]:
     if p.get("audio_only"):
         return ["-vn", "-c:a", str(p["audio_codec"]), "-b:a", str(p["audio_bitrate"])]
     return [
-        "-vf", f"scale={p['width']}:{p['height']}",
+        "-vf", (f"scale={p['width']}:{p['height']}"
+                ":force_original_aspect_ratio=decrease,"
+                f"pad={p['width']}:{p['height']}:(ow-iw)/2:(oh-ih)/2,setsar=1"),
         "-c:v", str(p["video_codec"]),
         "-crf", str(p["crf"]),
         "-preset", str(p["preset"]),
         "-c:a", str(p["audio_codec"]),
         "-b:a", str(p["audio_bitrate"]),
+        "-ar", "48000",
     ]
 
 

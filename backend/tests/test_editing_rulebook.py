@@ -155,7 +155,8 @@ def test_catalog_templates_carry_rulebook():
     assert kids["cover_frame"]["hook_text"]
     durs = [s["duration"] for s in kids["slots"]]
     assert len(set(durs)) > 1  # pacing curve, barabar slots nahi
-    assert abs(sum(durs) - kids["duration_seconds"]) < 0.01
+    overlap = sum(s["transition"]["duration"] for s in kids["slots"])
+    assert abs(sum(durs) - overlap - kids["duration_seconds"]) < 0.01
     assert kids["slots"][0]["transition"]["type"] == "hard_cut"
     assert all(s["text_plan"]["animation"]["type"] in ("pop", "fade")
                for s in kids["slots"])

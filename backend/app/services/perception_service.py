@@ -185,9 +185,15 @@ def ffmpeg_frame_sampler(
     interval = max(0.1, float(interval_seconds))
     with tempfile.TemporaryDirectory(prefix="perception-frames-") as tmp:
         pattern = os.path.join(tmp, "frame_%06d.jpg")
+        # select+showinfo: timestamps are the frames' real source PTS,
+        # not i*interval guesses (fps filter picks the nearest frame,
+        # audit P3-12).
         cmd = [
-            ffmpeg, "-v", "error", "-i", media_path,
-            "-vf", f"fps=1/{interval}", "-frames:v", str(max(1, int(max_frames))),
+            ffmpeg, "-v", "info", "-i", media_path,
+            "-vf", (f"select='isnan(prev_selected_t)+"
+                    f"gte(t-prev_selected_t\\,{interval:g})',showinfo"),
+            "-fps_mode", "vfr",
+            "-frames:v", str(max(1, int(max_frames))),
             "-q:v", "3", pattern,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
@@ -195,9 +201,17 @@ def ffmpeg_frame_sampler(
             raise PerceptionUnavailable(
                 f"ffmpeg frame sampling failed: {(proc.stderr or '').strip()[:300]}"
             )
+        import re as _re
+
+        pts_times = [float(v) for v in _re.findall(
+            r"pts_time:([0-9.]+)", proc.stderr or "")]
+        paths = sorted(Path(tmp).glob("frame_*.jpg"))
         frames = [
-            SampledFrame(timestamp=round(i * interval, 3), path=str(p))
-            for i, p in enumerate(sorted(Path(tmp).glob("frame_*.jpg")))
+            SampledFrame(
+                timestamp=round(
+                    pts_times[i] if i < len(pts_times) else i * interval, 3),
+                path=str(p))
+            for i, p in enumerate(paths)
         ]
         yield frames
 
@@ -962,7 +976,9 @@ class PerceptionService:
             return None
 
         threshold = settings.PERCEPTION_CONFIDENCE_THRESHOLD
-        gap = settings.PERCEPTION_SAMPLE_INTERVAL_SECONDS * 1.5
+        # Only contiguous detections merge: a span must not claim the
+        # object was present through a sampling gap (audit P3-12).
+        gap = settings.PERCEPTION_SAMPLE_INTERVAL_SECONDS * 0.25
         plan: list[tuple[str, str, list[Detection]]] = []
         for kind in visual:
             source = "yolo" if kind == "object_detection" else "ocr"

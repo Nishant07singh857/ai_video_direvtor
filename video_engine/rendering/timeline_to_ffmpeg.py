@@ -5,6 +5,7 @@ Converts Phase 4 timeline JSON into FFmpeg filter_complex and arguments.
 
 import os
 import math
+import re
 import textwrap
 import platform
 from typing import Any, Dict, List, Optional, Tuple
@@ -56,26 +57,72 @@ class CompileResult:
 
 
 
+_COLOR_RE = re.compile(
+    r"^(?:[A-Za-z]+|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|0x[0-9A-Fa-f]{6}|"
+    r"0x[0-9A-Fa-f]{8})(?:@(0(?:\.\d+)?|1(?:\.0+)?))?$")
+# Ken Burns pan expressions: arithmetic over iw/ih/zoom/on + sin/cos only.
+# No separators ( , ; : [ ] ' = ) can appear, so the expression can never
+# break out of zoompan x='...' into another filter.
+_PAN_EXPR_RE = re.compile(
+    r"^(?:iw|ih|zoom|on|sin|cos|abs|min|max|[0-9.]+|\s|[-+*/()])+$")
+
+
+def _finite_float(value: Any, name: str) -> float:
+    """Numeric timeline field -> float, or a clear ValueError.
+
+    Every value that lands in the filtergraph goes through here (or
+    _validate_color / _PAN_EXPR_RE): a string like "0,negate" must
+    never reach ffmpeg as a filter (filter injection, audit P1-3).
+    """
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return out
+
+
+def _ranged_float(value: Any, name: str, lo: float, hi: float) -> float:
+    out = _finite_float(value, name)
+    if not lo <= out <= hi:
+        raise ValueError(f"{name} must be in [{lo:g}, {hi:g}], got {out:g}")
+    return out
+
+
+def _validate_color(value: Any, name: str) -> str:
+    text = str(value or "").strip()
+    if not _COLOR_RE.match(text):
+        raise ValueError(
+            f"{name} must be a colour name, #RRGGBB or 0xRRGGBB "
+            f"(optional @alpha), got {value!r}")
+    return text
+
+
 def wrap_text_for_frame(text: str, frame_width: int, font_size: float,
                         max_lines: int = 3) -> tuple[list[str], int]:
     """Wrap overlay text so it never runs off-frame; shrink font if needed.
 
     Approx glyph width 0.58*fontsize (Arial bold-ish).  Returns
-    (lines, fitted_font_size).  Long single words shrink the font
-    instead of being cut.
+    (lines, fitted_font_size).  Long text is NEVER silently cut
+    (audit P2-8): the font shrinks to a 12px floor and, if the text
+    still needs more than ``max_lines``, every line is returned --
+    the caller surfaces a warning instead of dropping words.
     """
     clean = " ".join(str(text or "").split())
     if not clean:
         return [], int(font_size)
-    size = max(18, int(font_size))
-    while size > 18:
+    size = max(12, int(font_size))
+    while size > 12:
         max_chars = max(6, int((frame_width * 0.92) / (0.58 * size)))
         lines = textwrap.wrap(clean, width=max_chars) or [clean]
         if len(lines) <= max_lines and all(len(line) <= max_chars for line in lines):
             return lines, size
-        size = int(size * 0.88)
+        size = max(12, int(size * 0.88))
     max_chars = max(6, int((frame_width * 0.92) / (0.58 * size)))
-    return (textwrap.wrap(clean, width=max_chars) or [clean])[:max_lines], size
+    return (textwrap.wrap(clean, width=max_chars) or [clean]), size
 
 
 TRANSITION_MAP: Dict[str, str] = {
@@ -108,7 +155,8 @@ TRANSITION_MAP: Dict[str, str] = {
 }
 
 
-def apply_xfade_transitions(clips: list, transitions: list, durations: list = None) -> str:
+def apply_xfade_transitions(clips: list, transitions: list, durations: list = None,
+                            fps: float = 30.0, start_time: float = 0.0) -> str:
     """
     Build chained FFmpeg xfade filter string segment between adjacent clips.
 
@@ -156,20 +204,34 @@ def apply_xfade_transitions(clips: list, transitions: list, durations: list = No
     labels = [_get_label(c, i) for i, c in enumerate(clips)]
     if durations is None:
         durations = [_get_duration(c) for c in clips]
+    durations = [_finite_float(d, f"clip {i} duration")
+                 for i, d in enumerate(durations)]
+    if any(d <= 0 for d in durations):
+        raise ValueError("xfade clip durations must be positive")
+    fps = _ranged_float(fps, "fps", 1, 240)
+    start_time = _finite_float(start_time, "xfade start_time")
+    if start_time < 0:
+        raise ValueError("xfade start_time must be >= 0")
 
     filter_segments: List[str] = []
     current_stream = labels[0]
-    cumulative_duration = durations[0]
+    cumulative_duration = start_time + durations[0]
 
     num_pairs = min(len(clips) - 1, len(transitions))
+    # A pair with no transition entry is a hard cut, not a skipped
+    # clip: the chain must include every clip or ffmpeg fails with
+    # an unconnected prep stream (audit P1-2, mixed none+fade).
+    if len(transitions) < len(clips) - 1:
+        transitions = list(transitions) + [None] * (len(clips) - 1 - len(transitions))
+        num_pairs = len(clips) - 1
     for i in range(num_pairs):
         t = transitions[i]
-        if t is None:
-            continue
 
-        if isinstance(t, str):
+        if t is None:
+            t_type, t_dur = "hard_cut", 1.0 / fps
+        elif isinstance(t, str):
             t_type = t
-            t_dur = 0.5
+            t_dur = 1.0 / fps if t.lower() in ("none", "hard_cut", "cut") else 0.5
         elif isinstance(t, dict):
             t_type = t.get("transition_type") or t.get("type", "fade")
             t_dur = t.get("duration_seconds") if t.get("duration_seconds") is not None else t.get("duration", 0.5)
@@ -183,11 +245,33 @@ def apply_xfade_transitions(clips: list, transitions: list, durations: list = No
             t_type = "fade"
             t_dur = 0.5
 
-        if str(t_type).lower() == "none":
-            continue
-
-        trans_name = transition_map.get(str(t_type).lower(), "fade")
-        trans_dur = float(t_dur) if t_dur is not None else 0.5
+        if str(t_type).lower() in ("none", "hard_cut", "cut"):
+            # 1-frame fade = hard cut inside the xfade chain.
+            trans_name = "fade"
+            trans_dur = 1.0 / fps
+            if t_dur is not None:
+                asked = _finite_float(t_dur, f"transition {i} duration")
+                if asked < 0:
+                    raise ValueError(f"transition {i} duration must be >= 0")
+                if asked > 0:
+                    trans_dur = asked
+        else:
+            trans_name = transition_map.get(str(t_type).lower())
+            if trans_name is None:
+                raise ValueError(
+                    f"unknown transition type {t_type!r} "
+                    f"(known: {sorted(transition_map)})")
+            trans_dur = _finite_float(
+                t_dur if t_dur is not None else 0.5,
+                f"transition {i} duration")
+            if trans_dur <= 0:
+                raise ValueError(f"transition {i} duration must be > 0")
+        neighbour = min(durations[i], durations[i + 1])
+        if trans_dur > neighbour:
+            raise ValueError(
+                f"transition {i} duration {trans_dur:g}s exceeds the "
+                f"shorter neighbouring clip ({neighbour:g}s); it would "
+                "swallow that clip")
 
         offset = max(0.0, cumulative_duration - trans_dur)
         offset_val = f"{offset:g}"
@@ -229,30 +313,20 @@ def build_chromakey_filter(clip: Any = None, chroma_settings: Any = None) -> str
         settings = {}
 
     color = settings.get("color", "0x00FF00")
-    if isinstance(color, str):
-        color = color.strip()
-        if color.startswith("#"):
-            color = "0x" + color[1:].upper()
-    elif not color:
-        color = "0x00FF00"
+    if isinstance(color, str) and color.strip().startswith("#"):
+        color = "0x" + color.strip()[1:].upper()
+    color = _validate_color(color or "0x00FF00", "chromakey color")
 
-    similarity = settings.get("similarity", 0.3)
-    blend = settings.get("blend", 0.1)
-
-    try:
-        sim_val = f"{float(similarity):g}"
-    except (ValueError, TypeError):
-        sim_val = "0.3"
-
-    try:
-        blend_val = f"{float(blend):g}"
-    except (ValueError, TypeError):
-        blend_val = "0.1"
+    similarity = _ranged_float(settings.get("similarity", 0.3),
+                               "chromakey similarity", 0.0, 1.0)
+    blend = _ranged_float(settings.get("blend", 0.1),
+                          "chromakey blend", 0.0, 1.0)
+    sim_val, blend_val = f"{similarity:g}", f"{blend:g}"
 
     filter_name = settings.get("filter", "colorkey")
-    if filter_name == "chromakey":
-        return f"chromakey=color={color}:similarity={sim_val}:blend={blend_val}"
-    return f"colorkey=color={color}:similarity={sim_val}:blend={blend_val}"
+    if filter_name not in ("colorkey", "chromakey"):
+        raise ValueError(f"unknown chromakey filter {filter_name!r}")
+    return f"{filter_name}=color={color}:similarity={sim_val}:blend={blend_val}"
 
 
 def build_multitrack_overlay(tracks: dict) -> str:
@@ -304,6 +378,8 @@ def build_multitrack_overlay(tracks: dict) -> str:
             lbl = str(getattr(base_clip, "label")).strip()
             current_stream = lbl if lbl.startswith("[") else f"[{lbl}]"
 
+    if current_stream and not re.fullmatch(r"\[[A-Za-z0-9_]+\]", current_stream):
+        raise ValueError(f"invalid stream label {current_stream!r}")
     if not current_stream:
         if isinstance(base_key, str) and base_key.strip():
             b_name = base_key.strip()
@@ -358,6 +434,8 @@ def build_multitrack_overlay(tracks: dict) -> str:
                 clean_label = raw_clip_label[1:-1]
             else:
                 clean_label = raw_clip_label
+            if not re.fullmatch(r"[A-Za-z0-9_]+", clean_label):
+                raise ValueError(f"invalid stream label {clean_label!r}")
 
             # Timing
             start = 0.0
@@ -372,23 +450,16 @@ def build_multitrack_overlay(tracks: dict) -> str:
                 end = getattr(clip, "timeline_end", None)
                 duration = getattr(clip, "timeline_duration", None)
 
-            try:
-                start_f = float(start) if start is not None else 0.0
-            except (ValueError, TypeError):
-                start_f = 0.0
-
+            start_f = _finite_float(start if start is not None else 0.0,
+                                    "overlay start")
             if end is not None:
-                try:
-                    end_f = float(end)
-                except (ValueError, TypeError):
-                    end_f = start_f + 5.0
+                end_f = _finite_float(end, "overlay end")
             elif duration is not None:
-                try:
-                    end_f = start_f + float(duration)
-                except (ValueError, TypeError):
-                    end_f = start_f + 5.0
+                end_f = start_f + _finite_float(duration, "overlay duration")
             else:
                 end_f = start_f + 5.0
+            if start_f < 0 or end_f <= start_f:
+                raise ValueError("overlay timing must satisfy 0 <= start < end")
 
             start_val = f"{start_f:g}"
             end_val = f"{end_f:g}"
@@ -404,15 +475,8 @@ def build_multitrack_overlay(tracks: dict) -> str:
                 pos_x = clip.properties.get("pos_x", clip.properties.get("position_x", clip.properties.get("x", 0)))
                 pos_y = clip.properties.get("pos_y", clip.properties.get("position_y", clip.properties.get("y", 0)))
 
-            if isinstance(pos_x, (int, float)):
-                pos_x_str = f"{pos_x:g}"
-            else:
-                pos_x_str = str(pos_x) if pos_x is not None else "0"
-
-            if isinstance(pos_y, (int, float)):
-                pos_y_str = f"{pos_y:g}"
-            else:
-                pos_y_str = str(pos_y) if pos_y is not None else "0"
+            pos_x_str = f"{_finite_float(pos_x if pos_x is not None else 0, 'overlay pos_x'):g}"
+            pos_y_str = f"{_finite_float(pos_y if pos_y is not None else 0, 'overlay pos_y'):g}"
 
             # Opacity
             opacity = 1.0
@@ -424,10 +488,9 @@ def build_multitrack_overlay(tracks: dict) -> str:
             elif hasattr(clip, "opacity"):
                 opacity = getattr(clip, "opacity", 1.0)
 
-            try:
-                opacity_val = float(opacity) if opacity is not None else 1.0
-            except (ValueError, TypeError):
-                opacity_val = 1.0
+            opacity_val = _ranged_float(
+                opacity if opacity is not None else 1.0, "overlay opacity",
+                0.0, 1.0)
 
             # Opacity filter if < 1.0: format=yuva420p,colorchannelmixer=aa={opacity}
             if opacity_val < 1.0:
@@ -594,6 +657,7 @@ class TimelineCompiler:
         with expansion=none so % stays literal).
         The escaping order matters — backslashes first.
         """
+        text = " ".join(str(text).splitlines())
         text = text.replace("\\", "\\\\")
         text = text.replace(":", "\\:")
         text = text.replace("'", "'\\\\\\''")
@@ -607,10 +671,15 @@ class TimelineCompiler:
         On Windows, forward-slashes are safer inside FFmpeg filters.
         Colons (e.g. C:\\) must also be escaped.
         """
+        path = str(path)
+        if "\n" in path or "\r" in path:
+            raise ValueError(f"unsafe filter file path: {path!r}")
         # Normalise to forward slashes (works cross-platform in FFmpeg)
         path = path.replace("\\", "/")
-        # Escape colons for drawtext/lut3d filter syntax
-        path = path.replace(":", "\\:")
+        # Escape filter separators so a path can never break out of
+        # its quoted filter option into another filter.
+        for ch in (":", "'", ",", ";", "[", "]"):
+            path = path.replace(ch, "\\" + ch)
         return path
 
     def compile(
@@ -632,6 +701,25 @@ class TimelineCompiler:
         Returns:
             CompileResult with FFmpeg inputs, filter_complex, and output options
         """
+        # Output geometry/fps validated up front: odd size, fps=0 or a
+        # negative width used to compile fine and die inside libx264
+        # with an opaque rc (audit P2-7).
+        for dim in ("width", "height"):
+            raw_dim = output_settings.get(dim)
+            if raw_dim is None:
+                raise ValueError(f"output_settings.{dim} is required")
+            dim_val = _finite_float(raw_dim, f"output_settings.{dim}")
+            if dim_val != int(dim_val) or dim_val < 2 or dim_val > 7680 \
+                    or int(dim_val) % 2:
+                raise ValueError(
+                    f"output_settings.{dim} must be an even integer "
+                    f"in [2, 7680], got {raw_dim!r}")
+            output_settings = {**output_settings, dim: int(dim_val)}
+        fps_val = _ranged_float(output_settings.get("fps", 30),
+                                "output_settings.fps", 1, 120)
+        output_settings = {**output_settings, "fps": (
+            int(fps_val) if fps_val == int(fps_val) else fps_val)}
+        warnings: List[str] = []
         for clip in resolved_clips:
             values = (clip.source_start, clip.source_end, clip.source_duration,
                       clip.timeline_start, clip.timeline_end, clip.timeline_duration)
@@ -717,14 +805,14 @@ class TimelineCompiler:
         color_grading = timeline_json.get("color_grading") or {}
         if isinstance(color_grading, dict) and color_grading:
             if "exposure" in color_grading and color_grading["exposure"] is not None:
-                exp = float(color_grading["exposure"])
+                exp = _finite_float(color_grading["exposure"], "color_grading.exposure")
                 if abs(exp) > 1e-4 and "brightness" not in global_color_meta:
                     global_color_meta["brightness"] = max(-1.0, min(1.0, exp * 0.25))
             if "contrast" in color_grading and color_grading["contrast"] is not None and "contrast" not in global_color_meta:
-                c_ui = float(color_grading["contrast"])
+                c_ui = _finite_float(color_grading["contrast"], "color_grading.contrast")
                 global_color_meta["contrast"] = max(0.1, min(3.0, 1.0 + (c_ui / 100.0)))
             if "saturation" in color_grading and color_grading["saturation"] is not None and "saturation" not in global_color_meta:
-                global_color_meta["saturation"] = float(color_grading["saturation"])
+                global_color_meta["saturation"] = _finite_float(color_grading["saturation"], "color_grading.saturation")
             if "color_wheels" in color_grading and isinstance(color_grading["color_wheels"], dict):
                 global_color_meta["color_wheels"] = color_grading["color_wheels"]
             if color_grading.get("lut") and "lut" not in global_color_meta and "lut_path" not in global_color_meta:
@@ -738,19 +826,45 @@ class TimelineCompiler:
 
         def _get_gl_end(g):
             if isinstance(g, dict):
-                st = float(g.get("start_time", 0.0) or 0.0)
-                dur = float(g.get("duration", 5.0) or 5.0)
+                st = _finite_float(g.get("start_time", 0.0) or 0.0,
+                                   "graphics start_time")
+                dur = _finite_float(g.get("duration", 5.0) or 5.0,
+                                    "graphics duration")
             else:
-                st = float(getattr(g, "start_time", 0.0) or 0.0)
-                dur = float(getattr(g, "duration", 5.0) or 5.0)
+                st = _finite_float(getattr(g, "start_time", 0.0) or 0.0,
+                                   "graphics start_time")
+                dur = _finite_float(getattr(g, "duration", 5.0) or 5.0,
+                                    "graphics duration")
+            if st < 0 or dur <= 0:
+                raise ValueError("graphics layer timing must satisfy "
+                                 "start_time >= 0 and duration > 0")
             return st + dur
 
         graphics_max = max([_get_gl_end(g) for g in graphics_layers] + [0.0]) if graphics_layers else 0.0
-        total_duration = max(clips_max, graphics_max, float(timeline_json.get("total_duration", 0)))
+        if not resolved_clips and not graphics_layers:
+            raise ValueError(
+                "Timeline is empty: koi clip ya graphics layer nahi hai "
+                "(total_duration akela video nahi banata)")
+        declared_total = _finite_float(
+            timeline_json.get("total_duration", 0) or 0,
+            "timeline total_duration")
+        if declared_total < 0:
+            raise ValueError("timeline total_duration must be >= 0")
+        content_max = max(clips_max, graphics_max)
+        total_duration = max(content_max, declared_total)
         if not math.isfinite(total_duration) or total_duration <= 0:
             raise ValueError("Timeline must have a finite positive duration")
+        if declared_total > content_max + 0.05:
+            warnings.append(
+                f"timeline total_duration {declared_total:g}s content "
+                f"({content_max:g}s) se lamba hai; aakhir me "
+                f"{declared_total - content_max:.2f}s black/silence tail aayega")
+        elif 0 < declared_total < content_max - 0.05:
+            warnings.append(
+                f"timeline total_duration {declared_total:g}s content "
+                f"({content_max:g}s) se chhota hai; content length rakhi gayi")
         # Build filter complex
-        filter_complex, has_video, has_audio = self._build_filter_complex(
+        filter_complex, has_video, has_audio, build_warnings = self._build_filter_complex(
             video_clips, audio_clips, output_settings, apply_normalize, apply_ducking,
             global_color_meta, graphics_layers, total_duration,
             master_volume=master_volume,
@@ -778,6 +892,7 @@ class TimelineCompiler:
             total_duration=total_duration,
             video_track_count=len({c.track_index for c in video_clips}),
             audio_track_count=len({c.track_index for c in audio_clips}),
+            warnings=warnings + build_warnings,
         )
 
     def _build_output_options(
@@ -785,6 +900,24 @@ class TimelineCompiler:
     ) -> List[str]:
         """Build FFmpeg output options from settings."""
         opts = []
+        # argv values are not a shell, but a leading-dash / separator
+        # value would become a different ffmpeg option: whitelist them.
+        for key in ("video_codec", "audio_codec", "pixel_format", "preset"):
+            val = settings.get(key)
+            if val is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", str(val)):
+                raise ValueError(f"output_settings.{key} is invalid: {val!r}")
+        for key in ("video_bitrate", "audio_bitrate"):
+            val = settings.get(key)
+            if val is not None and not re.fullmatch(r"\d+(?:\.\d+)?[kKmM]?", str(val)):
+                raise ValueError(f"output_settings.{key} is invalid: {val!r}")
+        if settings.get("crf") is not None:
+            _ranged_float(settings["crf"], "output_settings.crf", 0, 51)
+        if settings.get("audio_sample_rate") is not None:
+            sr = _finite_float(settings["audio_sample_rate"],
+                               "output_settings.audio_sample_rate")
+            if sr != int(sr) or not 8000 <= sr <= 192000:
+                raise ValueError("output_settings.audio_sample_rate must be "
+                                 "an integer in [8000, 192000]")
 
         # Hardware acceleration (avoid passing software default "libx264" to hw encoders)
         hwaccel = settings.get("hwaccel")
@@ -844,9 +977,9 @@ class TimelineCompiler:
         # Audio bitrate
         opts.extend(["-b:a", settings.get("audio_bitrate", "128k")])
 
-        # Audio sample rate
-        if settings.get("audio_sample_rate"):
-            opts.extend(["-ar", str(settings["audio_sample_rate"])])
+        # Audio sample rate: loudnorm upsamples to 192k; without an
+        # explicit -ar the AAC came out 96k (audit P3-12).  48k default.
+        opts.extend(["-ar", str(int(settings.get("audio_sample_rate") or 48000))])
 
         # Fast start for web playback
         opts.extend(["-movflags", "+faststart"])
@@ -860,34 +993,52 @@ class TimelineCompiler:
 
     # Maps known effect names to FFmpeg filter builders.
     # Each builder receives the effect dict and returns an FFmpeg filter string.
+    # Intensity ranges per effect: out-of-range / non-numeric raises a
+    # clear ValueError instead of injecting a filter or dying in ffmpeg
+    # (BLUR intensity=-5, intensity="2,negate" -- audit P1-3/P2-7).
+    _EFFECT_RANGES: Dict[str, tuple] = {
+        "BLUR": (0.0, 100.0, 2.0), "SHARPEN": (-5.0, 5.0, 1.0),
+        "VIGNETTE": (0.0, 2.0, 0.5), "FILM_GRAIN": (0.0, 100.0, 20.0),
+        "GLOW": (0.0, 100.0, 10.0), "SPEED_RAMP": (0.1, 10.0, 1.0),
+        "BRIGHTNESS": (-1.0, 2.0, 1.0), "CONTRAST": (0.0, 2.0, 1.0),
+    }
+
+    @classmethod
+    def _effect_intensity(cls, effect_type: str, e: Dict[str, Any]) -> float:
+        lo, hi, default = cls._EFFECT_RANGES[effect_type]
+        raw = e.get("intensity")
+        if raw is None:
+            raw = e.get("radius", e.get("factor", e.get("luma_amount", default)))
+        return _ranged_float(raw, f"effect {effect_type} intensity", lo, hi)
+
     _EFFECT_MAP: Dict[str, Any] = {
         "BLUR": lambda e: (
-            f"boxblur=luma_radius={e.get('intensity') if e.get('intensity') is not None else e.get('radius', 2)}:luma_power=1"
+            f"boxblur=luma_radius={TimelineCompiler._effect_intensity('BLUR', e):g}:luma_power=1"
         ),
         "SHARPEN": lambda e: (
-            f"unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={e.get('intensity') if e.get('intensity') is not None else e.get('luma_amount', 1.0)}"
+            f"unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={TimelineCompiler._effect_intensity('SHARPEN', e):g}"
         ),
         "VIGNETTE": lambda e: (
-            f"vignette=PI/4*{e.get('intensity') if e.get('intensity') is not None else 0.5}"
+            f"vignette=PI/4*{TimelineCompiler._effect_intensity('VIGNETTE', e):g}"
         ),
         "FILM_GRAIN": lambda e: (
-            f"noise=alls={e.get('intensity') if e.get('intensity') is not None else 20}:allf=t+u"
+            f"noise=alls={TimelineCompiler._effect_intensity('FILM_GRAIN', e):g}:allf=t+u"
         ),
         "GLOW": lambda e: (
-            f"gblur=sigma={e.get('intensity') if e.get('intensity') is not None else e.get('radius', 10)}:steps=2"
+            f"gblur=sigma={TimelineCompiler._effect_intensity('GLOW', e):g}:steps=2"
         ),
         "SPEED_RAMP": lambda e: (
-            f"setpts={e.get('factor') if e.get('factor') is not None else (e.get('intensity') if e.get('intensity') is not None else 1.0)}*PTS"
+            f"setpts={TimelineCompiler._effect_intensity('SPEED_RAMP', e):g}*PTS"
         ),
         "CHROMA_KEY": lambda e: (
             build_chromakey_filter(None, e)
         ),
         "STABILIZE": lambda e: "deshake",
         "BRIGHTNESS": lambda e: (
-            f"eq=brightness={(float(e.get('intensity', 1.0)) - 0.5):g}"
+            f"eq=brightness={(TimelineCompiler._effect_intensity('BRIGHTNESS', e) - 0.5):g}"
         ),
         "CONTRAST": lambda e: (
-            f"eq=contrast={(float(e.get('intensity', 1.0)) * 2):g}"
+            f"eq=contrast={(TimelineCompiler._effect_intensity('CONTRAST', e) * 2):g}"
         ),
         # 3D effect animation (not 3D character generation): overscale,
         # animated crop pan (parallax drift) + static perspective tilt.
@@ -916,7 +1067,8 @@ class TimelineCompiler:
         ),
     }
 
-    def _build_clip_effects(self, props: Dict[str, Any]) -> List[str]:
+    def _build_clip_effects(self, props: Dict[str, Any],
+                            warnings: Optional[List[str]] = None) -> List[str]:
         """
         Read clip properties['effects'] and return a list of FFmpeg filter strings.
 
@@ -944,6 +1096,11 @@ class TimelineCompiler:
             builder = self._EFFECT_MAP.get(effect_type)
             if builder:
                 filters.append(builder(eff_dict))
+            elif effect_type and warnings is not None:
+                # Unknown effect must not vanish silently (audit P2-7).
+                warnings.append(
+                    f"unknown effect {effect_type!r} render nahi hua "
+                    "(compiler use nahi jaanta)")
         return filters
 
 
@@ -958,13 +1115,14 @@ class TimelineCompiler:
         graphics_layers: List[Dict[str, Any]] = None,
         total_duration: float = 0.0,
         master_volume: float = 1.0,
-    ) -> Tuple[str, bool, bool]:
+    ) -> Tuple[str, bool, bool, List[str]]:
         """Build the FFmpeg filter complex string."""
         if global_color_meta is None:
             global_color_meta = {}
         if graphics_layers is None:
             graphics_layers = []
         filter_parts = []
+        warnings: List[str] = []
         video_filter_labels = []
 
         sorted_video_clips = sorted(video_clips, key=lambda c: (c.track_index, c.timeline_start, c.sequence_order))
@@ -977,11 +1135,18 @@ class TimelineCompiler:
 
             def _get_gl_end(g):
                 if isinstance(g, dict):
-                    st = float(g.get("start_time", 0.0) or 0.0)
-                    dur = float(g.get("duration", 5.0) or 5.0)
+                    st = _finite_float(g.get("start_time", 0.0) or 0.0,
+                                       "graphics start_time")
+                    dur = _finite_float(g.get("duration", 5.0) or 5.0,
+                                        "graphics duration")
                 else:
-                    st = float(getattr(g, "start_time", 0.0) or 0.0)
-                    dur = float(getattr(g, "duration", 5.0) or 5.0)
+                    st = _finite_float(getattr(g, "start_time", 0.0) or 0.0,
+                                       "graphics start_time")
+                    dur = _finite_float(getattr(g, "duration", 5.0) or 5.0,
+                                        "graphics duration")
+                if st < 0 or dur <= 0:
+                    raise ValueError("graphics layer timing must satisfy "
+                                     "start_time >= 0 and duration > 0")
                 return st + dur
 
             graphics_max = max([_get_gl_end(g) for g in graphics_layers] + [0.0]) if graphics_layers else 0.0
@@ -1001,12 +1166,12 @@ class TimelineCompiler:
                 
                 # 1. Color correction
                 eq_params = []
-                if "brightness" in color_meta:
-                    eq_params.append(f"brightness={color_meta['brightness']}")
-                if "contrast" in color_meta:
-                    eq_params.append(f"contrast={color_meta['contrast']}")
-                if "saturation" in color_meta:
-                    eq_params.append(f"saturation={color_meta['saturation']}")
+                for _k, _lo, _hi in (("brightness", -1.0, 1.0),
+                                     ("contrast", 0.0, 3.0),
+                                     ("saturation", 0.0, 3.0)):
+                    if _k in color_meta and color_meta[_k] is not None:
+                        eq_params.append(
+                            f"{_k}={_ranged_float(color_meta[_k], f'clip {clip.clip_id} color {_k}', _lo, _hi):g}")
                 
                 color_filter = ""
                 if eq_params:
@@ -1054,13 +1219,30 @@ class TimelineCompiler:
                     prep_filters.append("__NESTED_ZOOM__")
                 elif ext in IMAGE_EXTENSIONS:
                     ken = props.get("ken_burns", {})
-                    zoom_start = ken.get("zoom_start", 1.0)
-                    zoom_end = ken.get("zoom_end", 1.2)
-                    pan_x = ken.get("pan_x", "iw/2-(iw/zoom/2)")
-                    pan_y = ken.get("pan_y", "ih/2-(ih/zoom/2)")
+                    if not isinstance(ken, dict):
+                        raise ValueError(f"Clip {clip.clip_id} has invalid ken_burns")
+                    zoom_start = _finite_float(ken.get("zoom_start", 1.0),
+                                               "ken_burns.zoom_start")
+                    zoom_end = _finite_float(ken.get("zoom_end", 1.2),
+                                             "ken_burns.zoom_end")
+                    for _zn, _zv in (("zoom_start", zoom_start),
+                                     ("zoom_end", zoom_end)):
+                        if not 0.5 <= _zv <= 5.0:
+                            warnings.append(
+                                f"clip {clip.clip_id}: ken_burns.{_zn} "
+                                f"{_zv:g} ko [0.5, 5] me clamp kiya")
+                    zoom_start = max(0.5, min(5.0, zoom_start))
+                    zoom_end = max(0.5, min(5.0, zoom_end))
+                    pan_x = str(ken.get("pan_x", "iw/2-(iw/zoom/2)"))
+                    pan_y = str(ken.get("pan_y", "ih/2-(ih/zoom/2)"))
+                    for _pn, _pv in (("pan_x", pan_x), ("pan_y", pan_y)):
+                        if not _PAN_EXPR_RE.match(_pv):
+                            raise ValueError(
+                                f"ken_burns.{_pn} must be an arithmetic "
+                                f"expression over iw/ih/zoom/on, got {_pv!r}")
                     total_frames = int(clip.timeline_duration * fps)
                     # Linear zoom interpolation across the clip duration
-                    zoom_expr = f"{zoom_start}+({zoom_end}-{zoom_start})*on/{max(total_frames, 1)}"
+                    zoom_expr = f"{zoom_start:g}+({zoom_end - zoom_start:g})*on/{max(total_frames, 1)}"
                     # Cover-crop to the output aspect BEFORE zoompan:
                     # zoompan's s=WxH otherwise stretches a landscape
                     # still into a vertical frame (circles -> ellipses).
@@ -1079,9 +1261,14 @@ class TimelineCompiler:
                 # 2. Scale & Pad / Smart Auto-Reframe Crop
                 smart_crop = props.get("smart_crop") or output_settings.get("smart_crop", {})
                 if isinstance(smart_crop, dict) and smart_crop.get("enabled") and not nested:
-                    center_x = float(smart_crop.get("center_x", 0.5))
+                    center_x = _ranged_float(
+                        smart_crop.get("center_x", 0.5), "smart_crop.center_x",
+                        0.0, 1.0)
+                    center_y = _ranged_float(
+                        smart_crop.get("center_y", 0.5), "smart_crop.center_y",
+                        0.0, 1.0)
                     prep_filters.extend([
-                        f"crop=w='min(iw,ih*{w}/{h})':h='min(ih,iw*{h}/{w})':x='min(max(0,iw*{center_x}-(min(iw,ih*{w}/{h}))/2),iw-(min(iw,ih*{w}/{h})))':y='(ih-min(ih,iw*{h}/{w}))/2'",
+                        f"crop=w='min(iw,ih*{w}/{h})':h='min(ih,iw*{h}/{w})':x='min(max(0,iw*{center_x:g}-(min(iw,ih*{w}/{h}))/2),iw-(min(iw,ih*{w}/{h})))':y='min(max(0,ih*{center_y:g}-(min(ih,iw*{h}/{w}))/2),ih-(min(ih,iw*{h}/{w})))'",
                         f"scale={w}:{h}",
                         "setsar=1",
                         f"fps={fps}"
@@ -1094,7 +1281,8 @@ class TimelineCompiler:
                         scale_y = float(props.get("scale_y", 1.0) or 1.0)
                     except (TypeError, ValueError):
                         raise ValueError(f"Clip {clip.clip_id} has invalid scale")
-                    if not (math.isfinite(scale_x) and math.isfinite(scale_y)) or scale_x <= 0 or scale_y <= 0:
+                    if not (math.isfinite(scale_x) and math.isfinite(scale_y)) \
+                            or not (0 < scale_x <= 4) or not (0 < scale_y <= 4):
                         raise ValueError(f"Clip {clip.clip_id} has invalid scale")
                     if abs(scale_x - 1.0) > 1e-6 or abs(scale_y - 1.0) > 1e-6:
                         tw = max(2, int(round(w * scale_x)) // 2 * 2)
@@ -1125,7 +1313,8 @@ class TimelineCompiler:
                     except (TypeError, ValueError):
                         raise ValueError(f"Clip {clip.clip_id} has invalid punch_in")
                     if not all(math.isfinite(v) for v in (z_from, z_to, z_secs)) \
-                            or z_from <= 0 or z_to <= 0 or z_secs <= 0:
+                            or not (0.5 <= z_from <= 4) or not (0.5 <= z_to <= 4) \
+                            or not (0 < z_secs <= 60):
                         raise ValueError(f"Clip {clip.clip_id} has invalid punch_in")
                     zoom_expr = (f"{z_from:g}+({z_to - z_from:g})"
                                  f"*min(1,t/{z_secs:g})")
@@ -1162,12 +1351,14 @@ class TimelineCompiler:
 
                 # 4. Rotate
                 if "rotate" in props or "rotation" in props:
-                    angle = props.get("rotate", props.get("rotation"))
+                    angle = _ranged_float(
+                        props.get("rotate", props.get("rotation")),
+                        f"clip {clip.clip_id} rotate", -360.0, 360.0)
                     # Convert degrees to radians for rotate filter
-                    prep_filters.append(f"rotate={angle}*PI/180:c=none:ow=rotw({angle}*PI/180):oh=roth({angle}*PI/180)")
+                    prep_filters.append(f"rotate={angle:g}*PI/180:c=none:ow=rotw({angle:g}*PI/180):oh=roth({angle:g}*PI/180)")
 
                 # Phase 16: Apply generic clip effects
-                effect_filters = self._build_clip_effects(props)
+                effect_filters = self._build_clip_effects(props, warnings)
                 prep_filters.extend(effect_filters)
                 # Effects (parallax/orbit crop) frame size badal dete
                 # hain; xfade chain ko har input bilkul output size ka
@@ -1299,13 +1490,107 @@ class TimelineCompiler:
                         has_xfade = True
 
             if has_xfade:
-                xfade_labels = [f"[v{sorted_video_clips.index(c)}_prep]" for c in track_0_clips]
+                # Chain items: track-0 clips plus a synthetic black
+                # segment for any timeline gap, so xfade offsets (which
+                # are cumulative-duration based) stay aligned with
+                # timeline_start (audit P1-4: gap used to freeze the
+                # previous clip then show black over the next clip).
+                # Overlap beyond the transition is rejected clearly.
+                fps_chain = float(output_settings.get("fps", 30))
+                chain_labels: list = []
+                chain_durations: list = []
+                chain_transitions: list = []
+                for ci, c in enumerate(track_0_clips):
+                    chain_labels.append(
+                        f"[v{sorted_video_clips.index(c)}_prep]")
+                    chain_durations.append(c.timeline_duration)
+                    if ci >= len(track_0_clips) - 1:
+                        break
+                    raw_t = track_0_transitions[ci]
+                    nxt = track_0_clips[ci + 1]
+                    t_type = "none"
+                    t_dur = 1.0 / fps_chain
+                    if isinstance(raw_t, str):
+                        t_type = raw_t.lower()
+                        t_dur = 1.0 / fps_chain if t_type in (
+                            "none", "hard_cut", "cut") else 0.5
+                    elif isinstance(raw_t, dict):
+                        t_type = str(raw_t.get("type") or raw_t.get(
+                            "transition_type") or "fade").lower()
+                        _td = raw_t.get("duration", raw_t.get(
+                            "duration_seconds"))
+                        t_dur = (_finite_float(_td, "transition duration")
+                                 if _td is not None else 0.5)
+                        if t_type in ("none", "hard_cut", "cut") and t_dur <= 0:
+                            t_dur = 1.0 / fps_chain
+                    elif raw_t is not None:
+                        t_type = str(getattr(raw_t, "type", getattr(
+                            raw_t, "transition_type", "fade"))).lower()
+                        t_dur = _finite_float(
+                            getattr(raw_t, "duration", getattr(
+                                raw_t, "duration_seconds", 0.5)),
+                            "transition duration")
+                    if t_type not in ("none", "hard_cut", "cut") and t_dur > min(
+                            c.timeline_duration, nxt.timeline_duration):
+                        raise ValueError(
+                            f"transition duration {t_dur:g}s exceeds the "
+                            "shorter neighbouring clip "
+                            f"({min(c.timeline_duration, nxt.timeline_duration):g}s); "
+                            "it would swallow that clip")
+                    expected_start = c.timeline_end - t_dur
+                    gap = nxt.timeline_start - expected_start
+                    if gap < -0.06:
+                        raise ValueError(
+                            f"base-track clips {c.clip_id} and "
+                            f"{nxt.clip_id} overlap by {-gap:.3f}s beyond "
+                            f"their {t_type} transition ({t_dur:g}s); "
+                            "xfade cannot represent that -- trim the "
+                            "overlap or lengthen the transition")
+                    if gap > 0.06:
+                        # Black segment fills the gap; fade into the
+                        # next clip only if the gap can hold it.
+                        black_dur = gap + 1.0 / fps_chain
+                        gap_label = f"gap{ci}_prep"
+                        filter_parts.append(
+                            f"color=c=black:s={output_settings['width']}x"
+                            f"{output_settings['height']}:r={fps_chain:g}"
+                            f":d={black_dur:g},format=yuv420p,"
+                            f"fps={fps_chain:g},settb=AVTB,"
+                            f"setpts=PTS-STARTPTS+{c.timeline_end:g}/TB,"
+                            "tpad=stop_mode=clone:stop_duration=1"
+                            f"[{gap_label}]")
+                        chain_transitions.append(
+                            {"type": "hard_cut", "duration": 1.0 / fps_chain})
+                        chain_labels.append(f"[{gap_label}]")
+                        chain_durations.append(black_dur)
+                        if t_type not in ("none", "hard_cut", "cut") \
+                                and t_dur <= min(black_dur,
+                                                 nxt.timeline_duration):
+                            chain_transitions.append(
+                                {"type": t_type, "duration": t_dur})
+                        else:
+                            if t_type not in ("none", "hard_cut", "cut"):
+                                warnings.append(
+                                    f"gap ke baad {t_type} transition "
+                                    "hard cut kar diya (gap transition "
+                                    "se chhota hai)")
+                            chain_transitions.append(
+                                {"type": "hard_cut",
+                                 "duration": 1.0 / fps_chain})
+                        warnings.append(
+                            f"base track me {gap:.2f}s ka gap "
+                            f"({c.timeline_end:g}s-{nxt.timeline_start:g}s) "
+                            "black segment se bhara")
+                    else:
+                        chain_transitions.append(
+                            {"type": t_type, "duration": t_dur})
                 xfade_segment = apply_xfade_transitions(
-                    xfade_labels, track_0_transitions,
-                    durations=[c.timeline_duration for c in track_0_clips])
+                    chain_labels, chain_transitions,
+                    durations=chain_durations, fps=fps_chain,
+                    start_time=track_0_clips[0].timeline_start)
                 if xfade_segment:
                     filter_parts.append(xfade_segment)
-                    last_xfade_label = f"v0{len(track_0_transitions)}"
+                    last_xfade_label = f"v0{len(chain_transitions)}"
                     next_bg = "bg_xfade"
                     filter_parts.append(f"[{current_bg}][{last_xfade_label}]overlay=eof_action=pass:repeatlast=0[{next_bg}]")
                     current_bg = next_bg
@@ -1322,15 +1607,15 @@ class TimelineCompiler:
                     props = clip.properties
                     blend_mode = str(props.get("blend_mode") or "normal").lower()
 
-                    pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
-                    pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
-                    if props.get("pip_parent") and isinstance(pos_x, (int, float)) and isinstance(pos_y, (int, float)):
+                    pos_x = _finite_float(props.get("pos_x", props.get("position_x", props.get("x", 0))) or 0, "overlay pos_x")
+                    pos_y = _finite_float(props.get("pos_y", props.get("position_y", props.get("y", 0))) or 0, "overlay pos_y")
+                    if props.get("pip_parent"):
                         # PiP stores a normalised centre offset (-0.35..0.35);
                         # convert to an overlay expression in output pixels.
-                        pos_params = (f"x='(W-w)/2+{float(pos_x):g}*W':"
-                                      f"y='(H-h)/2+{float(pos_y):g}*H':")
+                        pos_params = (f"x='(W-w)/2+{pos_x:g}*W':"
+                                      f"y='(H-h)/2+{pos_y:g}*H':")
                     else:
-                        pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+                        pos_params = f"x={pos_x:g}:y={pos_y:g}:" if (pos_x or pos_y) else ""
 
                     if blend_mode == "normal":
                         overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
@@ -1366,15 +1651,15 @@ class TimelineCompiler:
                     next_bg = f"bg_{i}"
                     props = clip.properties
                     blend_mode = str(props.get("blend_mode") or "normal").lower()
-                    pos_x = props.get("pos_x", props.get("position_x", props.get("x", 0)))
-                    pos_y = props.get("pos_y", props.get("position_y", props.get("y", 0)))
-                    if props.get("pip_parent") and isinstance(pos_x, (int, float)) and isinstance(pos_y, (int, float)):
+                    pos_x = _finite_float(props.get("pos_x", props.get("position_x", props.get("x", 0))) or 0, "overlay pos_x")
+                    pos_y = _finite_float(props.get("pos_y", props.get("position_y", props.get("y", 0))) or 0, "overlay pos_y")
+                    if props.get("pip_parent"):
                         # PiP stores a normalised centre offset (-0.35..0.35);
                         # convert to an overlay expression in output pixels.
-                        pos_params = (f"x='(W-w)/2+{float(pos_x):g}*W':"
-                                      f"y='(H-h)/2+{float(pos_y):g}*H':")
+                        pos_params = (f"x='(W-w)/2+{pos_x:g}*W':"
+                                      f"y='(H-h)/2+{pos_y:g}*H':")
                     else:
-                        pos_params = f"x={pos_x}:y={pos_y}:" if (pos_x or pos_y) else ""
+                        pos_params = f"x={pos_x:g}:y={pos_y:g}:" if (pos_x or pos_y) else ""
 
                     if blend_mode == "normal":
                         overlay_filter = f"[{current_bg}][{label}]overlay={pos_params}eof_action=pass:repeatlast=0:enable='gte(t,{start})*lt(t,{end})'"
@@ -1418,41 +1703,53 @@ class TimelineCompiler:
 
             for t_idx, layer in enumerate(text_layers):
                 content = _get_val(layer, "content") or _get_val(layer, "text_content") or _get_val(layer, "text") or ""
-                font_size = _get_val(layer, "font_size", 48)
-                font_color = _get_val(layer, "font_color", "#FFFFFF")
-                start_time = float(_get_val(layer, "start_time", 0.0) or 0.0)
-                duration = float(_get_val(layer, "duration", 5.0) or 5.0)
+                font_size = _ranged_float(
+                    _get_val(layer, "font_size", 48) or 48,
+                    "graphics font_size", 8, 400)
+                font_color = _validate_color(
+                    _get_val(layer, "font_color", "#FFFFFF") or "#FFFFFF",
+                    "graphics font_color")
+                start_time = _finite_float(
+                    _get_val(layer, "start_time", 0.0) or 0.0,
+                    "graphics start_time")
+                duration = _finite_float(
+                    _get_val(layer, "duration", 5.0) or 5.0,
+                    "graphics duration")
+                if start_time < 0 or duration <= 0:
+                    raise ValueError("graphics layer timing must satisfy "
+                                     "start_time >= 0 and duration > 0")
                 # Explicit end_time is the exact segment boundary the
                 # producer computed; start+duration can drift by float
                 # rounding and bleed one frame into the next segment.
                 raw_end = _get_val(layer, "end_time")
-                end_time = (float(raw_end) if raw_end is not None
+                end_time = (_finite_float(raw_end, "graphics end_time")
+                            if raw_end is not None
                             else start_time + duration)
+                if end_time <= start_time:
+                    raise ValueError("graphics end_time must be after start_time")
 
                 # Position: model stores 0-1 normalized, convert to pixels, or absolute
                 raw_x = _get_val(layer, "position_x", 0.5)
                 raw_y = _get_val(layer, "position_y", 0.9)
-                try:
-                    pos_x = float(raw_x if raw_x is not None else 0.5)
-                except (ValueError, TypeError):
-                    pos_x = 0.5
-                try:
-                    pos_y = float(raw_y if raw_y is not None else 0.9)
-                except (ValueError, TypeError):
-                    pos_y = 0.9
+                pos_x = _finite_float(raw_x if raw_x is not None else 0.5,
+                                      "graphics position_x")
+                pos_y = _finite_float(raw_y if raw_y is not None else 0.9,
+                                      "graphics position_y")
 
                 if 0.0 <= pos_x <= 1.0:
-                    x_expr = f"(w*{pos_x})-(tw/2)"
+                    x_expr = f"(w*{pos_x:g})-(tw/2)"
                 else:
-                    x_expr = f"{pos_x}"
+                    x_expr = f"{pos_x:g}"
 
                 if 0.0 <= pos_y <= 1.0:
-                    y_expr = f"(h*{pos_y})-(th/2)"
+                    y_expr = f"(h*{pos_y:g})-(th/2)"
                 else:
-                    y_expr = f"{pos_y}"
+                    y_expr = f"{pos_y:g}"
 
                 # Font: resolve to absolute path or fall back to font= param
-                font_family = _get_val(layer, "font_family", "Arial") or "Arial"
+                font_family = str(_get_val(layer, "font_family", "Arial") or "Arial")
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]*", font_family):
+                    raise ValueError(f"invalid font_family {font_family!r}")
                 font_path = self._resolve_font_path(font_family)
                 if font_path:
                     font_param = f"fontfile='{self._escape_filter_path(font_path)}'"
@@ -1464,18 +1761,17 @@ class TimelineCompiler:
                 box_params = ""
                 bg_color = _get_val(layer, "background_color")
                 if bg_color:
-                    box_params = f":box=1:boxcolor={bg_color}:boxborderw=5"
+                    box_params = (f":box=1:boxcolor="
+                                  f"{_validate_color(bg_color, 'graphics background_color')}"
+                                  ":boxborderw=5")
 
                 # Opacity / alpha (optional)
                 alpha_param = ""
                 opacity = _get_val(layer, "opacity")
                 if opacity is not None:
-                    try:
-                        alpha_val = float(opacity)
-                        if 0.0 <= alpha_val <= 1.0:
-                            alpha_param = f":alpha={alpha_val}"
-                    except (ValueError, TypeError):
-                        pass
+                    alpha_val = _ranged_float(opacity, "graphics opacity",
+                                              0.0, 1.0)
+                    alpha_param = f":alpha={alpha_val:g}"
 
                 # 3D-style text: extruded shadow + border + gentle float.
                 style_3d = str(_get_val(layer, "text_style", "") or "").lower() == "3d"
@@ -1489,10 +1785,8 @@ class TimelineCompiler:
                 anim = _get_val(layer, "animation")
                 fontsize_expr = f"{font_size}"
                 if isinstance(anim, dict) and anim.get("type") in ("pop", "fade"):
-                    try:
-                        anim_dur = float(anim.get("duration", 0.25))
-                    except (TypeError, ValueError):
-                        anim_dur = 0.25
+                    anim_dur = _finite_float(anim.get("duration", 0.25),
+                                             "text animation duration")
                     anim_dur = max(0.05, min(2.0, anim_dur))
                     alpha_param = (":alpha='if(lt(t," f"{start_time + anim_dur:g}"
                                    f"),(t-{start_time:g})/{anim_dur:g},1)'")
@@ -1506,6 +1800,11 @@ class TimelineCompiler:
                     req_size = 48.0
                 lines, fitted = wrap_text_for_frame(
                     str(content), int(output_settings['width']), req_size)
+                if len(lines) > 3:
+                    warnings.append(
+                        f"text layer {t_idx}: lamba text kata nahi, "
+                        f"{len(lines)} lines me font {fitted}px par "
+                        "wrap kiya (frame par jagah check karo)")
                 line_h = fitted * 1.22
                 for li, line in enumerate(lines or [str(content)]):
                     esc_line = self._escape_drawtext(line)
@@ -1532,15 +1831,15 @@ class TimelineCompiler:
             # Global color correction
             global_eq = []
             if "brightness" in global_color_meta:
-                br = float(global_color_meta["brightness"])
+                br = _finite_float(global_color_meta["brightness"], "color brightness")
                 if abs(br) > 1.0:
                     br = br / 100.0
                 global_eq.append(f"brightness={max(-1.0, min(1.0, br)):.4f}")
             if "contrast" in global_color_meta:
-                ct = float(global_color_meta["contrast"])
+                ct = _finite_float(global_color_meta["contrast"], "color contrast")
                 global_eq.append(f"contrast={max(0.0, min(3.0, ct)):.4f}")
             if "saturation" in global_color_meta:
-                sat = float(global_color_meta["saturation"])
+                sat = _finite_float(global_color_meta["saturation"], "color saturation")
                 if sat > 3.0 or sat < 0.0:
                     sat = 1.0 + (sat / 100.0)
                 global_eq.append(f"saturation={max(0.0, min(3.0, sat)):.4f}")
@@ -1560,7 +1859,8 @@ class TimelineCompiler:
                 def _clamp_wheel(d: Any, ch: str) -> float:
                     if not isinstance(d, dict):
                         return 0.0
-                    return max(-1.0, min(1.0, float(d.get(ch, 0.0) or 0.0)))
+                    return max(-1.0, min(1.0, _finite_float(
+                        d.get(ch, 0.0) or 0.0, "color wheel value")))
 
                 lift = cw.get("lift") or {}
                 gamma = cw.get("gamma") or {}
@@ -1621,7 +1921,11 @@ class TimelineCompiler:
                 while tempo < 0.5:
                     tempo_filters.append("atempo=0.5")
                     tempo *= 2
-                tempo_filters.append(f"atempo={tempo}")
+                # atempo=1.0 on a silent stream produces near-NaN
+                # samples that loudnorm amplifies into an AAC failure
+                # (audit P1-1, default normalize path).  Skip it.
+                if abs(tempo - 1.0) > 1e-9:
+                    tempo_filters.append(f"atempo={tempo:g}")
                 # Mixer chain: clip volume x track volume x master volume;
                 # muted at clip/track/master level or solo-excluded = silent.
                 def _gain(key, default=1.0):
@@ -1651,6 +1955,9 @@ class TimelineCompiler:
                     fade_out = float(c.properties.get("fade_out", 0) or 0)
                 except (TypeError, ValueError):
                     raise ValueError(f"Clip {c.clip_id} has invalid fade")
+                if not (math.isfinite(fade_in) and math.isfinite(fade_out)) \
+                        or fade_in < 0 or fade_out < 0:
+                    raise ValueError(f"Clip {c.clip_id} has invalid fade")
                 if fade_in > 0:
                     extra_filters.append(f"afade=t=in:st=0:d={fade_in:g}")
                 if fade_out > 0:
@@ -1673,15 +1980,24 @@ class TimelineCompiler:
                     if pts and all(math.isfinite(a) and math.isfinite(b) and b >= 0
                                    for a, b in pts):
                         pts.sort()
+                        # Linear ramp between points: duck/swell must
+                        # glide, not jump in one frame (audit P3-11).
                         expr = f"{pts[-1][1] * volume:g}"
-                        for (t0, g0), (t1, _g1) in zip(
+                        for (t0, g0), (t1, g1) in zip(
                                 reversed(pts[:-1]), reversed(pts[1:])):
-                            expr = (f"if(lt(t,{t1:g}),{g0 * volume:g},{expr})")
+                            if t1 > t0:
+                                seg = (f"{g0 * volume:g}+"
+                                       f"{(g1 - g0) * volume:g}*"
+                                       f"(t-{t0:g})/{t1 - t0:g}")
+                            else:
+                                seg = f"{g1 * volume:g}"
+                            expr = f"if(lt(t,{t1:g}),{seg},{expr})"
                         volume_filter = f"volume='{expr}':eval=frame"
+                tempo_chain = ("," + ",".join(tempo_filters)) if tempo_filters else ""
                 audio_filter = (
-                    f"[{input_idx}:a]asetpts=PTS-STARTPTS,{','.join(tempo_filters)},"
-                    f"atrim=duration={c.timeline_duration},{volume_filter}{extra},"
-                    f"aresample={output_settings.get('audio_sample_rate', 48000)},"
+                    f"[{input_idx}:a]asetpts=PTS-STARTPTS{tempo_chain},"
+                    f"atrim=duration={c.timeline_duration:g},{volume_filter}{extra},"
+                    f"aresample={int(output_settings.get('audio_sample_rate') or 48000)},"
                     f"aformat=channel_layouts=stereo:sample_fmts=fltp,"
                     f"adelay={delay_ms}|{delay_ms}[{lbl}]"
                 )
@@ -1746,13 +2062,28 @@ class TimelineCompiler:
         if current_audio:
             has_audio = True
             if apply_normalize:
-                # EBU R128 normalization (loudnorm)
-                filter_parts.append(f"[{current_audio}]loudnorm=I=-16:TP=-1.5:LRA=11,apad,atrim=duration={total_duration}[audio_out]")
+                # EBU R128 normalization (loudnorm).  aresample back
+                # from loudnorm's 192k + a limiter so near-NaN/peak
+                # samples from silent input can never reach the AAC
+                # encoder (audit P1-1/P3-12).
+                sr = int(output_settings.get("audio_sample_rate") or 48000)
+                filter_parts.append(
+                    f"[{current_audio}]loudnorm=I=-16:TP=-1.5:LRA=11,"
+                    f"aresample={sr},alimiter=limit=0.95,"
+                    f"apad,atrim=duration={total_duration:g}[audio_out]")
             else:
-                filter_parts.append(f"[{current_audio}]apad,atrim=duration={total_duration}[audio_out]")
+                filter_parts.append(f"[{current_audio}]apad,atrim=duration={total_duration:g}[audio_out]")
+        elif has_video:
+            # Silent AAC track: kuch platform bina-audio video ko
+            # mute-flag karte hain (audit P3-12).
+            sr = int(output_settings.get("audio_sample_rate") or 48000)
+            filter_parts.append(
+                f"anullsrc=channel_layout=stereo:sample_rate={sr},"
+                f"atrim=duration={total_duration:g}[audio_out]")
+            has_audio = True
 
         filter_complex = ";".join(filter_parts) if filter_parts else ""
-        return filter_complex, has_video, has_audio
+        return filter_complex, has_video, has_audio, warnings
 
 
 def create_timeline_compiler() -> TimelineCompiler:
