@@ -1,5 +1,5 @@
 # Node 20 matches CI (.github/workflows/ci.yml setup-node) and @types/node 20.x.
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 ARG NEXT_PUBLIC_API_URL=/api/v1
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
@@ -11,7 +11,7 @@ RUN npm run build && npm prune --omit=dev
 # (Next standalone output would shrink further but needs next.config
 # change -- frontend-team call, not done here.)
 
-FROM node:20-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
