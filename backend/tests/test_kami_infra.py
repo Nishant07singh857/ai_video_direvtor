@@ -19,8 +19,8 @@ def test_chunked_upload_publishes_to_s3(monkeypatch, tmp_path):
             return key
     monkeypatch.setattr(chunked_upload, "get_storage_service", lambda: FakeS3())
     pid = uuid.uuid4()
-    state = chunked_upload.init_upload(pid, filename="clip.mp4", media_type=MediaType.VIDEO, mime_type="video/mp4", total_size=5)
-    asyncio.run(chunked_upload.append_chunk(pid, state["upload_id"], offset=0, data=b"hello"))
+    state = chunked_upload.init_upload(pid, filename="clip.mp4", media_type=MediaType.VIDEO, mime_type="video/mp4", total_size=16)
+    asyncio.run(chunked_upload.append_chunk(pid, state["upload_id"], offset=0, data=b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"))
     class FakeDB:
         async def get(self, *a):
             return None
@@ -30,7 +30,7 @@ def test_chunked_upload_publishes_to_s3(monkeypatch, tmp_path):
         async def commit(self): pass
         async def refresh(self, obj): pass
     media = asyncio.run(chunked_upload.complete_upload(FakeDB(), pid, state["upload_id"]))
-    assert list(saved.values()) == [b"hello"]
+    assert list(saved.values()) == [b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"]
     assert media.storage_key in saved
 
 def test_perception_job_registry_shape():

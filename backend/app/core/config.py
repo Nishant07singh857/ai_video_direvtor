@@ -146,7 +146,7 @@ class Settings(BaseSettings):
     PERCEPTION_OCR_ENGINE: Literal["paddleocr", "easyocr", "tesseract"] = "tesseract"
     PERCEPTION_SAMPLE_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=3600)
     PERCEPTION_CONFIDENCE_THRESHOLD: float = Field(default=0.25, ge=0.0, le=1.0)
-    PERCEPTION_MAX_FRAMES: int = Field(default=300, ge=1, le=10000)  # matches .env.example
+    PERCEPTION_MAX_FRAMES: int = Field(default=900, ge=1, le=10000)
     # Custom class label mapping for generic COCO detections, e.g.
     # PERCEPTION_LABEL_MAP="teddy bear=Monto,person=Anchor".  This is a
     # user-declared rename, NOT custom training: every "teddy bear" box

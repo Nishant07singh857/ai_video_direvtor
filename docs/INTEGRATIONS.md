@@ -65,7 +65,7 @@ prove (mocks sit at the boundary and are labelled as such).
   (`auto|onnx|ultralytics`), `PERCEPTION_OCR_ENGINE`
   (`tesseract` default — also needs the tesseract binary + Hindi data;
   `paddleocr|easyocr` heavy), `PERCEPTION_SAMPLE_INTERVAL_SECONDS=2.0`,
-  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=300`,
+  `PERCEPTION_CONFIDENCE_THRESHOLD=0.25`, `PERCEPTION_MAX_FRAMES=900`,
   optional `PERCEPTION_LABEL_MAP="teddy bear=Monto"` (declared rename,
   not custom training).
 - **Captions / transcription (opt-in):**
