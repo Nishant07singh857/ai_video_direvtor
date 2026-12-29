@@ -284,6 +284,13 @@ test.describe('AI Video Director - Editor & Operations', () => {
     await expect(page.getByText(/AI PROPOSED TIMELINE CHANGES/i)).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: /Confirm Changes/i }).click();
     await expect(page.getByText(/AI PROPOSED TIMELINE CHANGES/i)).toBeHidden({ timeout: 15_000 });
+    // Confirm no longer auto-closes the palette: it shows the applied-count
+    // success notice (audit H7) and stays open until the user closes it.
+    // Assert that notice, then close the palette like a user would —
+    // its z-50 overlay otherwise intercepts every editor click.
+    await expect(page.getByText(/\d+ edit\(s\) apply ho gaye/i)).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Close \(Esc\)/i }).click();
+    await expect(page.getByRole('dialog', { name: /AI command palette/i })).toBeHidden({ timeout: 10_000 });
 
     // 10. Render preview dispatch -> job completes with real FFmpeg output
     await page.getByRole('button', { name: /Queue preview/i }).click();
