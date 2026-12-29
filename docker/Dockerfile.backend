@@ -5,13 +5,13 @@
 # server; PGDG repo codename follows the base image -- python:3.11-slim
 # moved bookworm->trixie and a hardcoded bookworm-pgdg broke the build).
 # Test deps are NOT installed (requirements-dev.txt is CI-only).
-FROM python:3.11-slim AS builder
+FROM python:3.15-slim AS builder
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 COPY backend/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-FROM python:3.11-slim
+FROM python:3.15-slim
 WORKDIR /app
 ENV PYTHONPATH=/app:/app/backend \
     PATH="/opt/venv/bin:$PATH" \
