@@ -71,7 +71,11 @@ def build_ffmpeg_output_options(preset_name: str) -> list[str]:
         "-acodec", p["audio_codec"],
         "-b:a", p["audio_bitrate"],
         "-r", str(p["fps"]),
-        "-vf", f"scale={p['width']}:{p['height']}",
+        # Aspect-preserving fit + pad: a plain scale=W:H stretched a
+        # vertical video into the youtube preset (audit P2-9).
+        "-vf", (f"scale={p['width']}:{p['height']}"
+                ":force_original_aspect_ratio=decrease,"
+                f"pad={p['width']}:{p['height']}:(ow-iw)/2:(oh-ih)/2,setsar=1"),
     ]
     return opts
 
@@ -98,21 +102,28 @@ def build_export_ffmpeg_cmd(
         cmd += ["-vn", "-c:a", p["audio_codec"], "-b:a", p["audio_bitrate"], output_file]
         return cmd
 
-    vf_parts = [f"scale={p['width']}:{p['height']}"]
+    vf_parts = [
+        f"scale={p['width']}:{p['height']}"
+        ":force_original_aspect_ratio=decrease",
+        f"pad={p['width']}:{p['height']}:(ow-iw)/2:(oh-ih)/2",
+        "setsar=1",
+    ]
     if burn_subtitles_path:
         sub_escaped = TimelineCompiler._escape_filter_path(burn_subtitles_path)
         vf_parts.append(f"subtitles='{sub_escaped}'")
     if watermark_text:
         safe = TimelineCompiler._escape_drawtext(watermark_text)
         vf_parts.append(
-            f"drawtext=text='{safe}':fontsize=24:fontcolor=white@0.7:"
-            f"x=w-tw-10:y=h-th-10"
+            # expansion=none: "50% OFF" watermark used to die with
+            # "Stray % near ' OFF'" (audit P2-9).
+            f"drawtext=text='{safe}':expansion=none:fontsize=24:"
+            f"fontcolor=white@0.7:x=w-tw-10:y=h-th-10"
         )
 
     cmd += [
         "-vf", ",".join(vf_parts),
         "-c:v", p["video_codec"], "-crf", str(p["crf"]), "-preset", str(p["preset"]),
-        "-c:a", p["audio_codec"], "-b:a", p["audio_bitrate"],
+        "-c:a", p["audio_codec"], "-b:a", p["audio_bitrate"], "-ar", "48000",
         output_file,
     ]
     return cmd

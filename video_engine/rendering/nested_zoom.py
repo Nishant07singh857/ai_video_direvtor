@@ -34,6 +34,13 @@ from typing import Any
 DEFAULT_INNER_SCALE = 0.5
 DEFAULT_LEVELS = 5
 DEFAULT_BORDER_FRAC = 0.012
+# Composite memory cap: inner_scale=0.25 + levels=8 at 1080x1920 used
+# to build a 4320x7680 composite x 8 splits (audit P3-12).  The
+# composite may not exceed ~4x the output pixels / 4096px per side;
+# levels are reduced (innermost levels are sub-pixel anyway) instead
+# of OOM-ing the render.
+MAX_COMPOSITE_PIXELS = 16_777_216  # 4096x4096
+MAX_COMPOSITE_SIDE = 4096
 
 
 def validate_nested_zoom(props: Any) -> dict[str, float]:
@@ -46,6 +53,8 @@ def validate_nested_zoom(props: Any) -> dict[str, float]:
         border_frac = float(props.get("border_frac", DEFAULT_BORDER_FRAC))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"invalid nested_zoom: {props!r}") from exc
+    if isinstance(props.get("levels"), bool):
+        raise ValueError("nested_zoom.levels must be an integer")
     if not (math.isfinite(inner) and 0.25 <= inner <= 0.75):
         raise ValueError("nested_zoom.inner_scale must be in [0.25, 0.75]")
     if not (2 <= levels <= 8):
@@ -88,8 +97,20 @@ def nested_zoom_filter(
     n_levels = int(cfg["levels"])
     if duration <= 0 or not math.isfinite(duration):
         raise ValueError("nested_zoom duration must be positive")
+    if width <= 0 or height <= 0 or fps <= 0:
+        raise ValueError("nested_zoom width/height/fps must be positive")
     ss = max(2, math.ceil(1.0 / r))
+    # Cap supersampling so the composite stays inside the memory cap:
+    # a smaller ss only softens the zoomed end frame slightly.
+    while ss > 1 and (ss * width > MAX_COMPOSITE_SIDE
+                      or ss * height > MAX_COMPOSITE_SIDE
+                      or ss * ss * width * height > MAX_COMPOSITE_PIXELS):
+        ss -= 1
     comp_w, comp_h = ss * width, ss * height
+    # Drop innermost levels that would be < 16px (invisible) -- this
+    # also bounds the split count for extreme levels/inner_scale.
+    while n_levels > 2 and min(comp_w, comp_h) * (r ** (n_levels - 1)) < 16:
+        n_levels -= 1
     # Border must halve exactly per level or the loop frame's border is
     # a pixel off: snap the outer border to a multiple of 2**(levels-1).
     unit = 2 ** (n_levels - 1)

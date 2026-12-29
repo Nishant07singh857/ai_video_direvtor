@@ -63,7 +63,7 @@ ASPECTS = {
 }
 
 _MOOD_WORDS = {
-    "happy": ("khush", "happy", "mazedaar", "funny", "fun", "hasna", "comedy", "खुश", "मज़ेदार"),
+    "happy": ("khush", "khushi", "happy", "mazedaar", "funny", "fun", "hasna", "comedy", "खुश", "खुशी", "मज़ेदार"),
     "emotional": ("emotional", "dukhi", "sad", "rona", "dil", "भावुक"),
     "cinematic": ("cinematic", "film", "movie", "filmi", "सिनेमैटिक"),
     "motivational": ("motivational", "motivation", "prerna", "success", "jeet", "प्रेरणा"),
@@ -121,8 +121,12 @@ _ENTITY_WORDS = {
 _ORDER_CUES = ("pehle", "sabse pehle", "first", "phir", "uske baad", "then",
                "aakhir me", "aakhir mein", "akhir me", "finally", "last me",
                "last mein", "end me", "ant me")
-_HINDI_NUMBERS = {"das": 10, "pandrah": 15, "bees": 20, "tees": 30,
-                  "chaalis": 40, "pachaas": 50, "saath": 60, "sath": 60}
+_HINDI_NUMBERS = {"ek": 1, "do": 2, "teen": 3, "chaar": 4, "paanch": 5,
+                  "chhe": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
+                  "gyarah": 11, "barah": 12, "pandrah": 15, "bees": 20,
+                  "tees": 30, "chaalis": 40, "pachaas": 50, "saath": 60,
+                  "sath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
+                  "sau": 100}
 
 
 class AutoEditorError(Exception):
@@ -132,8 +136,78 @@ class AutoEditorError(Exception):
         self.detail = detail
 
 
+# Negation: Hindi nahi/mat usually FOLLOW the thing ("music nahi
+# chahiye", "captions mat lagao"); English no/not/bina precede it
+# ("no music", "bina music").  "reel nahi youtube" negates reel only.
+_NEG_AFTER = {"nahi", "nahin", "mat", "na", "नहीं", "मत"}
+_NEG_BEFORE = {"no", "not", "never", "bina", "dont", "don't", "बिना"}
+_CLAUSE_SPLIT = re.compile(r"[,;.\n]|\bpar\b|\blekin\b|\bbut\b")
+
+
+def _word_pattern(word: str) -> str:
+    """Word-boundary pattern: 'fun' must not match 'function', 'car'
+    must not match 'card', 'sea' must not match 'season' (P2-6)."""
+    parts = [re.escape(part) for part in word.split()]
+    body = r"\s+".join(parts)
+    return rf"(?<![a-z0-9\u0900-\u097f]){body}(?![a-z0-9\u0900-\u097f])"
+
+
+def _is_negated(text: str, start: int, end: int) -> bool:
+    # Clause containing the match (negation in another clause is not ours).
+    clause_start = 0
+    for m in _CLAUSE_SPLIT.finditer(text, 0, start):
+        clause_start = m.end()
+    clause_end_match = _CLAUSE_SPLIT.search(text, end)
+    clause_end = clause_end_match.start() if clause_end_match else len(text)
+    after_tokens = re.findall(r"[a-z']+|[\u0900-\u097f]+",
+                              text[end:clause_end])[:3]
+    if any(tok in _NEG_AFTER for tok in after_tokens):
+        return True
+    before_tokens = re.findall(r"[a-z']+|[\u0900-\u097f]+",
+                               text[clause_start:start])
+    if before_tokens and before_tokens[-1] in _NEG_BEFORE:
+        return True
+    return False
+
+
+def _matches(text: str, words) -> list[tuple[int, str]]:
+    """Non-negated word-boundary matches as (position, word)."""
+    out: list[tuple[int, str]] = []
+    for word in words:
+        for m in re.finditer(_word_pattern(word), text):
+            if not _is_negated(text, m.start(), m.end()):
+                out.append((m.start(), word))
+    return sorted(out)
+
+
 def _contains(text: str, words) -> bool:
-    return any(w in text for w in words)
+    return bool(_matches(text or "", words))
+
+
+def _earliest(text: str, groups: dict) -> Optional[str]:
+    """Group whose first non-negated mention comes first in the text
+    (dict order used to win: 'sad kahani par happy ending' -> happy)."""
+    best: Optional[tuple[int, str]] = None
+    for name, words in groups.items():
+        found = _matches(text, words)
+        if found and (best is None or found[0][0] < best[0]):
+            best = (found[0][0], name)
+    return best[1] if best else None
+
+
+def _indian_format(number: int) -> str:
+    """1234567 -> '12,34,567' (Indian digit grouping)."""
+    digits = str(number)
+    if len(digits) <= 3:
+        return digits
+    head, tail = digits[:-3], digits[-3:]
+    parts: list[str] = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        parts.insert(0, head)
+    return ",".join(parts + [tail])
 
 
 def parse_instruction(instruction: str) -> dict[str, Any]:
@@ -160,50 +234,70 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
         "offer_text": None,
         "price_text": None,
         "cta_text": None,
+        "parser_warnings": [],
     }
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(second|sec|seconds|s\b|minute|min|minutes)", low)
-    if m:
-        val = float(m.group(1))
-        intent["duration_seconds"] = val * 60 if m.group(2).startswith("min") else val
-    else:
-        for word, val in _HINDI_NUMBERS.items():
-            if re.search(rf"\b{word}\b\s*(second|sec)", low):
-                intent["duration_seconds"] = float(val)
-                break
-    if _contains(low, ("9:16", "vertical", "reel", "reels", "shorts", "short video", "khada")):
-        intent["aspect_ratio"] = "9:16"
-    elif _contains(low, ("16:9", "horizontal", "youtube", "landscape", "chauda")):
-        intent["aspect_ratio"] = "16:9"
-    elif _contains(low, ("1:1", "square", "chaukor")):
-        intent["aspect_ratio"] = "1:1"
-    elif _contains(low, ("4:5",)):
-        intent["aspect_ratio"] = "4:5"
-    for mood, words in _MOOD_WORDS.items():
-        if _contains(low, words):
-            intent["mood"] = mood
-            break
-    for style, words in _COLOR_WORDS.items():
-        if _contains(low, words):
-            intent["color_style"] = style
-            break
-    if _contains(low, ("fast", "tez", "jaldi", "quick cuts", "energy")):
-        intent["pace"] = "fast"
-    elif _contains(low, ("slow", "dheere", "dhire", "aaram se", "calm", "shanti")):
-        intent["pace"] = "slow"
-    if _contains(low, ("3d", "3-d", "three d", "parallax", "cube", "animation", "एनिमेशन")):
+    # Duration: earliest valid mention wins (position order, not dict
+    # order -- "bees second ... das second intro" is 20s, P2-6).
+    duration_candidates: list[tuple[int, float]] = []
+    unit_mult = {"second": 1, "seconds": 1, "sec": 1, "s": 1,
+                 "minute": 60, "minutes": 60, "min": 60,
+                 "ghanta": 3600, "ghante": 3600, "hour": 3600,
+                 "hours": 3600, "hr": 3600}
+    for m in re.finditer(
+            r"(\d+(?:\.\d+)?)\s*(seconds?|sec|s|minutes?|min|ghanta|ghante|hours?|hr)\b",
+            low):
+        duration_candidates.append(
+            (m.start(), float(m.group(1)) * unit_mult[m.group(2)]))
+    for word, val in _HINDI_NUMBERS.items():
+        for m in re.finditer(
+                rf"\b{word}\s+(seconds?|sec|minutes?|min|ghanta|ghante|hours?)\b",
+                low):
+            duration_candidates.append(
+                (m.start(), val * unit_mult[m.group(1)]))
+    for m in re.finditer(r"\baadha\s+(minute|min|ghanta|ghante|hour)\b", low):
+        duration_candidates.append(
+            (m.start(), 0.5 * unit_mult[m.group(1)]))
+    for _pos, seconds in sorted(duration_candidates):
+        if seconds <= 0:
+            continue
+        if seconds > 3600:
+            intent["parser_warnings"].append(
+                f"duration {seconds:g}s bahut lamba hai, 3600s par cap kiya")
+            seconds = 3600.0
+        intent["duration_seconds"] = float(seconds)
+        break
+    intent["aspect_ratio"] = _earliest(low, {
+        "9:16": ("9:16", "vertical", "reel", "reels", "shorts",
+                 "short video", "khada"),
+        "16:9": ("16:9", "horizontal", "youtube", "landscape", "chauda"),
+        "1:1": ("1:1", "square", "chaukor"),
+        "4:5": ("4:5",),
+    })
+    intent["mood"] = _earliest(low, _MOOD_WORDS)
+    intent["color_style"] = _earliest(low, _COLOR_WORDS)
+    pace = _earliest(low, {
+        "fast": ("fast", "tez", "jaldi", "quick cuts", "energy"),
+        "slow": ("slow", "dheere", "dhire", "aaram se", "calm", "shanti"),
+    })
+    if pace:
+        intent["pace"] = pace
+    if _contains(low, ("3d", "3-d", "three d", "parallax", "cube",
+                       "animation", "एनिमेशन")):
         intent["three_d"] = True
         intent["transition_style"] = "cube_flip"
     elif _contains(low, ("smooth transition", "soft transition")):
         intent["transition_style"] = "dissolve"
     elif _contains(low, ("zoom transition", "zoom in")):
         intent["transition_style"] = "perspective_zoom"
-    if _contains(low, ("subtitle", "caption", "captions", "neeche text")):
+    if _contains(low, ("subtitle", "subtitles", "caption", "captions",
+                       "neeche text")):
         intent["captions"] = True
     if _contains(low, ("slow motion", "slow-motion", "slo mo")):
         intent["speed"] = 0.5
     elif _contains(low, ("fast forward", "speed up", "tez chalao")):
         intent["speed"] = 1.5
-    if _contains(low, ("music", "gaana", "song", "background music", "bgm", "संगीत", "गाना")):
+    if _contains(low, ("music", "gaana", "song", "background music",
+                       "bgm", "संगीत", "गाना")):
         intent["music_requested"] = True
         intent["music_mood"] = intent["mood"] or "happy"
     quoted = re.findall(r"[\"“]([^\"”]{2,80})[\"”]|'([^']{2,80})'", raw)
@@ -219,16 +313,29 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
     # Offer / price / CTA extraction (business ad): instruction ka offer
     # screen par aana chahiye, template placeholder nahi.
     offer_m = re.search(
-        r"(\d{1,3}\s*%\s*(?:off|discount|chhoot|छूट))"
+        r"(\d{1,3})\s*%\s*(?:off|discount|chhoot|छूट)"
         r"(?:\s+(?:sirf\s+)?(?:is\s+hafte|aaj\s+hi|aaj|limited\s+time))?",
         low)
-    if offer_m:
-        intent["offer_text"] = offer_m.group(0).strip().title().replace("Off", "OFF")
+    if offer_m and not _is_negated(low, offer_m.start(), offer_m.end()):
+        pct = int(offer_m.group(1))
+        if pct > 100:
+            intent["parser_warnings"].append(
+                f"{pct}% off valid nahi hai (100% se zyada); offer "
+                "screen par nahi lagaya")
+        elif pct > 0:
+            intent["offer_text"] = offer_m.group(0).strip().title().replace("Off", "OFF")
     elif _contains(low, ("buy one get one", "ek ke saath ek free", "bogo")):
         intent["offer_text"] = "Ek Ke Saath Ek FREE"
-    price_m = re.search(r"(?:₹|rs\.?|inr|price|daam|keemat)\s*([\d,]{2,7})", low)
-    if price_m:
-        intent["price_text"] = f"Rs {price_m.group(1).strip(',')}"
+    # Price: full Indian-grouped amount, word-boundary currency so
+    # "hours 500" is not "Rs 500" and ₹1,00,000 is not truncated.
+    price_m = re.search(
+        r"(?:₹|(?<![a-z])rs\.?(?![a-z])|(?<![a-z])inr(?![a-z])|"
+        r"\bprice\b|\bdaam\b|\bkeemat\b)\s*(\d[\d,]*\d|\d)",
+        low) or re.search(r"(\d[\d,]*\d|\d)\s*(?:rupees|rupaye|₹)", low)
+    if price_m and not _is_negated(low, price_m.start(), price_m.end()):
+        amount = int(price_m.group(1).replace(",", ""))
+        if amount > 0:
+            intent["price_text"] = f"Rs {_indian_format(amount)}"
     if _contains(low, ("whatsapp", "व्हाट्सएप")):
         intent["cta_text"] = "WhatsApp Par Order Karo"
     elif _contains(low, ("call karo", "call kar", "phone karo")):
@@ -247,14 +354,22 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
     return intent
 
 
-def validate_llm_plan(plan: Any, asset_ids: set[str]) -> Optional[dict[str, Any]]:
-    """Validate an LLM plan: only real asset ids, sane numbers, else None."""
+def validate_llm_plan(plan: Any, asset_ids: set[str],
+                      asset_durations: Optional[dict[str, Optional[float]]] = None,
+                      target_seconds: Optional[float] = None
+                      ) -> Optional[dict[str, Any]]:
+    """Validate an LLM plan: only real asset ids, sane numbers, else None.
+
+    source_start/duration are checked against the real asset duration
+    (a plan reading past EOF is rejected/clamped, audit P3-11) and the
+    total is scaled to the requested target when it drifts >20%.
+    """
     if not isinstance(plan, dict):
         return None
     clips = plan.get("clips")
     if not isinstance(clips, list) or not clips:
         return None
-    clean = []
+    clean: list[dict[str, Any]] = []
     for c in clips[:40]:
         if not isinstance(c, dict):
             return None
@@ -268,6 +383,13 @@ def validate_llm_plan(plan: Any, asset_ids: set[str]) -> Optional[dict[str, Any]
             return None
         if not (math.isfinite(dur) and math.isfinite(start)) or dur <= 0 or start < 0:
             return None
+        asset_dur = (asset_durations or {}).get(aid)
+        if asset_dur:
+            if start >= float(asset_dur):
+                return None  # source_start EOF ke paar hai
+            dur = min(dur, float(asset_dur) - start)
+            if dur < 0.1:
+                return None
         clean.append({
             "media_asset_id": aid,
             "source_start": start,
@@ -277,16 +399,28 @@ def validate_llm_plan(plan: Any, asset_ids: set[str]) -> Optional[dict[str, Any]
             "text_overlay": (str(c["text_overlay"])[:80]
                              if c.get("text_overlay") else None),
         })
+    scaled = False
+    if target_seconds and target_seconds > 0:
+        total = sum(float(c["duration_seconds"]) for c in clean)
+        if total > 0 and abs(total - target_seconds) / target_seconds > 0.2:
+            factor = target_seconds / total
+            for c in clean:
+                c["duration_seconds"] = round(
+                    max(0.1, float(c["duration_seconds"]) * factor), 3)
+            scaled = True
     aspect = plan.get("aspect_ratio")
     return {
         "clips": clean,
+        "scaled_to_target": scaled,
         "aspect_ratio": aspect if aspect in ASPECTS else None,
         "mood": str(plan.get("mood") or "")[:40] or None,
         "title": (str(plan["title"])[:80] if plan.get("title") else None),
     }
 
 
-async def _hf_plan(prompt: str, asset_ids: set[str]) -> Optional[dict]:
+async def _hf_plan(prompt: str, asset_ids: set[str],
+                   assets: Optional[list[dict]] = None,
+                   target_seconds: Optional[float] = None) -> Optional[dict]:
     """Opt-in Hugging Face model planner (HF_MODEL_ID + HF_API_TOKEN).
 
     Calls the HF router's OpenAI-compatible chat completions with the
@@ -317,12 +451,17 @@ async def _hf_plan(prompt: str, asset_ids: set[str]) -> Optional[dict]:
         start, end = content.find("{"), content.rfind("}")
         if start < 0 or end <= start:
             return None
-        return validate_llm_plan(_json.loads(content[start:end + 1]), asset_ids)
+        return validate_llm_plan(
+            _json.loads(content[start:end + 1]), asset_ids,
+            asset_durations={a["id"]: a.get("duration")
+                             for a in (assets or [])},
+            target_seconds=target_seconds)
     except Exception:
         return None
 
 
-async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
+async def _llm_plan(instruction: str, assets: list[dict],
+                    target_seconds: Optional[float] = None) -> Optional[dict]:
     llm_ready = bool(
         settings.LLM_ENABLED and settings.LLM_API_URL and settings.LLM_MODEL)
     hf_ready = bool(settings.HF_MODEL_ID and settings.HF_API_TOKEN)
@@ -345,11 +484,14 @@ async def _llm_plan(instruction: str, assets: list[dict]) -> Optional[dict]:
             raw = await call_llm(prompt)
         except Exception:
             raw = None
-        plan = validate_llm_plan(raw, asset_ids)
+        plan = validate_llm_plan(
+            raw, asset_ids,
+            asset_durations={a["id"]: a.get("duration") for a in assets},
+            target_seconds=target_seconds)
         if plan is not None:
             return plan
     if hf_ready:
-        return await _hf_plan(prompt, asset_ids)
+        return await _hf_plan(prompt, asset_ids, assets, target_seconds)
     return None
 
 
@@ -545,9 +687,9 @@ async def build_auto_edit(
                 elif _contains(hay, _ENTITY_WORDS[canon]):
                     score += 1.0  # only filename/asset-level evidence
         for word in re.findall(r"[a-z]{4,}", beat):
-            if word in seg["evidence"]["text"]:
+            if _contains(seg["evidence"]["text"], (word,)):
                 score += 0.4
-            elif word in hay:
+            elif _contains(hay, (word,)):
                 score += 0.2
         if seg["asset"].width and seg["asset"].height:
             want = intent["aspect_ratio"] or "9:16"
@@ -605,10 +747,11 @@ async def build_auto_edit(
     llm = None if long_form else await _llm_plan(instruction, [
         {"id": str(a.id), "filename": a.original_filename,
          "type": a.media_type.value, "duration": a.duration,
-         "labels": labels_by_asset.get(a.id, [])[:10]} for a in visual])
+         "labels": labels_by_asset.get(a.id, [])[:10]} for a in visual],
+        target_seconds=target)
     mode = "llm_planner" if llm else "deterministic_parser"
     decisions: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(intent.get("parser_warnings") or [])
     plan_clips: list[dict[str, Any]] = []
 
     if long_form:
@@ -841,8 +984,21 @@ async def build_auto_edit(
             "audio upload karo to cuts beat par snap honge (trending "
             "gaana app nahi lata -- copyright)")
 
-    aspect = intent["aspect_ratio"] or (
-        "9:16" if any((a.height or 0) > (a.width or 0) for a in visual) else "16:9")
+    if intent["aspect_ratio"]:
+        aspect = intent["aspect_ratio"]
+    else:
+        # Majority orientation wins; ek vertical asset poora video
+        # 9:16 nahi banata (audit P3-11).
+        votes = {"9:16": 0, "16:9": 0, "1:1": 0}
+        for a in visual:
+            if a.width and a.height:
+                if a.height > a.width * 1.1:
+                    votes["9:16"] += 1
+                elif a.width > a.height * 1.1:
+                    votes["16:9"] += 1
+                else:
+                    votes["1:1"] += 1
+        aspect = max(votes, key=lambda k: votes[k]) if any(votes.values()) else "16:9"
     width, height = ASPECTS[aspect]
     grade = (_COLOR_GRADES.get(intent["color_style"] or intent["mood"] or "")
              or rb.color_mood(genre, intent["mood"])["grade"])
@@ -911,16 +1067,39 @@ async def build_auto_edit(
         elif intent["three_d"]:
             props["effects"] = [{"type": "PERSPECTIVE_TILT", "intensity": 0.5}]
         # Subject-aware crop centre from perception bbox when available.
-        bbox_events = [e for e in events if e.media_asset_id == a.id and e.bbox]
+        bbox_events = [e for e in events
+                       if e.media_asset_id == a.id and e.bbox
+                       and e.kind == "object_detection"]
         if bbox_events:
-            bbox = bbox_events[0].bbox or {}
-            cx = (float(bbox.get("x_min", 0.25)) + float(bbox.get("x_max", 0.75))) / 2
-            props["smart_crop"] = {"enabled": True,
-                                   "center_x": max(0.1, min(0.9, cx))}
+            def _bbox_score(e) -> float:
+                b = e.bbox or {}
+                try:
+                    area = max(0.0, float(b["x_max"]) - float(b["x_min"])) * \
+                        max(0.0, float(b["y_max"]) - float(b["y_min"]))
+                except (KeyError, TypeError, ValueError):
+                    return 0.0
+                return area * (0.5 + float(e.confidence or 0.0))
+            best_event = max(bbox_events, key=_bbox_score)
+            bbox = best_event.bbox or {}
+            try:
+                cx = (float(bbox.get("x_min", 0.25))
+                      + float(bbox.get("x_max", 0.75))) / 2
+                cy = (float(bbox.get("y_min", 0.25))
+                      + float(bbox.get("y_max", 0.75))) / 2
+            except (TypeError, ValueError):
+                cx, cy = 0.5, 0.5
+            props["smart_crop"] = {
+                "enabled": True,
+                "center_x": max(0.1, min(0.9, cx)),
+                "center_y": max(0.1, min(0.9, cy))}
         if i < len(plan_clips) - 1 and (
                 props.get("nested_zoom")
                 or (beat_info and beat_info.get("beats"))):
             tdur = 0.0  # seamless loop / beat cut: hard cut, no xfade
+            # Explicit hard_cut prop: compiler chain mixed
+            # none+fade ko bhi sahi chalata hai (audit P1-2).
+            props["transition"] = {"type": "hard_cut", "duration": 0.0,
+                                   "why": "seamless loop / beat cut"}
         elif i < len(plan_clips) - 1:
             nxt = plan_clips[i + 1]
             match = rb.match_cut_score(
@@ -931,7 +1110,8 @@ async def build_auto_edit(
                 i, len(plan_clips), role=pc["role"], next_role=nxt["role"],
                 genre=genre, explicit_style=intent["transition_style"],
                 timeline_time=cursor, match_cut=match)
-            tdur = min(float(trans["duration"]), 0.45 * dur)
+            tdur = min(float(trans["duration"]), 0.45 * dur,
+                       0.45 * float(nxt["duration"]))
             props["transition"] = {**trans, "duration": round(tdur, 3)}
         else:
             tdur = 0.0
@@ -951,7 +1131,13 @@ async def build_auto_edit(
             elif slot.get("slot_kind") == "cta" and intent.get("cta_text"):
                 text = intent["cta_text"]
             elif slot_text and not text:
-                text = slot_text
+                # Placeholder ("Company Naam") final video me nahi
+                # jayega (audit P3-11); template_flow jaisa opt-in
+                # yahan nahi hai, isliye warning dekar chhodo.
+                warn = ("template placeholder text screen par nahi "
+                        "lagaya (apna title/offer bolo to lagega)")
+                if warn not in warnings:
+                    warnings.append(warn)
         elif i == len(plan_clips) - 2 and intent.get("offer_text"):
             text = intent["offer_text"]
         elif i == len(plan_clips) - 1 and intent.get("cta_text"):
@@ -959,8 +1145,12 @@ async def build_auto_edit(
         if text:
             tp = rb.text_plan(text, genre=genre, role=pc["role"],
                               calm=intent["pace"] == "slow")
-            if text in (intent.get("title"), intent.get("offer_text"),
-                        intent.get("cta_text")) or " - Rs " in str(text):
+            if tp.get("truncated"):
+                # Poora text rakho, compiler wrap karega; kata hua
+                # text chup-chaap ship nahi hoga (audit P2-8).
+                warnings.append(
+                    f"text lamba hai ({text!r}); poora rakha, chhote "
+                    "font me wrap hoga")
                 tp = {**tp, "text": text, "truncated": False}
             # Exact segment boundary: text ends where the next clip
             # starts (cursor + dur - tdur), not after the xfade.
@@ -1014,42 +1204,62 @@ async def build_auto_edit(
     if intent["captions"]:
         added = 0
         for clip, pc in zip(clips, plan_clips):
+            # Speed-ramp clips: caption timing ramp ke hisaab se
+            # approximate hai; exact mapping ke liye ramp integral
+            # chahiye, isliye warning ke saath linear rakha.
+            ramp = clip["properties"].get("speed_ramp")
             for t in transcripts:
                 if t.media_asset_id != pc["asset"].id:
                     continue
-                if clip["source_start"] <= t.start_time < clip["source_end"]:
-                    chunks = rb.caption_chunks(t.text, genre) or [t.text]
-                    span = max(0.5, (t.end_time - t.start_time) / speed)
-                    base = clip["timeline_start"] + \
-                        (t.start_time - clip["source_start"]) / speed
-                    # Chunks partition the span exactly and never run
-                    # past this clip's visible segment boundary.
-                    trans = clip["properties"].get("transition") or {}
-                    seg_end = clip["timeline_end"] - float(
-                        trans.get("duration") or 0.0)
-                    for ci, chunk in enumerate(chunks):
-                        c_start = round(base + span * ci / len(chunks), 3)
-                        c_end = round(min(
-                            base + span * (ci + 1) / len(chunks),
-                            seg_end), 3)
-                        if c_end <= c_start:
-                            continue
-                        graphics.append({
-                            "id": str(uuid.uuid4()), "layer_type": "subtitle",
-                            "content": chunk,
-                            "start_time": c_start,
-                            "end_time": c_end,
-                            "duration": round(c_end - c_start, 3),
-                            "font_size": 44 if genre == "kids" else 40,
-                            "font_color": "#FFFFFF",
-                            "font_family": "Arial", "position_x": 0.5,
-                            "position_y": 0.9, "background_color": "#000000AA",
-                            "opacity": 1.0, "text_style": "flat",
-                            "animation": {"type": "pop", "duration": 0.2}
-                            if genre == "kids" else
-                            {"type": "fade", "duration": 0.3},
-                        })
-                        added += 1
+                # Segment clip se pehle shuru hokar overlap kare to
+                # bhi caption aaye (sirf start-inside nahi, P3-11);
+                # visible hissa hi dikhao.
+                vis_start = max(float(t.start_time), clip["source_start"])
+                vis_end = min(float(t.end_time), clip["source_end"])
+                if vis_end <= vis_start:
+                    continue
+                # Words in the visible fraction of the segment.
+                seg_len = max(0.01, float(t.end_time) - float(t.start_time))
+                words = (t.text or "").split()
+                if not words:
+                    continue
+                w_from = int(len(words) * (vis_start - t.start_time) / seg_len)
+                w_to = max(w_from + 1,
+                           round(len(words) * (vis_end - t.start_time) / seg_len))
+                visible_text = " ".join(words[w_from:w_to])
+                span = max(0.3, (vis_end - vis_start) / speed)
+                base = clip["timeline_start"] + \
+                    (vis_start - clip["source_start"]) / speed
+                trans = clip["properties"].get("transition") or {}
+                seg_end = clip["timeline_end"] - float(
+                    trans.get("duration") or 0.0)
+                for chunk, off_start, off_end in rb.caption_chunk_spans(
+                        visible_text, genre, span):
+                    c_start = round(base + off_start, 3)
+                    c_end = round(min(base + off_end, seg_end), 3)
+                    if c_end <= c_start:
+                        continue
+                    graphics.append({
+                        "id": str(uuid.uuid4()), "layer_type": "subtitle",
+                        "content": chunk,
+                        "start_time": c_start,
+                        "end_time": c_end,
+                        "duration": round(c_end - c_start, 3),
+                        "font_size": 44 if genre == "kids" else 40,
+                        "font_color": "#FFFFFF",
+                        "font_family": "Arial", "position_x": 0.5,
+                        "position_y": 0.9, "background_color": "#000000AA",
+                        "opacity": 1.0, "text_style": "flat",
+                        "animation": {"type": "pop", "duration": 0.2}
+                        if genre == "kids" else
+                        {"type": "fade", "duration": 0.3},
+                    })
+                    added += 1
+            if ramp and added:
+                warn = ("speed-ramp clip par caption timing linear "
+                        "approximate hai")
+                if warn not in warnings:
+                    warnings.append(warn)
         if added:
             decisions.append({"time": 0.0, "decision": f"{added} caption lagaye (transcript se)"})
         else:
@@ -1139,9 +1349,11 @@ async def build_auto_edit(
         # Loop a short uploaded track to fill the timeline (the render
         # compiler rejects source ranges beyond the asset duration).
         track_len = float(m.duration or total_duration)
+        if track_len <= 0:
+            track_len = total_duration
         cursor_music = 0.0
         loop_i = 0
-        while cursor_music < total_duration - 0.01 and loop_i < 100:
+        while cursor_music < total_duration - 0.01 and loop_i < 1000:
             seg_len = min(track_len, total_duration - cursor_music)
             audio_clips.append({
                 "id": str(uuid.uuid4()), "type": "audio",
@@ -1155,7 +1367,11 @@ async def build_auto_edit(
                 "sequence_order": 99 + loop_i,
                 "properties": {"role": "background_music", "volume": 1.0,
                                "fade_in": 0.5 if loop_i == 0 else 0.0,
-                               "fade_out": 1.0,
+                               # Har loop par fade_out = awaaz dip;
+                               # sirf aakhri segment par (P3-11).
+                               "fade_out": (1.0 if cursor_music + seg_len
+                                            >= total_duration - 0.01
+                                            else 0.0),
                                "volume_envelope": _local_envelope(
                                    cursor_music, seg_len),
                                "duck_db": audio_plan["duck_db"],
@@ -1163,6 +1379,11 @@ async def build_auto_edit(
             })
             cursor_music += seg_len
             loop_i += 1
+        if cursor_music < total_duration - 0.01:
+            warnings.append(
+                f"music track bahut chhota hai ({track_len:g}s); "
+                f"{cursor_music:g}s ke baad music nahi hoga "
+                "(loop cap) -- lamba track upload karo")
         music_info.update({"source": "uploaded", "filename": m.original_filename,
                            "loops": loop_i})
         decisions.append({"time": 0.0, "decision":
@@ -1252,8 +1473,9 @@ async def build_auto_edit(
     cover_frame = rb.cover_frame_plan(clips, intent["title"])
     if cover_frame:
         decisions.append({"time": cover_frame["timestamp_seconds"],
-                          "decision": f"Cover frame peak moment "
-                                      f"{cover_frame['timestamp_seconds']}s par"
+                          "decision": f"Cover frame plan: peak moment "
+                                      f"{cover_frame['timestamp_seconds']}s "
+                                      "(plan hai, thumbnail render alag se hoga)"
                                       + (f", hook text {cover_frame['hook_text']!r}"
                                          if cover_frame["hook_text"] else "")})
     if audio_clips:
@@ -1295,7 +1517,10 @@ async def build_auto_edit(
     decisions.extend([
         {"time": 0.0, "decision": f"Size {aspect} ({width}x{height}) rakha"},
         {"time": 0.0, "decision": f"Pace {intent['pace']}, genre {genre}, transitions rulebook se (hook hard cut, climax zoom, end fade)"},
-        {"time": 0.0, "decision": "Awaaz normalize (loudnorm) on"},
+        {"time": 0.0, "decision": (
+            "Awaaz normalize (loudnorm) on" if audio_clips else
+            "Audio track nahi hai; silent AAC track lagega, "
+            "loudnorm lagu nahi")},
     ])
     if grade:
         decisions.append({"time": 0.0, "decision":

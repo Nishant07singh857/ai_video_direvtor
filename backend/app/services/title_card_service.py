@@ -58,11 +58,34 @@ def _font_param() -> str:
 
 
 def _escape_drawtext(text: str) -> str:
+    """Escape for drawtext with expansion=none (quotes preserved --
+    stripping them silently changed the user's title, audit P2-9)."""
     return (
-        text.replace("\\", "\\\\").replace("'", "").replace('"', "")
-        .replace(":", "\\:").replace("%", "\\%").replace(",", "\\,")
+        text.replace("\\", "\\\\").replace("'", "'\\\\\\''")
+        .replace(":", "\\:").replace(",", "\\,")
         .replace(";", "\\;").replace("[", "\\[").replace("]", "\\]")
     )
+
+
+def _wrapped_drawtexts(text: str, width: int, fontsize: int,
+                       fontcolor: str, y_center: str,
+                       extra: str = "") -> list[str]:
+    """One drawtext per wrapped line; long titles shrink/wrap instead
+    of running off-frame (audit P2-9)."""
+    from video_engine.rendering.timeline_to_ffmpeg import wrap_text_for_frame
+
+    lines, fitted = wrap_text_for_frame(text, width, fontsize)
+    if not lines:
+        lines, fitted = [text], fontsize
+    line_h = fitted * 1.22
+    out = []
+    for li, line in enumerate(lines):
+        offset = (li - (len(lines) - 1) / 2) * line_h
+        out.append(
+            f"drawtext=text='{_escape_drawtext(line)}':expansion=none"
+            f"{_font_param()}:fontsize={fitted}:fontcolor={fontcolor}"
+            f":x=(w-text_w)/2:y=({y_center})+{offset:g}{extra}")
+    return out
 
 
 _XY_RE = re.compile(r"^[A-Za-z0-9_+\-*/(). ]+$")
@@ -90,39 +113,30 @@ class TitleCardService:
         if not _XY_RE.match(x) or not _XY_RE.match(y):
             raise ValueError("x/y must be plain ffmpeg position expressions (no filter separators)")
         s = TITLE_STYLES[style]
-        safe_text = _escape_drawtext(text)
-        font_param = _font_param().lstrip(":")
-
-        parts = [
-            f"drawtext=text='{safe_text}'",
-        ]
-        if font_param:
-            parts.append(font_param)
-        parts += [
-            f"fontsize={s['fontsize']}",
-            f"fontcolor={s['fontcolor']}",
-            f"x={x}",
-            f"y={y}",
-            f"borderw={s['border']}",
-            f"shadowx={s['shadow']}",
-            f"shadowy={s['shadow']}",
-            f"enable='between(t,{start_time},{start_time + duration})'",
-        ]
+        if not (duration > 0) or start_time < 0 or fade_in < 0 or fade_out < 0:
+            raise ValueError("title timing must satisfy start>=0, duration>0, fades>=0")
+        extra = (
+            f":borderw={s['border']}:shadowx={s['shadow']}"
+            f":shadowy={s['shadow']}"
+            f":enable='between(t,{start_time:g},{start_time + duration:g})'")
         if fade_in > 0 or fade_out > 0:
             end = start_time + duration
-            alpha = (
-                f"alpha='if(lt(t,{start_time + fade_in}),(t-{start_time})/{fade_in or 0.001},"
-                f"if(gt(t,{end - fade_out}),({end}-t)/{fade_out or 0.001},1))'"
-            )
-            parts.append(alpha)
-        
-        # Add box background
-        if s.get('bg_color') and s['bg_color'] != 'none':
-            parts.append(f"box=1")
-            parts.append(f"boxcolor={s['bg_color']}")
-            parts.append("boxborderw=10")
-        
-        return ':'.join(parts)
+            extra += (
+                f":alpha='if(lt(t,{start_time + fade_in:g}),"
+                f"(t-{start_time:g})/{fade_in or 0.001:g},"
+                f"if(gt(t,{end - fade_out:g}),({end:g}-t)/"
+                f"{fade_out or 0.001:g},1))'")
+        if s.get("bg_color") and s["bg_color"] != "none":
+            extra += f":box=1:boxcolor={s['bg_color']}:boxborderw=10"
+        # y expression is the centre; wrapped lines stack around it.
+        y_center = y.replace("text_h", "0").replace("th", "0")
+        parts = _wrapped_drawtexts(text, 1920, int(s["fontsize"]),
+                                   str(s["fontcolor"]), y_center, extra)
+        # Caller x expression: wrapped helper centres; honour a plain
+        # numeric x by substituting it.
+        if x.replace(".", "").replace("-", "").isdigit():
+            parts = [part.replace("x=(w-text_w)/2", f"x={x}") for part in parts]
+        return ','.join(parts)
 
     async def generate_title_card(
         self,
@@ -147,16 +161,12 @@ class TitleCardService:
         output_path = str(candidate)
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         s = TITLE_STYLES[style]
-        safe_text = _escape_drawtext(text)
-
-        vf = (
-            f"drawtext=text='{safe_text}'"
-            f"{_font_param()}"
-            f":fontsize={s['fontsize']}"
-            f":fontcolor={s['fontcolor']}"
-            f":x=(w-text_w)/2:y=(h-text_h)/2"
-            f":borderw={s['border']}"
-        )
+        if width < 2 or height < 2 or width % 2 or height % 2 or duration <= 0:
+            raise ValueError("title card width/height must be even and "
+                             "duration positive")
+        vf = ",".join(_wrapped_drawtexts(
+            text, width, int(s["fontsize"]), str(s["fontcolor"]),
+            "(h)/2", f":borderw={s['border']}"))
 
         cmd = [
             'ffmpeg', '-y',
