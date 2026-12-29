@@ -1,3 +1,4 @@
+import asyncio
 from typing import List, Optional, Dict, Any
 from uuid import UUID
 import math
@@ -16,6 +17,29 @@ from app.models import MediaAsset, Project, TranscriptSegment, User, VideoShot, 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["search"])
+
+# sentence-transformers is an optional, undeclared dep: load at most once
+# per process (never per request, never download weights in-request if
+# the package is absent -- the failure is cached too).
+_ST_MODEL: Any = None
+_ST_UNAVAILABLE = False
+
+
+def _semantic_scores(query_str: str, descriptions: List[str]) -> List[float] | None:
+    global _ST_MODEL, _ST_UNAVAILABLE
+    if _ST_UNAVAILABLE:
+        return None
+    try:
+        from sentence_transformers import SentenceTransformer, util
+        if _ST_MODEL is None:
+            _ST_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+        q_emb = _ST_MODEL.encode(query_str, convert_to_tensor=True)
+        d_embs = _ST_MODEL.encode(descriptions, convert_to_tensor=True)
+        sims = util.cos_sim(q_emb, d_embs)[0].tolist()
+        return [round(max(0.0, float(x)), 2) for x in sims]
+    except Exception:
+        _ST_UNAVAILABLE = True
+        return None
 
 
 def _escape_like(value: str) -> str:
@@ -85,7 +109,7 @@ class TranscriptSearchResponse(BaseModel):
 def _tokenize(text: str) -> List[str]:
     return [w for w in re.findall(r"\b\w+\b", text.lower()) if len(w) > 1]
 
-def _compute_keyword_score(query: str, doc_text: str, all_docs: List[str]) -> float:
+def _compute_keyword_score(query: str, doc_text: str, all_docs: List[str], doc_freq: Dict[str, int] | None = None) -> float:
     q_tokens = _tokenize(query)
     if not q_tokens:
         return 0.0
@@ -109,7 +133,7 @@ def _compute_keyword_score(query: str, doc_text: str, all_docs: List[str]) -> fl
     q_norm_sq = 0.0
     d_norm_sq = 0.0
     for term in q_set:
-        df = sum(1 for d in all_docs if term in d.lower())
+        df = doc_freq.get(term, 0) if doc_freq is not None else sum(1 for d in all_docs if term in d.lower())
         idf = math.log((total_docs + 1) / (df + 1)) + 1.0
         q_weight = (q_counter[term] / len(q_tokens)) * idf
         d_weight = (doc_counter.get(term, 0) / len(doc_tokens)) * idf
@@ -171,19 +195,32 @@ async def search_shots(
 
         # 2. Fetch associated scenes, transcripts, and keyframes
         scenes_res = await db.execute(
-            select(VideoScene).where(VideoScene.media_asset_id.in_(media_ids))
+            select(VideoScene).where(VideoScene.media_asset_id.in_(media_ids)).limit(5000)
         )
         scenes = scenes_res.scalars().all()
 
         trans_res = await db.execute(
-            select(TranscriptSegment).where(TranscriptSegment.media_asset_id.in_(media_ids))
+            select(TranscriptSegment).where(TranscriptSegment.media_asset_id.in_(media_ids)).limit(5000)
         )
         transcripts = trans_res.scalars().all()
 
         kf_res = await db.execute(
-            select(Keyframe).where(Keyframe.media_asset_id.in_(media_ids))
+            select(Keyframe).where(Keyframe.media_asset_id.in_(media_ids)).limit(5000)
         )
         keyframes = kf_res.scalars().all()
+
+        # Group once by media (was: full nested scan per shot, O(N^2)).
+        from collections import defaultdict
+        scenes_by_media: Dict[Any, list] = defaultdict(list)
+        for _s in scenes:
+            scenes_by_media[_s.media_asset_id].append(_s)
+        trans_by_media: Dict[Any, list] = defaultdict(list)
+        for _t in transcripts:
+            trans_by_media[_t.media_asset_id].append(_t)
+        kf_by_shot = {k.shot_id: k for k in keyframes if k.shot_id}
+        kf_by_media: Dict[Any, list] = defaultdict(list)
+        for _k in keyframes:
+            kf_by_media[_k.media_asset_id].append(_k)
 
         # Build corpus and descriptors for each shot
         shot_data_list = []
@@ -192,9 +229,8 @@ async def search_shots(
         for shot, filename in shot_rows:
             # Overlapping scenes
             overlapping_scenes = [
-                s for s in scenes
-                if s.media_asset_id == shot.media_asset_id
-                and s.start_time <= shot.end_time
+                s for s in scenes_by_media.get(shot.media_asset_id, [])
+                if s.start_time <= shot.end_time
                 and s.end_time >= shot.start_time
             ]
             scene_texts = [s.description for s in overlapping_scenes if s.description]
@@ -202,23 +238,17 @@ async def search_shots(
 
             # Overlapping transcripts
             overlapping_trans = [
-                t for t in transcripts
-                if t.media_asset_id == shot.media_asset_id
-                and t.start_time <= shot.end_time
+                t for t in trans_by_media.get(shot.media_asset_id, [])
+                if t.start_time <= shot.end_time
                 and t.end_time >= shot.start_time
             ]
             trans_texts = [t.text for t in overlapping_trans if t.text]
 
             # Matching keyframe for thumbnail
-            matching_kf = next(
-                (
-                    k for k in keyframes
-                    if k.shot_id == shot.id or (
-                        k.media_asset_id == shot.media_asset_id
-                        and shot.start_time <= k.timestamp <= shot.end_time
-                    )
-                ),
-                None
+            matching_kf = kf_by_shot.get(shot.id) or next(
+                (k for k in kf_by_media.get(shot.media_asset_id, [])
+                 if shot.start_time <= k.timestamp <= shot.end_time),
+                None,
             )
 
             # Build readable description
@@ -253,24 +283,24 @@ async def search_shots(
                 "media_id": shot.media_asset_id,
             })
 
-        # 3. Check for sentence-transformers
-        scores = None
-        try:
-            from sentence_transformers import SentenceTransformer, util
-            model = SentenceTransformer("all-MiniLM-L6-v2")
-            q_emb = model.encode(query_str, convert_to_tensor=True)
-            d_embs = model.encode(all_descriptions, convert_to_tensor=True)
-            sims = util.cos_sim(q_emb, d_embs)[0].tolist()
-            scores = [round(max(0.0, float(s)), 2) for s in sims]
-        except Exception:
-            scores = None
-
-        # 4. Fallback to TF-IDF / keyword matching if sentence-transformers not available
-        if scores is None:
-            scores = [
-                _compute_keyword_score(query_str, item["description"], all_descriptions)
+        # 3/4. Semantic scores if the optional model is installed (cached
+        # process-wide), else TF-IDF with document frequencies computed
+        # ONCE (was O(docs^2 x terms) rescans). CPU work off event loop.
+        def _score_all() -> List[float]:
+            semantic = _semantic_scores(query_str, all_descriptions)
+            if semantic is not None:
+                return semantic
+            lowered = [d.lower() for d in all_descriptions]
+            doc_freq = {
+                term: sum(1 for d in lowered if term in d)
+                for term in set(_tokenize(query_str))
+            }
+            return [
+                _compute_keyword_score(
+                    query_str, item["description"], all_descriptions, doc_freq)
                 for item in shot_data_list
             ]
+        scores = await asyncio.to_thread(_score_all)
 
         # 5. Filter and rank results
         ranked_items = []
@@ -406,7 +436,7 @@ async def search_video_segments(
         trans_rows = []
         if media_ids:
             t_res = await db.execute(
-                select(TranscriptSegment).where(TranscriptSegment.media_asset_id.in_(media_ids))
+                select(TranscriptSegment).where(TranscriptSegment.media_asset_id.in_(media_ids)).limit(5000)
             )
             trans_rows = t_res.scalars().all()
 

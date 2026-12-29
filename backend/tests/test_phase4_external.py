@@ -281,11 +281,11 @@ async def test_swarm_story_agent_accepts_valid_llm_clips(stub_llm):
 @pytest.fixture
 def s3_service(monkeypatch):
     pytest.importorskip("boto3")
-    monkeypatch.setenv("AWS_S3_BUCKET", "phase4-test-bucket")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.delenv("S3_ENDPOINT", raising=False)
+    monkeypatch.setattr(settings, "S3_BUCKET", "phase4-test-bucket")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY", "test-access-key")
+    monkeypatch.setattr(settings, "S3_SECRET_KEY", "test-secret-key")
+    monkeypatch.setattr(settings, "S3_REGION", "us-east-1")
+    monkeypatch.setattr(settings, "S3_ENDPOINT", None)
     from app.services.storage.s3_storage import S3StorageService
     return S3StorageService()
 
@@ -387,13 +387,13 @@ def test_storage_factory_honours_provider_env(monkeypatch):
     from app.services.storage.s3_storage import S3StorageService
 
     monkeypatch.setattr(storage, "_storage_manager", None)
-    monkeypatch.setenv("STORAGE_PROVIDER", "local")
+    monkeypatch.setattr(settings, "STORAGE_PROVIDER", "local")
     assert isinstance(storage.get_storage_service(), storage.LocalStorageService)
 
-    monkeypatch.setenv("STORAGE_PROVIDER", "s3")
-    monkeypatch.setenv("AWS_S3_BUCKET", "phase4-test-bucket")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
+    monkeypatch.setattr(settings, "STORAGE_PROVIDER", "s3")
+    monkeypatch.setattr(settings, "S3_BUCKET", "phase4-test-bucket")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY", "test-access-key")
+    monkeypatch.setattr(settings, "S3_SECRET_KEY", "test-secret-key")
     # Constructing the S3 client performs no network I/O; first use would.
     assert isinstance(storage.get_storage_service(), S3StorageService)
 

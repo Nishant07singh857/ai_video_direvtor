@@ -1,15 +1,21 @@
+# Multi-stage: builder installs runtime deps into a venv (no compiler /
+# libpq-dev in the final image); runtime keeps only ffmpeg + curl +
+# postgresql-client-16 (pg_dump/psql matching pgvector/pgvector:pg16;
+# Debian bookworm's default client is 15 and pg_dump refuses a newer
+# server). Test deps are NOT installed (requirements-dev.txt is CI-only).
+FROM python:3.11-slim AS builder
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
 FROM python:3.11-slim
-
 WORKDIR /app
-ENV PYTHONPATH=/app:/app/backend
-
-# Install system dependencies including FFmpeg for media analysis & rendering
-# postgresql-client-16 (pg_dump/psql matching the pgvector/pgvector:pg16 server;
-# Debian bookworm's default client is 15 and pg_dump refuses a newer server).
-# Installed from the official PGDG apt repository.
+ENV PYTHONPATH=/app:/app/backend \
+    PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libpq-dev \
     ffmpeg \
     curl \
     ca-certificates \
@@ -21,29 +27,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && apt-get purge -y gnupg \
+    && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
-
-# Install Python dependencies
-COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application code
+COPY --from=builder /opt/venv /opt/venv
+# Application code (.dockerignore keeps .env/caches/media/node_modules
+# out of the context; plugins/ must ship or plugin discovery is empty
+# in prod -- plugin_manager resolves <repo>/plugins = /app/plugins).
 COPY backend/ ./backend/
 COPY video_engine/ ./video_engine/
-
-# Create dedicated non-root user and shared storage directories
+COPY plugins/ ./plugins/
 RUN groupadd --system appgroup && useradd --system --gid appgroup --create-home appuser \
     && mkdir -p /data/media /data/backups \
     && chown -R appuser:appgroup /app /data
-
 WORKDIR /app/backend
 USER appuser
-
-# Expose port
 EXPOSE 8000
-
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8000/api/v1/health/live || exit 1
-
-# Run the application
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -378,6 +378,8 @@ def _prod_settings(**overrides):
         "DATABASE_URL_SYNC": "postgresql://director:realpassword@db:5432/app",
         "REDIS_URL": "redis://:realpassword@redis:6379/0",
         "BACKEND_CORS_ORIGINS": "https://app.example.com",
+        "CELERY_ENABLED": True,
+        "RENDER_SYNC_FALLBACK": False,
     }
     kwargs.update(overrides)
     return Settings(**kwargs)

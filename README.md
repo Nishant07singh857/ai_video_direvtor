@@ -24,25 +24,25 @@ AI-assisted nonlinear video editing workspace built with **FastAPI**, **Next.js 
 - **Multi-Track Canonical Timeline:** Normalized `tracks[].clips[]` schema with optimistic locking (`expected_version` -> `409 Conflict`), snapshot-based undo, split/ripple-delete, Ripple/Roll/Slip/Slide trims (`trim-advanced`), J/K/L shuttle controls, and frame stepping.
 - **FFmpeg Compilation & GPU/CPU Rendering:** List-form `FFmpeg`/`FFprobe` subprocess execution with escaped `drawtext`/`subtitles` filter inputs, runtime hardware encoder probing (`nvenc`, `qsv`, `amf`, `videotoolbox`) with `libx264` fallback, SHA-256 `RenderCache` hit/miss reuse, and queued `POST /api/v1/rendering/jobs` Celery or sync-fallback dispatch.
 - **Audio, Color, Graphics & Multicam:** Multi-track `AudioMixer` (dB gain normalization, fades, ducking), `ColorWheels` & Lumetri grading (`eq` + `colorbalance`), compositing transforms, `xfade` transitions, FFmpeg 8kHz mono PCM + NumPy FFT cross-correlation multicam audio sync, Pillow image/thumbnail processing, and EDL/FCPXML/XMEML/OTIO interchange.
-- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), opt-in transcript/caption endpoints via pinned faster-whisper==1.2.1 (CPU int8, `base` model ~145MB; transcription is off by default — set `TRANSCRIPTION_ENABLED=true` to enable it, and only then may the model download on first use; while it is off or the model cannot load, endpoints return honest `501`/transcription-unavailable errors, never fake captions and never an implicit model download in the request path), deterministic/heuristic AI Director with opt-in perception storyline (YOLO object detection + OCR + faster-whisper transcript events grounded into story candidates/sequence roles; `PERCEPTION_ENABLED=true` + `pip install -r backend/requirements-perception.txt`, off by default, honest `501` when disabled/deps missing, weights download only on first explicit run; YOLO COCO classes detect generic objects/people/vehicles, not named characters; LLM story writer only when `LLM_ENABLED=true` configured, validated against grounded events with deterministic fallback), Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
+- **AI & Analysis Tools:** FFmpeg Smart Cut (scene/silence detection), opt-in transcript/caption endpoints via pinned faster-whisper==1.2.1 (CPU int8, default `small` model ~244MB; transcription is off by default — set `TRANSCRIPTION_ENABLED=true` to enable it, and only then may the model download on first use; while it is off or the model cannot load, endpoints return honest `501`/transcription-unavailable errors, never fake captions and never an implicit model download in the request path), deterministic/heuristic AI Director with perception storyline (YOLO object detection + OCR + faster-whisper transcript events grounded into story candidates/sequence roles; `PERCEPTION_ENABLED=true` by default in code + `pip install -r backend/requirements-perception.txt` for the optional deps -- the shipped Docker image does not install them, so prod perception degrades honestly -- honest `501`/skip notes when disabled/deps missing, weights download only on first explicit run; YOLO COCO classes detect generic objects/people/vehicles, not named characters; LLM story writer only when `LLM_ENABLED=true` configured, validated against grounded events with deterministic fallback), Cinematic Reasoning, AI Critic, and Natural Language command parser (`apply=False` JSON Patch preview + explicit `applyEdit` confirmation), plus optional OpenAI-compatible LLM integration (`LLM_ENABLED=true`) and NumPy Ridge preference training (`model_training.py`). *No local HuggingFace model weights are bundled.*
 
 ## Repository Layout
 
 ```text
 ai-video-director/
-├── backend/                  # FastAPI application (50 API modules; 325 routes counted via len(app.routes) 2026-12-23)
+├── backend/                  # FastAPI application (51 API modules; 337 routes, CI-asserted EXPECTED_ROUTE_COUNT 2026-12-29)
 │   ├── app/
 │   │   ├── api/              # Authenticated REST & WebSocket route modules
 │   │   ├── core/             # Config, security/JWT, dependencies, backup, timeline, DB
-│   │   ├── models/           # 56 SQLAlchemy ORM tables
+│   │   ├── models/           # 59 SQLAlchemy ORM tables
 │   │   ├── services/         # Domain, FFmpeg, AI, preset & storage services
 │   │   └── workers/          # Celery task definitions & separated queues
-│   ├── alembic/              # 14 explicit-DDL (frozen) Alembic revisions covering all 56 ORM tables
+│   ├── alembic/              # 16 explicit-DDL (frozen) Alembic revisions covering all 59 ORM tables
 │   └── tests/                # Pytest backend & FFmpeg E2E test suites
 ├── frontend/                 # Next.js 14 + TypeScript + Tailwind + Zustand
 │   ├── src/
 │   │   ├── app/              # App Router pages (/login, /register, /projects, /projects/[id], /admin, ...)
-│   │   ├── components/       # 57 TSX files (find frontend/src -name '*.tsx', 2026-12-16)
+│   │   ├── components/       # 50 TSX files in components/ (60 under frontend/src, 2026-12-29)
 │   │   └── lib/              # Axios API client (CSRF + cookie auth), stores, types
 │   └── e2e/                  # Playwright Chromium/Chrome E2E tests
 ├── video_engine/             # Standalone FFmpeg compiler, renderer, SmartCut & timeline builder
@@ -65,37 +65,53 @@ ai-video-director/
 
 ## Local Development Setup
 
-Copy `.env.example` to `.env` (or export variables in your shell) before starting services.
+Two different env files, do not mix them up:
+
+- **Local backend dev (no Docker):** `cp backend/.env.example backend/.env`
+  (development values, local SQLite, sync render fallback). The backend
+  reads `backend/.env` regardless of the working directory.
+- **Production Docker Compose:** `cp .env.example .env` at the repo root
+  and fill real secrets (compose reads the root `.env`). That template is
+  production-shaped (Postgres host `db`, placeholder secrets rejected at
+  startup) and will not work for a bare local `uvicorn`.
 
 ### 1. Required & Core Environment Variables
 
-See [`.env.example`](.env.example) for the complete reference:
+See [`.env.example`](.env.example) for the complete reference (every
+`Settings` field; prod compose forwards the same set via one anchor):
 
-- `SECRET_KEY`: Signing secret (`>= 32` chars; production startup rejects missing, short, or placeholder secrets).
-- `DATABASE_URL`: Async SQLAlchemy URL (`postgresql+asyncpg://...` in production, `sqlite+aiosqlite:///...` for local dev/tests).
-- `DATABASE_URL_SYNC`: Sync SQLAlchemy URL for Alembic and Celery workers (`postgresql://...` or `sqlite:///...`).
+- `SECRET_KEY`: Signing secret (`>= 32` chars; staging/production startup
+  rejects missing, short, or placeholder secrets; empty in development =
+  ephemeral per-process key).
+- `DATABASE_URL` / `DATABASE_URL_SYNC`: async/sync DB URLs (local dev
+  SQLite defaults are in `backend/.env.example`).
 - `MEDIA_STORAGE_ROOT`: Local storage directory for uploaded media and rendered outputs.
 - `BACKUPS_ROOT`: Private directory for project backup ZIPs (must be outside any public mount).
 - `REDIS_URL`: Redis connection string (`redis://localhost:6379/0`) for Celery and JTI revocation.
-- `BACKEND_CORS_ORIGINS`: Comma-separated allowed origins (e.g. `http://localhost:3000`).
-- `CELERY_ENABLED`: `true` in worker-backed deployments, `false` for local dev without Celery workers.
+- `BACKEND_CORS_ORIGINS`: Comma-separated allowed origins (e.g. `http://localhost:3000`; never `*` in staging/production).
+- `CELERY_ENABLED`: `true` in worker-backed deployments, `false` for local dev without Celery workers (staging/production reject `false` + sync fallback).
 - `RENDER_SYNC_FALLBACK`: `true` for local single-process preview/export fallback when Celery is disabled; set `false` in production so missing workers fail loudly with `503`.
 - `NEXT_PUBLIC_API_URL` *(frontend)*: Build/runtime API base URL. In browser on `localhost`/`127.0.0.1` it resolves to `http://<hostname>:8000/api/v1`; for remote TLS deployments set `https://api.example.com/api/v1` or put `/api/v1` behind a reverse proxy.
-- Optional: `STORAGE_PROVIDER` (`local` or `s3`), `S3_*`, `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `POSTGRES_*`, `TRANSCRIPTION_ENABLED` (opt-in faster-whisper speech-to-text, default `false`; enabling it may download the ~145MB `base` model on first use).
+- Optional: `STORAGE_PROVIDER` (`local` or `s3`; `s3` requires `S3_BUCKET`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` in staging/production), `S3_*`, `LLM_ENABLED`, `LLM_API_URL`, `LLM_API_KEY`, `POSTGRES_*`, `TRANSCRIPTION_ENABLED` (opt-in faster-whisper speech-to-text, default `false`; enabling it may download the ~244MB `small` model on first use).
 
 ### 2. Backend
 
 ```bash
+cp backend/.env.example backend/.env   # from repo root, once
 cd backend
-pip install -r requirements.txt
-alembic upgrade head
+pip install -r requirements.txt        # runtime; requirements-dev.txt adds pytest
+python ../scripts/seed_demo_project.py # creates SQLite tables + demo user/project (idempotent)
 uvicorn app.main:app --reload --port 8000
 ```
 
-Optional sample data (demo user + project with a ready timeline, so the
-editor does not open empty): `python scripts/seed_demo_project.py`
-(idempotent; login `demo@ai-video-director.local` / `demo12345` unless
-overridden — demo-only, change it).
+Notes that used to break this path: Alembic migrations are Postgres-only
+(`gen_random_uuid()` defaults), so `alembic upgrade head` does **not** work
+against local SQLite -- the seed script creates the SQLite tables
+(`create_all`, dev only). For Postgres locally, start the dev compose DB
+(`docker compose -f docker/docker-compose.yml up -d postgres redis`), point
+`DATABASE_URL` at it, and only then run `alembic upgrade head`. Demo login:
+`demo@ai-video-director.local` / `demo12345` unless overridden (demo-only,
+change it).
 
 ### 3. Frontend
 
@@ -119,20 +135,21 @@ Open `http://localhost:3000`. Interactive API docs are available at `http://loca
 Full setup/cost/live-verification guide: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). Live state of every integration: authenticated `GET /api/v1/integrations/status` (secret-free; `available` = configured + locally detectable, not proof a live external call succeeds). Covered by `backend/tests/test_phase4_external.py` + `test_integrations_status.py`; what those tests do and do not prove:
 
 - **LLM (opt-in, no bundled model):** only when `LLM_ENABLED=true` with `LLM_API_URL` + `LLM_MODEL` pointing at an OpenAI-compatible chat-completions endpoint. Tests drive `call_llm` against a local stub server and validate story drafts against grounded perception evidence (hallucinated shot IDs/timestamps/entities are rejected) — they do not prove any real provider's output quality. Disabled/unconfigured or provider errors fail visibly (`501`/error), never with invented text.
-- **S3 storage (`STORAGE_PROVIDER=s3`):** requires a real bucket + credentials (`S3_*`/`AWS_*`). Tests use botocore's Stubber to verify request shaping and error mapping (missing key -> `None`/`False`, permission errors propagate); no live AWS/MinIO bucket is exercised.
+- **S3 storage (`STORAGE_PROVIDER=s3`):** requires a real bucket + credentials (`S3_*` only; no default bucket). Tests use botocore's Stubber to verify request shaping and error mapping (missing key -> `None`/`False`, permission errors propagate); no live AWS/MinIO bucket is exercised.
 - **Redis + Celery:** production rendering/AI queues (`render_gpu`, `ai_analysis`, `maintenance`) need a real Redis broker and running workers. **Production requires `REDIS_PASSWORD`** (strong, unique) with the same password embedded in `REDIS_URL` (`redis://:<password>@redis:6379/0`); prod compose enforces `--requirepass` + AOF persistence and startup rejects placeholder passwords. Passwordless Redis is local-dev only — anyone with Redis access can inject Celery tasks; without them, dispatch fails or (local dev only) falls back to sync rendering when `RENDER_SYNC_FALLBACK=true`. Tests verify topology/registration/routing and eager dispatch, plus honest connection failure — not a live broker round-trip (CI separately pings a real Redis service).
 - **GPU encoding:** hardware encoders (`nvenc`/`qsv`/`amf`/`videotoolbox`) are reported usable only after a runtime 1-frame FFmpeg test passes; a compiled-in encoder on a GPU-less host is reported compiled-but-unusable, and rendering falls back to CPU `libx264`. No GPU is required, and none is claimed when absent.
 - **Whisper transcription / captions (opt-in):** off by default (`TRANSCRIPTION_ENABLED=false`). Easy setup: `python scripts/download_whisper_model.py` (default `small` ~244MB, Hindi-usable; `--size tiny` ~75MB for a quick test), then set the printed env (`TRANSCRIPTION_ENABLED=true` + model dir) and restart. Nothing downloads implicitly. While off or unavailable, endpoints return honest `501`/unavailable results, never fake captions.
 - **Perception (YOLO+OCR):** on by default with graceful degradation. Light route: `pip install -r backend/requirements-perception.txt` + `python scripts/download_perception_model.py` (pinned YOLO ONNX ~9.4MB, SHA-256 verified, into `./models/`; no torch). Hook/climax roles then follow perception salience. YOLO COCO classes are generic (person/cat/teddy bear), not named characters; runs are synchronous and capped at `PERCEPTION_MAX_FRAMES` (300) sampled frames. No route ready -> per-kind skip notes / honest `501`, never fake detections.
 - **3D — effects, not character generation:** parallax/perspective/cube/3D-text effects on your footage are built in. **Asal 3D character/scene generation is not in this product** (it needs an external video/3D model) and is labelled `not_supported`, never faked. A real Blender scene render route exists if you install Blender yourself (`BLENDER_PATH` or PATH; absent -> honest `501`).
 - **Music — upload only:** no bundled library, no music generation. Upload an audio file and it is laid as a ducked background track; request music without a file and you get a warning, never fake music.
-- **Docker Compose:** CI validates both compose files (`docker compose config`) and builds both images; a full production stack boot (API + workers + Postgres + Redis + frontend together) is an operator deployment step, not something the test suite runs.
+- **Docker Compose:** CI validates both compose files, builds both images, and boots the prod stack subset (db + redis + migrate + api) to `/health/ready`; a full boot with workers + frontend together remains an operator deployment step.
 
 ## Testing & Verification
 
 ```bash
 # Backend suite (uses isolated SQLite DBs + real FFmpeg/FFprobe binaries)
 cd backend
+pip install -r requirements-dev.txt
 python -u -m pytest tests/ -q --tb=short
 
 # Backend static typecheck

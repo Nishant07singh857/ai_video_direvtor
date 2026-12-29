@@ -45,8 +45,11 @@ else:
     engine = create_async_engine(
         settings.DATABASE_URL,
         echo=settings.DEBUG,
-        pool_size=10,
-        max_overflow=10,
+        # Pool budget: api(2 workers)+3 celery processes x (5+5) = 50
+        # connections max, half of default Postgres max_connections=100
+        # (was 10+10 per process = up to 100, starving migrations/admin).
+        pool_size=5,
+        max_overflow=5,
         pool_timeout=60,
         pool_recycle=1800,
         pool_pre_ping=True,
@@ -105,6 +108,7 @@ def db_error_http_exception(exc: Exception, context: str) -> HTTPException:
     return HTTPException(status_code=500, detail="Internal server error")
 
 
-async def init_db() -> None:
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+# NOTE: no init_db()/create_all helper here on purpose: schema comes from
+# Alembic migrations (Postgres). A create_all shortcut wired into prod
+# would silently drift from migrations. Dev SQLite tables are created by
+# scripts/seed_demo_project.py explicitly.
