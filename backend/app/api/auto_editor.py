@@ -11,6 +11,7 @@ POST /projects/{id}/auto-editor/blender -> real 3D scene render route;
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import uuid
 from pathlib import Path
@@ -215,7 +216,7 @@ class BlenderRequest(BaseModel):
     duration_seconds: float = Field(default=3.0, gt=0, le=30)
 
 
-@router.post("/projects/{project_id}/auto-editor/blender", status_code=202)
+@router.post("/projects/{project_id}/auto-editor/blender")
 async def blender_3d_render(
     project_id: uuid.UUID,
     body: BlenderRequest,
@@ -259,8 +260,11 @@ async def blender_3d_render(
         f"bpy.context.scene.render.filepath={str(out_dir / 'frame_')!r}\n"
         "bpy.ops.render.render(animation=True)\n",
         encoding="utf-8")
-    proc = subprocess.run(
-        [blender, "-b", "--python", str(script)],
+    # Off the event loop: a synchronous subprocess here froze the whole
+    # API (health checks included) for up to 600s per call (audit #13).
+    # Still synchronous for the caller, hence 200 not 202.
+    proc = await asyncio.to_thread(
+        subprocess.run, [blender, "-b", "--python", str(script)],
         capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise HTTPException(status_code=502, detail={

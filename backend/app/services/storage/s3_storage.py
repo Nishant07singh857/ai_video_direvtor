@@ -3,25 +3,31 @@
 from __future__ import annotations
 
 import io
-import os
 from typing import BinaryIO, Optional
 
 import boto3
 from botocore.exceptions import ClientError
+
+from app.core.config import settings
 
 
 class S3StorageService:
     """S3 object storage implementation for production deployments."""
 
     def __init__(self):
-        self.bucket_name = os.getenv("AWS_S3_BUCKET") or os.getenv("S3_BUCKET") or "ai-video-director-media"
-        endpoint_url = os.getenv("S3_ENDPOINT") or None
+        # Settings is the single config system (S3_*); the old AWS_* env
+        # aliases and hardcoded default bucket are gone -- a misconfigured
+        # deploy must fail loudly, not silently target a guessed bucket.
+        if not settings.S3_BUCKET:
+            raise RuntimeError(
+                "STORAGE_PROVIDER=s3 requires S3_BUCKET (no default bucket)")
+        self.bucket_name = settings.S3_BUCKET
         self.s3_client = boto3.client(
             "s3",
-            endpoint_url=endpoint_url,
-            aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID") or os.getenv("S3_ACCESS_KEY"),
-            aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY") or os.getenv("S3_SECRET_KEY"),
-            region_name=os.getenv("AWS_REGION", "us-east-1"),
+            endpoint_url=settings.S3_ENDPOINT or None,
+            aws_access_key_id=settings.S3_ACCESS_KEY,
+            aws_secret_access_key=settings.S3_SECRET_KEY,
+            region_name=settings.S3_REGION,
         )
 
     def save(self, key: str, content: BinaryIO) -> str:

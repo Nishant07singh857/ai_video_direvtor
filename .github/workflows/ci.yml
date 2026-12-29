@@ -2,9 +2,18 @@ name: CI
 
 on:
   push:
-    branches: [main, 'fix/**']
+    branches: [main, 'fix/**', 'feat/**']
   pull_request:
     branches: [main]
+
+# Least-privilege token + cancel superseded runs + bounded jobs
+# (defaults were write-ish token scope and a 360-minute timeout).
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 # Gap 3: CI must test the production path, not only SQLite.
 # - backend-sqlite: fast gate (ruff, mypy, route-count assert, pytest+coverage)
@@ -15,13 +24,16 @@ on:
 #   is migrations + alembic check + tests/test_gap*_*.py PG checks gated on
 #   TEST_DATABASE_URL_SYNC (set only here). Changing conftest is out of
 #   Team B ownership; coordinator follow-up.
-# - docker: build both images + validate both compose files.
+# - docker: build both images, validate both compose files, and BOOT
+#   the prod stack (db+redis+migrate+api+workers -> /health/ready;
+#   readiness gates on a live Celery worker, so workers must run).
 # - frontend: tsc + eslint (npm run lint) + build, Node 20 (matches Dockerfile).
 # - e2e: Playwright journey (unchanged scope).
 
 jobs:
   backend-sqlite:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PYTHONPATH: .:..
       CELERY_ENABLED: 'false'
@@ -41,13 +53,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-${{ hashFiles('backend/requirements.txt') }}
+          key: pip-${{ hashFiles('backend/requirements.txt', 'backend/requirements-dev.txt', 'backend/pyproject.toml') }}
       - name: Install dependencies (incl. pinned mypy/ruff from pyproject dev extras)
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
           pip install "mypy==1.10.0" "ruff==0.4.4"
-      - name: Ruff (backend)
-        run: python -m ruff check app tests
+      - name: Ruff (backend + scripts/plugins; video_engine has 13 pre-existing errors incl. F821 -- render-team burn-down, not gated yet)
+        run: |
+          python -m ruff check app tests
+          python -m ruff check ../scripts ../plugins
       - name: Mypy (real gate, baseline config in pyproject.toml)
         run: python -m mypy app
       - name: Route count assert (exact; update EXPECTED_ROUTE_COUNT deliberately)
@@ -64,10 +78,11 @@ jobs:
           )
           PY
       - name: Run tests with coverage gate
-        run: python -m pytest tests/ -q --tb=short --cov=app --cov-report=term --cov-fail-under=50  # measured 57% total 2026-12-16
+        run: python -m pytest tests/ -q --tb=short --durations=20 --cov=app --cov-report=term --cov-fail-under=50  # measured 57% total 2026-12-16; durations surface slow/flaky tests
 
   backend-postgres:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -113,7 +128,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg postgresql-client
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
       - name: Migrations on real Postgres (pgvector) + alembic check (zero drift gate)
         run: |
           mkdir -p /tmp/ai_vd_ci_media /tmp/ai_vd_ci_backups
@@ -130,6 +145,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose files
@@ -155,9 +171,36 @@ jobs:
         run: |
           docker build -f docker/Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1 -t ai-video-director-frontend:ci .
           test "$(docker run --rm --entrypoint id ai-video-director-frontend:ci -u)" != "0"
+      - name: Compose-boot smoke (migrate -> api ready; prod stack actually boots)
+        env:
+          SECRET_KEY: ci-ephemeral-secret-key-at-least-32-chars
+          POSTGRES_USER: director
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: ai_video_director
+          DATABASE_URL: postgresql+asyncpg://director:ci-only-password@db:5432/ai_video_director
+          DATABASE_URL_SYNC: postgresql://director:ci-only-password@db:5432/ai_video_director
+          REDIS_PASSWORD: ci-ephemeral-redis-password
+          REDIS_URL: redis://:ci-ephemeral-redis-password@redis:6379/0
+          BACKEND_CORS_ORIGINS: http://localhost:3000
+          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+        run: |
+          docker compose -f docker-compose.prod.yml up -d db redis migrate api worker-render worker-ai worker-maintenance
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health/ready; then ok=1; break; fi
+            sleep 2
+          done
+          if [ "$ok" != "1" ]; then
+            docker compose -f docker-compose.prod.yml logs --tail=100
+            docker compose -f docker-compose.prod.yml down -v
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:8000/api/v1/health/live
+          docker compose -f docker-compose.prod.yml down -v
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -182,7 +225,8 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
-    needs: [backend-sqlite, frontend]
+    timeout-minutes: 30
+    needs: [backend-sqlite, frontend, docker]
     # Migrations are Postgres-targeted (gen_random_uuid() defaults); running
     # `alembic upgrade head` on SQLite cannot work (verified 2026-12-16), so
     # E2E runs on the same pgvector Postgres + Redis as production.
@@ -236,5 +280,44 @@ jobs:
           cd backend
           python -m alembic upgrade head
           python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/health; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" != "1" ]; then echo "backend never became healthy"; exit 1; fi
           cd ../frontend && PW_USE_START=true npx playwright test --reporter=list
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  audit:
+    # Dependency vulnerability scan (was: none). pip-audit gates, with
+    # one documented ignore: pillow 13.0.0 CVE-2026-137940 has no fix
+    # version published as of 2026-12-29 (verified locally); remove the
+    # ignore when a fixed pillow ships (Dependabot watches pip).
+    # npm audit is report-only for now: frontend dep upgrades are the
+    # frontend team's call; tighten to a gate once it is clean.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: pip-audit (runtime requirements)
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: npm audit (report-only)
+        working-directory: frontend
+        continue-on-error: true
+        run: npm audit --audit-level=high

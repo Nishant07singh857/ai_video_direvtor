@@ -8,8 +8,12 @@ version = "0.1.0"
 description = "Video Engine for AI Video Director"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+# Imported by video_engine modules; pinned in backend/requirements.txt
+# (the shipped install path). Declared here so the metadata is not a lie.
+dependencies = ["numpy>=1.26.0", "opencv-python-headless>=4.9.0", "pillow==13.0.0"]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["video_engine*"]
+# The importable package IS this directory (video_engine/__init__.py),
+# imported with the repo root on PYTHONPATH -- setuptools find from
+# inside the package cannot discover it, so no packages.find is declared.
+[tool.setuptools]
+py-modules = []

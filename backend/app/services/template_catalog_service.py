@@ -168,7 +168,7 @@ def _slugify(text: str) -> str:
 def build_catalog() -> list[dict[str, Any]]:
     catalog: list[dict[str, Any]] = []
     for ci, (cat_slug, name, group, mood, music, texts) in enumerate(_CATEGORIES):
-        # 75 categories x 2 variants = 150 templates (100-200 range).
+        # 98 categories x 2 variants = 196 templates (incl. 24 instagram_trending = 48).
         # Variant A is always a vertical reel; variant B rotates
         # YouTube/square so every aspect is covered across the library.
         if group == "3d_animation":
