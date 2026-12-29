@@ -1,16 +1,18 @@
-version: '3.8'
-
+# DEV ONLY stack: bind-mounted source + uvicorn --reload, passwordless
+# Redis, published DB ports bound to 127.0.0.1. It does NOT test the
+# shipped image the way docker-compose.prod.yml does; prod behaviour
+# (env set, queues) is mirrored where feasible, see README.
 services:
   postgres:
     image: pgvector/pgvector:pg16  # pgvector: video_shots.embedding Vector column requires the extension
     container_name: ai-video-director-postgres
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,9 +24,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: ai-video-director-redis
-    restart: always
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -38,7 +40,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.backend
     container_name: ai-video-director-backend
-    restart: always
+    restart: unless-stopped
     environment:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
       - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
@@ -55,7 +57,7 @@ services:
       - API_V1_PREFIX=/api/v1
       - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS:-http://localhost:3000}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -73,7 +75,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.backend
     container_name: ai-video-director-worker-render
-    restart: always
+    restart: unless-stopped
     environment:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
       - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
@@ -83,6 +85,13 @@ services:
       - MEDIA_STORAGE_ROOT=/data/media
       - STORAGE_PROVIDER=local
       - CELERY_ENABLED=true
+      - LLM_ENABLED=${LLM_ENABLED:-false}
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-false}
+      - TRANSCRIPTION_MODEL_SIZE=${TRANSCRIPTION_MODEL_SIZE:-small}
+      - PERCEPTION_ENABLED=${PERCEPTION_ENABLED:-true}
+      - PERCEPTION_OCR_ENGINE=${PERCEPTION_OCR_ENGINE:-tesseract}
+      - PERCEPTION_MAX_FRAMES=${PERCEPTION_MAX_FRAMES:-900}
+      - BACKUPS_ROOT=/data/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,7 +108,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.backend
     container_name: ai-video-director-worker-ai
-    restart: always
+    restart: unless-stopped
     environment:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
       - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
@@ -109,6 +118,13 @@ services:
       - MEDIA_STORAGE_ROOT=/data/media
       - STORAGE_PROVIDER=local
       - CELERY_ENABLED=true
+      - LLM_ENABLED=${LLM_ENABLED:-false}
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-false}
+      - TRANSCRIPTION_MODEL_SIZE=${TRANSCRIPTION_MODEL_SIZE:-small}
+      - PERCEPTION_ENABLED=${PERCEPTION_ENABLED:-true}
+      - PERCEPTION_OCR_ENGINE=${PERCEPTION_OCR_ENGINE:-tesseract}
+      - PERCEPTION_MAX_FRAMES=${PERCEPTION_MAX_FRAMES:-900}
+      - BACKUPS_ROOT=/data/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,7 +141,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.backend
     container_name: ai-video-director-worker-maintenance
-    restart: always
+    restart: unless-stopped
     environment:
       - DATABASE_URL=${DATABASE_URL:?set DATABASE_URL}
       - DATABASE_URL_SYNC=${DATABASE_URL_SYNC:?set DATABASE_URL_SYNC}
@@ -135,6 +151,13 @@ services:
       - MEDIA_STORAGE_ROOT=/data/media
       - STORAGE_PROVIDER=local
       - CELERY_ENABLED=true
+      - LLM_ENABLED=${LLM_ENABLED:-false}
+      - TRANSCRIPTION_ENABLED=${TRANSCRIPTION_ENABLED:-false}
+      - TRANSCRIPTION_MODEL_SIZE=${TRANSCRIPTION_MODEL_SIZE:-small}
+      - PERCEPTION_ENABLED=${PERCEPTION_ENABLED:-true}
+      - PERCEPTION_OCR_ENGINE=${PERCEPTION_OCR_ENGINE:-tesseract}
+      - PERCEPTION_MAX_FRAMES=${PERCEPTION_MAX_FRAMES:-900}
+      - BACKUPS_ROOT=/data/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,7 +167,7 @@ services:
       - ../backend:/app/backend
       - ../video_engine:/app/video_engine
       - media_data:/data/media
-    command: celery -A app.workers:celery_app worker --loglevel=info --queues=maintenance
+    command: celery -A app.workers:celery_app worker --beat --schedule=/tmp/celerybeat-schedule --loglevel=info --queues=maintenance,dead_letter
 
   frontend:
     build:
@@ -153,11 +176,11 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     container_name: ai-video-director-frontend
-    restart: always
+    restart: unless-stopped
     environment:
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - backend
 

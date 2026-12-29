@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -129,7 +128,7 @@ def get_storage_manager() -> StorageManager:
 
 
 def get_storage_service() -> StorageService:
-    provider = os.environ.get("STORAGE_PROVIDER", settings.STORAGE_PROVIDER).lower()
+    provider = settings.STORAGE_PROVIDER.lower()
     if provider == "s3":
         return get_storage_manager().s3
     return _local_storage

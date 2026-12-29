@@ -162,8 +162,9 @@ Bearer-authenticated requests never need CSRF headers. CORS allows headers
 ## 4. Media access
 
 - Upload: `POST /api/v1/projects/{project_id}/media` (multipart, streamed,
-  SHA-256 verified, `MAX_UPLOAD_SIZE` default 5 GiB). No resumable/chunked
-  upload protocol; a failed upload restarts from zero.
+  SHA-256 verified, `MAX_UPLOAD_SIZE` default 5 GiB). A resumable chunked
+  protocol also exists (`POST .../media/uploads`, `PUT .../uploads/{id}/chunk`;
+  see `docs/UPLOAD_RESUME_RECOVERY.md`) for large files on flaky links.
 - Authenticated stream: `GET /api/v1/media/{media_id}/stream` (owner/member
   checked, `Accept-Ranges: bytes` for seeking).
 - Signed URLs: `GET /api/v1/media/{media_id}/signed-url?ttl_seconds=300&kind=source`
@@ -287,8 +288,8 @@ signed URLs.
 - `GET /auto-editor/capabilities` — honest mode/3D/Blender labels.
 - `POST /projects/{id}/auto-editor/blender` — real 3D scene render via
   Blender headless; honest `501` when Blender is not installed.
-- `GET /templates/catalog?q=&group=&category=&aspect_ratio=` — 148
-  built-in ready templates (business/marketing/travel/personal/3D),
+- `GET /templates/catalog?q=&group=&category=&aspect_ratio=` — 196
+  built-in ready templates (98 categories x 2 variants; business/marketing/travel/personal/3D/Instagram),
   recipe-generated; preview cards are style cards, not rendered
   previews. `GET /templates/catalog/{slug}` for full slots.
 - `POST /templates/catalog/{slug}/apply` — one-click apply with the

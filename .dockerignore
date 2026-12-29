@@ -1,0 +1,60 @@
+# Build context is the repo root for both images (docker-compose*.yml
+# context: . / ..). Without this file a developer's filled .env, caches
+# and media were copied into image layers by the wholesale COPYs in
+# docker/Dockerfile.backend / Dockerfile.frontend (audit P0 #1).
+# Secrets / env (examples stay: they are templates, no real values)
+.env
+.env.*
+!**/.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+credentials.json
+token.json
+# VCS / agent / IDE
+.git
+.git/**
+.agents
+.claude
+.vscode
+.idea
+# Python caches / venvs / test artefacts
+__pycache__
+**/__pycache__
+*.py[cod]
+.mypy_cache
+.pytest_cache
+.coverage
+htmlcov
+.venv
+venv
+*.egg-info
+# Node / Next build output (rebuilt in image)
+node_modules
+**/node_modules
+.next
+frontend/.next
+out
+.turbo
+*.tsbuildinfo
+test-results
+playwright-report
+# Local media / backups / databases / models (runtime volumes, not image)
+media
+backend/media
+backups
+backend/backups
+uploads
+*.db
+*.sqlite3
+*.db-shm
+*.db-wal
+models
+*.onnx
+*.part
+# Misc local files
+*.log
+logs
+.DS_Store

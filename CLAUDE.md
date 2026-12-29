@@ -1,9 +1,16 @@
-## graphify
+## Project notes for agents
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
-
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- There is NO graphify knowledge graph in this repo (the old instructions
+  pointed at a `graphify-out/` directory that does not exist). Use grep /
+  file reads for codebase questions.
+- Counts that docs quote are CI-asserted where feasible: routes
+  (`EXPECTED_ROUTE_COUNT` in `backend/tests/test_gap3_ci_contract.py`),
+  env parity + doc counts (`backend/tests/test_root_cause_infra.py`).
+  Update them in the same PR when they change.
+- Env truth: root `.env.example` = prod compose; `backend/.env.example`
+  = local dev. `docker-compose.prod.yml` forwards every Settings field
+  via the single `x-backend-env` anchor -- do not hand-duplicate env
+  lists per service.
+- Runtime deps: `backend/requirements.txt`; test deps:
+  `backend/requirements-dev.txt`. Keep `backend/pyproject.toml` in sync
+  (drift test in `test_gap3_ci_contract.py`).
