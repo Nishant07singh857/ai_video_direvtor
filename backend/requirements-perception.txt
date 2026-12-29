@@ -10,7 +10,7 @@
 # yolov10n.onnx ~9MB; export once with ultralytics or place a trusted
 # file at PERCEPTION_YOLO_ONNX_MODEL / ./models/yolov8n.onnx).
 # CPU inference 0.10-0.27s/frame, no torch.
-onnxruntime>=1.17.0
+onnxruntime>=1.32.0
 # Light OCR (PERCEPTION_OCR_ENGINE=tesseract, the default): also needs
 # the system tesseract binary + Hindi data
 # (apt install tesseract-ocr tesseract-ocr-hin).
