@@ -131,5 +131,12 @@ def get_storage_manager() -> StorageManager:
 def get_storage_service() -> StorageService:
     provider = os.environ.get("STORAGE_PROVIDER", settings.STORAGE_PROVIDER).lower()
     if provider == "s3":
-        return get_storage_manager().s3
+        # Fail fast, honestly (H-3): config already refuses s3 at boot;
+        # an env override after boot must not resurrect per-request 500s
+        # from the 39 get_path call sites S3 cannot serve.
+        raise RuntimeError(
+            "STORAGE_PROVIDER=s3 is not supported yet: media streaming, "
+            "proxies, rendering and backup require local filesystem paths. "
+            "Use STORAGE_PROVIDER=local."
+        )
     return _local_storage

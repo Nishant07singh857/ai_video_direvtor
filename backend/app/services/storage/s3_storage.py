@@ -14,7 +14,11 @@ class S3StorageService:
     """S3 object storage implementation for production deployments."""
 
     def __init__(self):
-        self.bucket_name = os.getenv("AWS_S3_BUCKET") or os.getenv("S3_BUCKET") or "ai-video-director-media"
+        self.bucket_name = os.getenv("AWS_S3_BUCKET") or os.getenv("S3_BUCKET")
+        if not self.bucket_name:
+            # No silent default bucket: writing to a guessed bucket is
+            # worse than failing fast.
+            raise RuntimeError("S3 bucket is not configured (set S3_BUCKET)")
         endpoint_url = os.getenv("S3_ENDPOINT") or None
         self.s3_client = boto3.client(
             "s3",
@@ -59,6 +63,12 @@ class S3StorageService:
             if code in {"404", "NoSuchKey", "NotFound"}:
                 return False
             raise
+
+    def get_path(self, key: str) -> str:
+        raise NotImplementedError(
+            "S3 storage has no local filesystem path; this code path "
+            "requires local storage (STORAGE_PROVIDER=local)"
+        )
 
     def get_url(self, key: str, expires_in: int = 3600) -> str:
         """Generate a time-limited presigned GET URL for the object."""

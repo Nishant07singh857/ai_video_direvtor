@@ -2,20 +2,29 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class UserBase(BaseModel):
     email: EmailStr
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=255)
 
 
 class UserCreate(UserBase):
     password: str = Field(..., min_length=8)
 
+    @field_validator("password")
+    @classmethod
+    def _password_within_bcrypt_limit(cls, value: str) -> str:
+        # bcrypt only uses the first 72 bytes; silently truncating made
+        # distinct long passwords collide on their prefix (L-2).
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("password must be at most 72 bytes")
+        return value
+
 
 class UserUpdate(BaseModel):
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=255)
     is_active: Optional[bool] = None
 
 
@@ -40,7 +49,7 @@ class TokenData(BaseModel):
 
 class ProjectBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
-    description: Optional[str] = None
+    description: Optional[str] = Field(None, max_length=10000)
     platform: Optional[str] = Field(None, pattern="^(youtube|instagram|shorts)$")
 
 
@@ -50,7 +59,7 @@ class ProjectCreate(ProjectBase):
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
-    description: Optional[str] = None
+    description: Optional[str] = Field(None, max_length=10000)
     platform: Optional[str] = Field(None, pattern="^(youtube|instagram|shorts)$")
     status: Optional[str] = Field(None, pattern="^(draft|processing|completed|failed)$")
 
@@ -142,4 +151,4 @@ from .compositing import (
     MaskShapeUpdate,
     ClipTransitionUpdate,
     CompositingSettingsUpdate,
-)
+)

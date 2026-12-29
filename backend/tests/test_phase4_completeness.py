@@ -475,12 +475,12 @@ async def _make_superuser(db_session, user):
 
 
 async def test_plugins_lifecycle_and_hook(client, auth_headers, db_session, test_user):
-    # list/hook stay authenticated-only; load/unload/enable/disable are
-    # superuser-only, so a normal user gets 403 before promotion.
+    # list stays authenticated-only; hook execution runs plugin code and
+    # is superuser-only like load/unload/enable/disable (403 pre-promotion).
     resp = await client.get(f"{API}/plugins/list", headers=auth_headers)
     assert resp.status_code == 200
     resp = await client.post(f"{API}/plugins/hook/on_export_start", headers=auth_headers)
-    assert resp.status_code == 200
+    assert resp.status_code == 403
     for action in ("load", "unload", "enable", "disable"):
         resp = await client.post(f"{API}/plugins/{action}/sample_watermark",
                                  headers=auth_headers)

@@ -12,12 +12,17 @@ Semantics (per user + endpoint + key):
 
 Requests without an ``Idempotency-Key`` header are untouched (header is
 opt-in; existing clients keep working).  Keys are capped at 255 chars.
+Covered POSTs: media upload, auto-editor, rendering (x2). Other POSTs
+(project create, subscribe, backup, review feedback) are NOT covered.
+Stale in_progress claims (>10 min, presumed crash) are reclaimable;
+completed rows are purged after 24h (purge_expired_claims).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 import uuid
 from typing import Any, Optional
 
@@ -29,6 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.reliability import IdempotencyKey
 
 MAX_KEY_LENGTH = 255
+# A claim older than this is presumed crashed (process died between
+# claim and complete) and may be reclaimed instead of 409ing forever.
+STALE_CLAIM_AFTER = timedelta(minutes=10)
+# Completed rows are replay cache, not an audit log: purge after a day.
+COMPLETED_RETENTION = timedelta(hours=24)
 
 
 def request_fingerprint(payload: Any) -> str:
@@ -89,6 +99,27 @@ async def claim_or_replay(
             status_code=409,
             detail="Request with this Idempotency-Key is in progress",
             headers={"Retry-After": "2"},
+        )
+    created = existing.created_at
+    if created is not None and created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    if (
+        existing.status == "in_progress"
+        and created is not None
+        and datetime.now(UTC) - created > STALE_CLAIM_AFTER
+    ):
+        # Reclaim the wedged claim atomically-ish: delete only if still
+        # the same stale row, then retry the claim once.
+        await db.execute(
+            delete(IdempotencyKey).where(
+                IdempotencyKey.id == existing.id,
+                IdempotencyKey.status == "in_progress",
+            )
+        )
+        await db.commit()
+        return await claim_or_replay(
+            db, user_id=user_id, endpoint=endpoint, key=key,
+            fingerprint=fingerprint,
         )
     if existing.request_hash != fingerprint:
         raise HTTPException(
@@ -153,3 +184,23 @@ async def release_claim(
         await db.commit()
     except Exception:
         await db.rollback()
+
+
+async def purge_expired_claims(db: AsyncSession) -> int:
+    """Delete completed claims past retention + wedged in_progress rows.
+    Safe to call from a periodic task; returns rows removed."""
+    now = datetime.now(UTC)
+    result = await db.execute(
+        delete(IdempotencyKey).where(
+            (
+                (IdempotencyKey.status == "completed")
+                & (IdempotencyKey.created_at < now - COMPLETED_RETENTION)
+            )
+            | (
+                (IdempotencyKey.status == "in_progress")
+                & (IdempotencyKey.created_at < now - STALE_CLAIM_AFTER)
+            )
+        )
+    )
+    await db.commit()
+    return int(result.rowcount or 0)

@@ -401,7 +401,10 @@ async def test_security_observability_privacy_dataset_registry_backup(
     )
     assert bak_res.status_code == 200, bak_res.text
     bak_info = bak_res.json()
-    assert zipfile.is_zipfile(bak_info["path"])
+    from pathlib import Path as _P
+    from app.core.config import settings as _settings
+    assert "path" not in bak_info
+    assert zipfile.is_zipfile(_P(_settings.BACKUPS_ROOT) / bak_info["filename"])
     assert bak_info["timelines_backed_up"] >= 1
 
     res_resp = await client.post(

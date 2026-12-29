@@ -332,7 +332,7 @@ async def get_audio_waveform(
     if proc.returncode != 0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Waveform extraction failed: {stderr.decode('utf-8', errors='ignore')[-300:]}",
+            detail="Waveform extraction failed",
         )
     output = stdout.decode("utf-8", errors="ignore")
 
