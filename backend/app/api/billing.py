@@ -53,8 +53,15 @@ async def subscribe_plan(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Switch the authenticated user's subscription plan."""
+    """Switch plan. Free (self-hosted) is self-service; paid tiers are
+    NOT free upgrades -- without a payment provider they return an
+    honest 501, except a superuser comping their own account."""
     try:
-        return await get_billing_service().set_user_plan(current_user, body.plan, db)
+        return await get_billing_service().set_user_plan(
+            current_user, body.plan, db,
+            allow_paid=bool(current_user.is_superuser),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

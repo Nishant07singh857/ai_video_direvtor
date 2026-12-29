@@ -95,9 +95,23 @@ async def lifespan(_app: FastAPI):
 
 
 
-app = FastAPI(title="AI Video Director API", version=settings.APP_VERSION, lifespan=lifespan)
+_ENV = settings.ENVIRONMENT.strip().lower()
+_PROD_LIKE = _ENV in {"staging", "production", "prod"}
+# Docs/OpenAPI are a full API map: off in staging/production (M-1).
+app = FastAPI(
+    title="AI Video Director API",
+    version=settings.APP_VERSION,
+    lifespan=lifespan,
+    docs_url=None if _PROD_LIKE else "/docs",
+    redoc_url=None if _PROD_LIKE else "/redoc",
+    openapi_url=None if _PROD_LIKE else "/openapi.json",
+)
 
 ALLOWED_ORIGINS = settings.cors_origins
+# Fail fast on credential-unsafe CORS in every environment (M-7:
+# validate_cors_origins existed but was never called).
+from app.core.security_headers import validate_cors_origins as _validate_cors
+_validate_cors(ALLOWED_ORIGINS, environment=settings.ENVIRONMENT)
 
 app.add_middleware(
     CORSMiddleware,
@@ -107,7 +121,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "Range", "X-CSRF-Token", "Idempotency-Key"],
 )
 from app.core.security_headers import install_security
-install_security(app, environment=settings.ENVIRONMENT)
+install_security(app, environment=settings.ENVIRONMENT,
+                 trust_proxy=settings.TRUST_PROXY)
 
 _request_logger = StructuredLogger("api.request")
 # Global limit is Redis-backed (shared across workers) via
@@ -115,7 +130,22 @@ _request_logger = StructuredLogger("api.request")
 from app.core.rate_limit import shared_rate_limiter as _rate_limiter
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX = 240
-_CSRF_EXEMPT_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
+_CSRF_EXEMPT_PATHS = {
+    "/api/v1/auth/login",
+    "/api/v1/auth/register",
+    "/api/v1/auth/password-reset/request",
+    "/api/v1/auth/password-reset/confirm",
+}
+import re as _re
+# Only the public review-feedback POST is CSRF-exempt (it is token+password
+# authenticated, no cookie session). The old startswith prefix exempted
+# every future route under /collaboration/review/ too (M-10).
+_CSRF_EXEMPT_RE = _re.compile(r"^/api/v1/collaboration/review/[^/]+/feedback$")
+# Upload routes stream large bodies with their own caps; every other
+# route gets the global JSON body cap (H-4).
+_UPLOAD_PATH_RE = _re.compile(
+    r"^/api/v1/projects/[^/]+/media(/uploads/[^/]+/chunk)?$"
+)
 
 
 # Probe/scrape paths: excluded from request metrics + access logs so health
@@ -139,9 +169,32 @@ def _error_response(status_code: int, detail, request_id: str,
                         headers=merged)
 
 
+_ABS_PATH_RE = _re.compile(r"(/(?:home|tmp|var|etc|usr|opt|data|srv|mnt|root)/[^\s'\"]*)")
+
+
+def _sanitize_detail(status_code: int, detail):
+    """Error-detail leak guard (M-6).
+
+    Routes historically wrapped raw exceptions into
+    HTTPException(detail=str(exc)), bypassing the generic 500 handler
+    and leaking SQL/paths/FFmpeg stderr. Central rule: 500s are always
+    generic (original logged server-side by the caller/handler), and
+    absolute filesystem paths are stripped from any detail. 4xx and
+    honest 501 capability messages keep their user-facing text.
+    """
+    if status_code == 500:
+        return "Internal server error."
+    if isinstance(detail, str):
+        return _ABS_PATH_RE.sub("[path]", detail)
+    return detail
+
+
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    return _error_response(exc.status_code, exc.detail,
+    if exc.status_code == 500 and exc.detail != "Internal server error.":
+        logger.warning("500 detail suppressed for %s %s: %s",
+                       request.method, request.url.path, exc.detail)
+    return _error_response(exc.status_code, _sanitize_detail(exc.status_code, exc.detail),
                            request_id_var.get() or sanitize_request_id(None),
                            headers=getattr(exc, "headers", None))
 
@@ -209,6 +262,10 @@ async def _dispatch(request: Request, call_next, request_id: str):
     env = settings.ENVIRONMENT.strip().lower()
     if env not in {"test", "testing"} and request.url.path not in _PROBE_PATHS:
         client_ip = request.client.host if request.client else "unknown"
+        if settings.TRUST_PROXY:
+            forwarded = request.headers.get("x-forwarded-for", "")
+            if forwarded.strip():
+                client_ip = forwarded.split(",")[0].strip()
         retry_after = await _rate_limiter.check(
             f"global|{client_ip}", _RATE_LIMIT_MAX, _RATE_WINDOW_SECONDS
         )
@@ -222,12 +279,27 @@ async def _dispatch(request: Request, call_next, request_id: str):
                 headers={"Retry-After": str(int(retry_after) + 1)},
             )
 
+    # Global body cap for non-upload routes (declared length checked
+    # before the handler buffers/parses anything).
+    if request.method in {"POST", "PUT", "PATCH"} and not _UPLOAD_PATH_RE.match(
+        request.url.path
+    ):
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > settings.MAX_JSON_BODY_BYTES:
+                    return _error_response(
+                        413, "Request body too large", request_id
+                    )
+            except ValueError:
+                return _error_response(400, "Invalid Content-Length", request_id)
+
     # Double-submit CSRF guard for browser cookie-authenticated state mutations
     if (
         settings.CSRF_ENABLED
         and request.method in {"POST", "PUT", "PATCH", "DELETE"}
         and request.url.path not in _CSRF_EXEMPT_PATHS
-        and not request.url.path.startswith("/api/v1/collaboration/review/")
+        and not _CSRF_EXEMPT_RE.match(request.url.path)
         and request.cookies.get("access_token")
         and not request.headers.get("authorization")
     ):
@@ -337,6 +409,9 @@ async def health_check():
     )
 
     db_check = await check_database_standalone()
+    if _PROD_LIKE:
+        # Public probe in prod: status only, no topology detail (M-1).
+        return {"status": "healthy" if db_check["ok"] else "degraded"}
     disk_check = check_disk()
     ffmpeg_check = check_ffmpeg()
     redis_check = await check_redis()
@@ -359,13 +434,32 @@ async def health_check():
 
 
 @app.get("/metrics", response_class=PlainTextResponse, include_in_schema=False)
-async def prometheus_metrics():
+async def prometheus_metrics(request: Request):
     """Prometheus scrape target (route templates only, no ids/secrets).
 
     Queue depth is refreshed from the DB at scrape time; if the DB is down it
     is exported as unavailable rather than a fabricated zero.  The
     authenticated JSON view remains at /api/v1/admin/system/metrics.
     """
+    if _PROD_LIKE:
+        # Prometheus twin of the superuser-gated admin metrics: same gate
+        # in staging/production (M-1). Dev/test stay open for local scrape.
+        from app.core import database as _db
+        from app.core.dependencies import get_current_user as _gcu
+
+        try:
+            _auth = request.headers.get("authorization") or ""
+            _bearer = (
+                _auth.split(" ", 1)[1].strip()
+                if _auth.lower().startswith("bearer ")
+                else None
+            )
+            async with _db.async_session_maker() as _session:
+                _user = await _gcu(request, _bearer, _session)
+            if not _user.is_superuser:
+                raise ValueError("superuser required")
+        except Exception:
+            return PlainTextResponse("unauthorized", status_code=401)
     from app.core.observability import job_queue_depth
 
     metrics.set_queue_depth(await job_queue_depth())

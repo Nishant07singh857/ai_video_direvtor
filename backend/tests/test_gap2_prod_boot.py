@@ -112,7 +112,8 @@ async def test_scoped_backup_restore_roundtrip_restores_related_rows(
     # explicit dir outside media root is fine.
     result = await mgr.backup_project(db_session, test_project)
     assert result["dump_scope"] == "project"
-    with zipfile.ZipFile(result["path"]) as zf:
+    assert "path" not in result
+    with zipfile.ZipFile(tmp_path / "backups" / result["filename"]) as zf:
         names = zf.namelist()
         assert "project_scoped_dump.json" in names
         assert "sqlite_dump.sql" not in names and "pg_dump.sql" not in names

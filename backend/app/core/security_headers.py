@@ -133,6 +133,8 @@ DEFAULT_AUTH_LIMITS: tuple[tuple[str, Optional[frozenset[str]], int, float], ...
     ("/api/v1/auth/register", frozenset({"POST"}), 5, 60.0),
     # Public review links: password guessing (GET) + feedback spam (POST).
     ("/api/v1/collaboration/review/", None, 20, 60.0),
+    ("/api/v1/auth/password-reset/", frozenset({"POST"}), 5, 60.0),
+    ("/api/v1/auth/change-password", frozenset({"POST"}), 10, 60.0),
 )
 
 class AuthRateLimitMiddleware:
@@ -235,6 +237,7 @@ def install_security(
     *,
     environment: str = "development",
     limiter: Optional[SlidingWindowRateLimiter] = None,
+    trust_proxy: bool = False,
 ) -> None:
     """Install headers + auth rate limiting (the 1-line wiring for main.py).
 
@@ -245,7 +248,8 @@ def install_security(
     """
     env = environment.strip().lower()
     if env not in {"test", "testing"}:
-        app.add_middleware(AuthRateLimitMiddleware, limiter=limiter)
+        app.add_middleware(AuthRateLimitMiddleware, limiter=limiter,
+                           trust_proxy=trust_proxy)
     app.add_middleware(
         SecurityHeadersMiddleware,
         force_hsts=env in {"production", "prod"},

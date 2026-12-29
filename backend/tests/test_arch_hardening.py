@@ -422,9 +422,10 @@ def test_invalid_environment_and_enum_values_rejected():
         Settings(ENVIRONMENT="test", SECRET_KEY="x" * 48, STORAGE_PROVIDER="gcs")
     with pytest.raises(ValueError):
         Settings(ENVIRONMENT="test", SECRET_KEY="x" * 48, PERCEPTION_OCR_ENGINE="magic")
-    # Operator casing is normalized, not rejected.
-    ok = Settings(ENVIRONMENT="test", SECRET_KEY="x" * 48, STORAGE_PROVIDER="S3")
-    assert ok.STORAGE_PROVIDER == "s3"
+    # S3 fails fast at config time (honest, not per-request 500s):
+    # media streaming/render/backup require local paths.
+    with pytest.raises(ValueError, match="STORAGE_PROVIDER=s3 is not supported"):
+        Settings(ENVIRONMENT="test", SECRET_KEY="x" * 48, STORAGE_PROVIDER="S3")
 
 
 # --------------------------------------------------------- Env / compose ---

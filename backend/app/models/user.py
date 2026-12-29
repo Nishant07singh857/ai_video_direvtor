@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, UTC
 from typing import Optional
 
-from sqlalchemy import String, DateTime, func
+from sqlalchemy import Integer, String, DateTime, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,6 +20,10 @@ class User(Base):
     full_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
     is_superuser: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # Session generation: incremented on password change/reset so every
+    # previously issued access token (tv claim) stops validating.
+    token_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

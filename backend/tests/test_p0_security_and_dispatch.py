@@ -164,7 +164,8 @@ async def test_p0_2_media_not_public_and_signed_urls_enforced(
     assert streamed.status_code == 200
     assert streamed.content == video_bytes
 
-    # Another user must receive 403 when requesting a signed URL or streaming with their credentials
+    # Another user gets 404 requesting a signed URL (existence hiding)
+    # and 403 streaming with their credentials + someone else's signature
     other = User(
         email="other_p0@example.com",
         hashed_password=get_password_hash("OtherPass123!"),
@@ -181,7 +182,7 @@ async def test_p0_2_media_not_public_and_signed_urls_enforced(
     other_headers = {"Authorization": f"Bearer {other_token}"}
 
     wrong_user_req = await client.get(f"/api/v1/media/{media_id}/signed-url", headers=other_headers)
-    assert wrong_user_req.status_code == 403
+    assert wrong_user_req.status_code == 404
     wrong_user_stream = await client.get(signed_url, headers=other_headers)
     assert wrong_user_stream.status_code == 403
 
@@ -253,7 +254,8 @@ async def test_p0_3_real_zip_backup_checksum_and_full_restore(
     assert backup_resp.status_code == 200, backup_resp.text
     b_data = backup_resp.json()
     backup_filename = b_data["filename"]
-    zip_path = Path(b_data["path"])
+    assert "path" not in b_data  # absolute server path must not leak
+    zip_path = Path(settings.BACKUPS_ROOT) / backup_filename
     assert zip_path.exists()
 
     # Backup directory must never live inside MEDIA_STORAGE_ROOT or be served under /media

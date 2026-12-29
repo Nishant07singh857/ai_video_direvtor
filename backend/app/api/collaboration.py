@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Dict, Optional, Set
@@ -23,9 +24,10 @@ from app.core.dependencies import (
     resolve_project_role,
 )
 from app.core.security import (
-    decode_access_token,
     get_password_hash_async,
+    is_jti_revoked,
     verify_password_async,
+    verify_token,
 )
 from app.models import Project, User
 from app.models.collaboration import (
@@ -52,8 +54,8 @@ def _parse_uuid(value: str, label: str = "UUID") -> UUID:
 
 
 class CommentIn(BaseModel):
-    text: str = Field(..., min_length=1)
-    timestamp_seconds: float = 0.0
+    text: str = Field(..., min_length=1, max_length=5000)
+    timestamp_seconds: float = Field(0.0, ge=0.0)
     x_coord: Optional[float] = None
     y_coord: Optional[float] = None
 
@@ -284,7 +286,8 @@ async def list_review_links(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await _get_project_or_404(project_id, current_user.id, db, min_role="viewer")
+    # Tokens are bearer credentials: listing them needs admin, not viewer.
+    project = await _get_project_or_404(project_id, current_user.id, db, min_role="admin")
     links = (
         await db.execute(
             select(ReviewLink)
@@ -332,11 +335,11 @@ async def revoke_review_link(
 @router.get("/review/{token}")
 async def get_public_review_portal(
     token: str,
-    password: Optional[str] = Query(None),
+    # Header only: a ?password= query value lands in logs/history (M-10).
     x_review_password: Optional[str] = Header(None),
     db: AsyncSession = Depends(get_db),
 ):
-    link = await _validate_review_link(db, token, x_review_password or password)
+    link = await _validate_review_link(db, token, x_review_password)
     project = (
         await db.execute(select(Project).where(Project.id == link.project_id))
     ).scalar_one_or_none()
@@ -624,27 +627,58 @@ class CollaborationHub:
 hub = CollaborationHub()
 
 
+# Client->server event types a peer may broadcast. Anything else (incl.
+# spoofed server events like "presence") is dropped, not relayed.
+_WS_CLIENT_EVENT_TYPES = {"cursor", "lock", "comment", "typing", "ping"}
+# Edit-ish events need editor+; viewers/reviewers may only ping.
+_WS_EDITOR_EVENT_TYPES = {"cursor", "lock", "comment", "typing"}
+_WS_MAX_MESSAGE_BYTES = 16 * 1024
+_WS_MAX_MESSAGES_PER_MINUTE = 240
+
+
 @router.websocket("/ws/projects/{project_id}")
 async def project_collaboration_ws(
     websocket: WebSocket,
     project_id: str,
-    token: Optional[str] = Query(None),
 ):
-    """Authenticated real-time collaboration channel for cursors, locks, and comments."""
-    raw_token = token or websocket.cookies.get("access_token")
-    subject = decode_access_token(raw_token) if raw_token else None
-    if not subject:
+    """Authenticated collaboration channel (cursors, locks, comments).
+
+    Auth is cookie or Authorization header ONLY -- never ?token= (query
+    strings leak into logs/history). Validation matches get_current_user:
+    signature/expiry, JTI denylist (logout), token_version (password
+    change/reset), active user, project membership. A revoked token
+    that HTTP rejects must not connect here either (H-1).
+    """
+    auth_header = websocket.headers.get("authorization") or ""
+    raw_token = (
+        auth_header.split(" ", 1)[1].strip()
+        if auth_header.lower().startswith("bearer ")
+        else websocket.cookies.get("access_token")
+    )
+    payload = verify_token(raw_token) if raw_token else None
+    if not payload or not payload.get("sub"):
         await websocket.close(code=4401)
         return
-
+    if await is_jti_revoked(payload.get("jti")):
+        await websocket.close(code=4401)
+        return
     try:
-        user_uuid = UUID(str(subject))
+        user_uuid = UUID(str(payload["sub"]))
         proj_uuid = UUID(str(project_id))
     except (TypeError, ValueError):
         await websocket.close(code=4400)
         return
 
     async with database.async_session_maker() as db:
+        user = (
+            await db.execute(select(User).where(User.id == user_uuid))
+        ).scalar_one_or_none()
+        if user is None or not user.is_active:
+            await websocket.close(code=4401)
+            return
+        if int(payload.get("tv") or 0) != int(user.token_version or 0):
+            await websocket.close(code=4401)
+            return
         proj, member_role = await resolve_project_role(proj_uuid, user_uuid, db)
         if not proj or not member_role:
             await websocket.close(code=4404)
@@ -652,18 +686,43 @@ async def project_collaboration_ws(
 
     pid_str = str(proj_uuid)
     await hub.connect(pid_str, websocket)
+    window_start = time.monotonic()
+    window_count = 0
     try:
         while True:
-            msg = await websocket.receive_json()
-            if isinstance(msg, dict):
-                event = {
-                    **msg,
-                    "user_id": str(user_uuid),
-                    "role": member_role,
-                    "project_id": pid_str,
-                    "online_peers": hub.peer_count(pid_str),
-                }
-                await hub.broadcast(pid_str, event)
+            raw = await websocket.receive_text()
+            if len(raw.encode("utf-8")) > _WS_MAX_MESSAGE_BYTES:
+                await websocket.close(code=4409)
+                return
+            now = time.monotonic()
+            if now - window_start >= 60.0:
+                window_start, window_count = now, 0
+            window_count += 1
+            if window_count > _WS_MAX_MESSAGES_PER_MINUTE:
+                await websocket.close(code=4429)
+                return
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            event_type = msg.get("type")
+            if event_type not in _WS_CLIENT_EVENT_TYPES:
+                continue
+            if (
+                event_type in _WS_EDITOR_EVENT_TYPES
+                and ROLE_RANK.get(member_role, 0) < ROLE_RANK["editor"]
+            ):
+                continue
+            event = {
+                **msg,
+                "user_id": str(user_uuid),
+                "role": member_role,
+                "project_id": pid_str,
+                "online_peers": hub.peer_count(pid_str),
+            }
+            await hub.broadcast(pid_str, event)
     except WebSocketDisconnect:
         hub.disconnect(pid_str, websocket)
         await hub.broadcast(

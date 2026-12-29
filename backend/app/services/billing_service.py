@@ -75,10 +75,21 @@ class BillingService:
                 return str(plan)
         return "self-hosted"
 
-    async def set_user_plan(self, user: User, plan_name: str, db: AsyncSession) -> Dict[str, Any]:
+    async def set_user_plan(
+        self, user: User, plan_name: str, db: AsyncSession,
+        *, allow_paid: bool = False,
+    ) -> Dict[str, Any]:
         normalized = plan_name.strip().lower()
         if normalized not in _PLANS_BY_NAME:
             raise ValueError(f"Unknown plan '{plan_name}'. Choose from: {list(_PLANS_BY_NAME.keys())}")
+        # No payment provider is integrated: a paid plan must never be
+        # self-granted for free (H-2). Only an admin-comped assignment
+        # (allow_paid, superuser-gated at the API) may set a paid tier.
+        if _PLANS_BY_NAME[normalized]["price_usd"] > 0 and not allow_paid:
+            raise PermissionError(
+                "Paid plans require a completed payment; no payment "
+                "provider is configured on this deployment."
+            )
 
         pref = (
             await db.execute(select(UserPreference).where(UserPreference.user_id == user.id))
@@ -125,6 +136,9 @@ class BillingService:
                 "render_minutes": plan_info["render_minutes_limit"],
                 "storage_gb": plan_info["storage_gb_limit"],
             },
+            # Honest: catalog limits are displayed, not enforced at
+            # upload/render entry points (self-hosted is unlimited).
+            "limits_enforced": False,
             # Flat convenience keys for dashboard widgets
             "storage_gb": storage_gb,
             "renders_this_month": render_count,

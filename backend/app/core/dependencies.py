@@ -56,6 +56,8 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise _credentials_exception()
+    if int(payload.get("tv") or 0) != int(getattr(user, "token_version", 0) or 0):
+        raise _credentials_exception()
     return user
 
 

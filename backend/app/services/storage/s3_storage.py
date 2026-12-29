@@ -66,6 +66,12 @@ class S3StorageService:
                 return False
             raise
 
+    def get_path(self, key: str) -> str:
+        raise NotImplementedError(
+            "S3 storage has no local filesystem path; this code path "
+            "requires local storage (STORAGE_PROVIDER=local)"
+        )
+
     def get_url(self, key: str, expires_in: int = 3600) -> str:
         """Generate a time-limited presigned GET URL for the object."""
         return self.s3_client.generate_presigned_url(

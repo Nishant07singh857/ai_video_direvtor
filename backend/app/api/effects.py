@@ -500,7 +500,7 @@ async def get_clip_effect_preview_frame(
 
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail=f"FFmpeg effect preview frame rendering failed: {stderr.decode(errors='replace')[-200:]}",
+        detail="FFmpeg effect preview frame rendering failed",
     )
 
 

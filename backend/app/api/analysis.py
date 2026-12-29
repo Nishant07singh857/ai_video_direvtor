@@ -1,7 +1,7 @@
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,8 +100,8 @@ async def get_analysis_results(
 )
 async def get_shots(
     media_id: UUID,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0, le=100000),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -178,8 +178,8 @@ async def get_shot(
 )
 async def get_scenes(
     media_id: UUID,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0, le=100000),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -260,8 +260,8 @@ async def get_scene(
 )
 async def get_keyframes(
     media_id: UUID,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0, le=100000),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -492,7 +492,7 @@ async def generate_subtitles(
         else:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Media file not found on disk: {video_path}",
+                detail="Media file not found on disk",
             )
 
     project_id = str(media.project_id)

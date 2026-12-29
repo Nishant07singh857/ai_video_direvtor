@@ -44,9 +44,15 @@ from app.core.observability import (
 router = APIRouter()
 
 
+def _prod_like() -> bool:
+    return settings.ENVIRONMENT.strip().lower() in {"staging", "production", "prod"}
+
+
 @router.get("/health/live")
 async def liveness_probe() -> Dict[str, Any]:
     """Kubernetes / Docker liveness probe."""
+    if _prod_like():
+        return {"status": "alive"}
     return {"status": "alive", "app": settings.APP_NAME, "environment": settings.ENVIRONMENT}
 
 
@@ -64,6 +70,11 @@ async def readiness_probe(db: AsyncSession = Depends(get_db)) -> JSONResponse:
         # With workers expected, no live worker (or its Redis broker) means
         # queued jobs would silently pile up -- not ready.
         ready = ready and bool(celery_check["ok"]) and bool(redis_check["ok"])
+    if _prod_like():
+        return JSONResponse(
+            status_code=200 if ready else 503,
+            content={"status": "ready" if ready else "not_ready"},
+        )
     payload = {
         "status": "ready" if ready else "not_ready",
         "checks": {
@@ -111,6 +122,8 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     queue_depth = await job_queue_depth(db) if db_ok else None
 
     overall = "healthy" if db_ok else "degraded"  # disk_ok reported, not gating (see above)
+    if _prod_like():
+        return {"status": overall}
 
     return {
         "status": overall,

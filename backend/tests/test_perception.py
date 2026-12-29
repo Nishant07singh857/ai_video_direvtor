@@ -301,7 +301,7 @@ def test_perception_migration_exists_and_extends_head():
         if down:
             downs.add(down.group(1))
     heads = set(revisions) - downs
-    assert heads == {"e5f6a7b8c9d0"}, f"expected single head, got {heads}"  # idempotency/outbox/batch-jobs migration (infra) extends composite-index head d4e5f6a7b8c9
+    assert heads == {"a1b2c3d4e5f7"}, f"expected single head, got {heads}"  # user token_version migration extends idempotency head e5f6a7b8c9d0
 
 
 def test_perception_deps_are_optional_not_core():
