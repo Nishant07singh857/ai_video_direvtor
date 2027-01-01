@@ -42,6 +42,10 @@ from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus,
 from app.models.analysis import TranscriptSegment, VideoShot
 from app.models.perception import PerceptionEvent
 from app.services import editing_rulebook as rb
+from app.services.animation_service import (
+    AnimationError, animated_transition, apply_animation,
+    describe_animation, parse_animation_instruction,
+    resolve_animation_config)
 from app.services.background_service import (
     BackgroundError, apply_background, clean_background,
     describe_background, parse_background_instruction,
@@ -241,6 +245,7 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
         "price_text": None,
         "cta_text": None,
         "background": parse_background_instruction(raw),
+        "animation": parse_animation_instruction(raw),
         "parser_warnings": [],
     }
     # Duration: earliest valid mention wins (position order, not dict
@@ -547,6 +552,7 @@ async def build_auto_edit(
     background_scope: str = "all",
     background_slot: Optional[int] = None,
     background_asset_id: Optional[uuid.UUID] = None,
+    animation: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Plan + persist a timeline version from instruction + user assets."""
     project = await _owned_project(db, project_id, user)
@@ -588,6 +594,13 @@ async def build_auto_edit(
             db, project.id, bg_cfg,
             background_asset_id=background_asset_id)
     except BackgroundError as exc:
+        raise AutoEditorError(exc.status_code, exc.detail) from None
+    # Animation: panel/API se chuna hua jeet-ta hai (OFF bhi),
+    # warna bolkar manga hua ("animation tez karo"), warna
+    # default ON mazedaar -- video sad/static na lage.
+    try:
+        anim_cfg = resolve_animation_config(animation, instruction)
+    except AnimationError as exc:
         raise AutoEditorError(exc.status_code, exc.detail) from None
     if bg_cfg and bg_cfg["type"] == "media":
         # Background wali photo/video clip bhi na ban jaye.
@@ -1182,11 +1195,33 @@ async def build_auto_edit(
         if i < len(plan_clips) - 1 and (
                 props.get("photo_card") or props.get("nested_zoom")
                 or (beat_info and beat_info.get("beats"))):
-            tdur = 0.0  # seamless loop / beat cut: hard cut, no xfade
-            # Explicit hard_cut prop: compiler chain mixed
-            # none+fade ko bhi sahi chalata hai (audit P1-2).
-            props["transition"] = {"type": "hard_cut", "duration": 0.0,
-                                   "why": "seamless loop / beat cut"}
+            # Photo-card par animated transition (zoom punch/whip
+            # pan/cube) beat par; nested seamless loop aur beat-sync
+            # hard cut hi rahenge.  Clip duration me tdur compensate
+            # hota hai taaki slot start aur total exact rahe
+            # (advertised duration na bigde).
+            trans_anim = None
+            if props.get("photo_card") and not (
+                    beat_info and beat_info.get("beats")):
+                trans_anim = animated_transition(
+                    anim_cfg, i, dur,
+                    float(plan_clips[i + 1]["duration"]))
+                if trans_anim and a.media_type == MediaType.VIDEO \
+                        and a.duration and src_start + src_dur \
+                        + trans_anim["duration"] > float(a.duration):
+                    trans_anim = None  # footage kam: hard cut sahi
+            if trans_anim:
+                tdur = float(trans_anim["duration"])
+                dur = round(dur + tdur, 3)
+                src_dur = round(src_dur + tdur * speed, 3)
+                props["transition"] = trans_anim
+            else:
+                tdur = 0.0  # seamless loop / beat cut: hard cut
+                # Explicit hard_cut prop: compiler chain mixed
+                # none+fade ko bhi sahi chalata hai (audit P1-2).
+                props["transition"] = {
+                    "type": "hard_cut", "duration": 0.0,
+                    "why": "seamless loop / beat cut"}
         elif i < len(plan_clips) - 1:
             nxt = plan_clips[i + 1]
             match = rb.match_cut_score(
@@ -1200,6 +1235,20 @@ async def build_auto_edit(
             tdur = min(float(trans["duration"]), 0.45 * dur,
                        0.45 * float(nxt["duration"]))
             props["transition"] = {**trans, "duration": round(tdur, 3)}
+            # User ne Animation section me transition chuna ho to
+            # wahi lage (auto par rulebook transition rehta hai,
+            # jo pehle se animated hai).
+            if anim_cfg.get("transition_style") not in (None, "auto"):
+                trans_anim = animated_transition(
+                    anim_cfg, i, dur, float(nxt["duration"]))
+                if trans_anim:
+                    tdur = float(trans_anim["duration"])
+                    props["transition"] = trans_anim
+                elif anim_cfg.get("transition_style") == "none":
+                    tdur = 0.0
+                    props["transition"] = {
+                        "type": "hard_cut", "duration": 0.0,
+                        "why": "animation transition band"}
         else:
             tdur = 0.0
         text = pc.get("text_overlay")
@@ -1302,6 +1351,15 @@ async def build_auto_edit(
                             f"({bg_cfg['fg_scale']:g} size) background "
                             "ke upar hai, Background section se "
                             "rang/zoom/position/blur badal sakte ho"})
+    # Animation stamp: har clip entrance/motion, har text layer
+    # text animation.  Captions baad me judte hain, unpar halka
+    # fade rehta hai (padhne me dikkat na ho).
+    applied_anim = apply_animation(clips, graphics, anim_cfg)
+    decisions.append({"time": 0.0, "decision":
+                      describe_animation(anim_cfg)
+                      + f" — {applied_anim} clip par, Animation "
+                        "section se style/speed/intensity badal "
+                        "sakte ho, band bhi kar sakte ho"})
     if target > effective_total + 0.5:
         short = target - effective_total
         msg = (f"Footage kam hai: {target:.0f}s ka video manga gaya par total "
@@ -1663,6 +1721,7 @@ async def build_auto_edit(
             "template_slug": template_slug,
             "background": bg_cfg,
             "background_scope": background_scope if bg_cfg else None,
+            "animation": anim_cfg,
             "long_form": long_form,
             "target_seconds": target,
             "total_source_seconds": round(total_source, 3),
@@ -1711,6 +1770,7 @@ async def build_auto_edit(
         "warnings": warnings,
         "template_slug": template_slug,
         "background": bg_cfg,
+        "animation": anim_cfg,
         "genre": genre, "audio_plan": audio_plan,
         "sfx_cues": sfx_cues, "cover_frame": cover_frame,
         "timeline": timeline_json,

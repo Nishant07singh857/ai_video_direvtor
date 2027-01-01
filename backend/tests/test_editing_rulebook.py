@@ -289,7 +289,8 @@ async def test_auto_editor_rulebook_timeline_decisions(
     assert data["audio_plan"]["silence_before_climax"]
     # Text pop, kids bade shabd.
     graphics = data["timeline"]["graphics_layers"]
-    assert graphics and graphics[0]["animation"]["type"] == "pop"
+    assert graphics and graphics[0]["animation"]["type"] in (
+        "pop", "bounce")  # animation default ON mazedaar pattern
     assert graphics[0]["font_size"] >= 80
     assert any("Rulebook hook" in e for e in data["explanations"])
     assert any("synthesized SFX" in e for e in data["explanations"])

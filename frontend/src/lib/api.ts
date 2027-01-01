@@ -1532,6 +1532,24 @@ export interface BackgroundOption {
   fg_position_x?: number;
   fg_position_y?: number;
 }
+// Animation har video par, default ON (video jeevant lage, static
+// nahi). 'auto' = style preset ke hisaab se backend chune.
+export interface AnimationConfig {
+  enabled: boolean;
+  style: 'mazedaar' | 'professional' | 'shaant';
+  speed: number; // 0.25-3, default 1
+  intensity: number; // 0-2, default 1
+  entrance: 'auto' | 'pop' | 'bounce' | 'slide_up' | 'slide_left'
+    | 'slide_right' | 'flip' | 'fade_zoom' | 'none';
+  photo_motion: 'auto' | 'zoom_in' | 'zoom_out' | 'pan_left'
+    | 'pan_right' | 'pan_up' | 'pan_down' | 'none';
+  text_animation: 'auto' | 'pop' | 'bounce' | 'slide_up'
+    | 'typewriter' | 'word_by_word' | 'glow' | 'fade' | 'none';
+  background_fx: 'auto' | 'confetti' | 'stars' | 'shapes' | 'pulse'
+    | 'gradient_shift' | 'none';
+  transition_style: 'auto' | 'zoom_punch' | 'whip_pan' | 'cube_flip'
+    | 'page_turn' | 'fade' | 'none';
+}
 export interface AutoEditorRequest {
   instruction: string;
   media_asset_ids?: string[];
@@ -1539,6 +1557,7 @@ export interface AutoEditorRequest {
   aspect_ratio?: string;
   template_slug?: string;
   render?: 'preview' | 'export' | 'none';
+  animation?: AnimationConfig;
   background?: BackgroundOption;
   background_scope?: 'all' | 'slot';
   background_slot?: number;
@@ -1611,7 +1630,7 @@ export function listTemplateCatalog(params?: {
 }
 export function applyCatalogTemplate(
   slug: string,
-  body: { project_id: string; media_asset_ids: string[]; instruction?: string; render?: 'preview' | 'export' | 'none'; duration_seconds?: number; aspect_ratio?: string; background?: BackgroundOption; background_scope?: 'all' | 'slot'; background_slot?: number; background_asset_id?: string }
+  body: { project_id: string; media_asset_ids: string[]; instruction?: string; render?: 'preview' | 'export' | 'none'; duration_seconds?: number; aspect_ratio?: string; animation?: AnimationConfig; background?: BackgroundOption; background_scope?: 'all' | 'slot'; background_slot?: number; background_asset_id?: string }
 ) {
   return api.post<AutoEditorResult & { template_slug: string }>(
     `/templates/catalog/${slug}/apply`, body);
