@@ -828,6 +828,8 @@ async def generate_timeline_from_template(
     # karke taaki slot start + total advertised exact rahe.
     # Nested-zoom slot seamless loop hai, wahan hard cut rahega.
     for i in range(len(transitions)):
+        if beat_info and beat_info.get("beats"):
+            break  # beat cut hard hi rahega, samay na bigde
         current = transitions[i]
         if current is None or current["type"] != "hard_cut":
             continue
