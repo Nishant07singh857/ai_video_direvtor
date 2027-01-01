@@ -133,7 +133,20 @@ _CATEGORIES: list[tuple[str, str, str, str, str, list[str]]] = [
     ("ig-carousel-reel", "IG Educational Carousel Reel", "instagram_trending", "business", "corporate", ["5 Baatein Seekho", "Teesri Baat Khaas", "Save Kar Lo"]),
     ("ig-faceless-voiceover", "IG Faceless Voiceover", "instagram_trending", "cinematic", "calm", ["Bina Chehre Kahani", "Awaaz Suno", "Seekh Ye Mili"]),
     ("ig-timelapse", "IG Timelapse Transformation", "instagram_trending", "motivational", "energetic", ["2 Ghante 15 Second Me", "Badlav Dekho", "Final Result"]),
+    # Photo-card beat templates (research 2027-01-01: numbered
+    # photo-slot CapCut/IG format — intro text line, then photo 1..6
+    # cards on solid colours, hard beat cuts.  Structure only,
+    # original texts/colours, no copied audio/assets.)
+    ("ig-photo-card-beat", "IG Photo Card Beat", "instagram_trending", "happy", "energetic", ["Ruko, Ye Pal Dekho", "Photo 1", "Photo 2", "Photo 3", "Photo 4", "Photo 5", "Photo 6"]),
+    ("shop-photo-card", "Shop Photo Card Offer", "business", "happy", "energetic", ["Hamari Dukan Dekho", "Photo 1 - Naya Stock", "Photo 2 - Best Quality", "Photo 3 - Sabse Sasta", "Photo 4 - Customer Pasand", "50% Tak Off", "WhatsApp Par Order Karo"]),
+    ("coaching-photo-card", "Coaching Photo Card Admission", "business", "motivational", "energetic", ["Admission Open Hai", "Photo 1 - Classroom", "Photo 2 - Teacher", "Photo 3 - Notes", "Photo 4 - Result", "Fees Par Khaas Offer", "Free Demo Class Lo"]),
+    ("travel-photo-card", "Travel Photo Card Memories", "travel", "travel", "happy", ["Safar Shuru", "Photo 1", "Photo 2", "Photo 3", "Photo 4", "Photo 5", "Phir Chalenge"]),
 ]
+
+_PHOTO_CARD_CATS = {"ig-photo-card-beat", "shop-photo-card",
+                    "coaching-photo-card", "travel-photo-card"}
+_CARD_COLORS = ["#111827", "#facc15", "#38bdf8", "#2563eb",
+                "#a855f7", "#ef4444", "#7f1d1d"]
 
 # Style variants: (suffix, aspect, duration, slot_count, pace, transition, grade, three_d)
 _VARIANTS: list[tuple[str, str, float, int, str, str, str, bool]] = [
@@ -168,10 +181,15 @@ def _slugify(text: str) -> str:
 def build_catalog() -> list[dict[str, Any]]:
     catalog: list[dict[str, Any]] = []
     for ci, (cat_slug, name, group, mood, music, texts) in enumerate(_CATEGORIES):
-        # 98 categories x 2 variants = 196 templates (incl. 24 instagram_trending = 48).
+        # 102 categories = 200 templates (98 x 2 variants + 4 photo-card
+        # single-variant; incl. 25 instagram_trending = 50).
         # Variant A is always a vertical reel; variant B rotates
         # YouTube/square so every aspect is covered across the library.
-        if group == "3d_animation":
+        if cat_slug in _PHOTO_CARD_CATS:
+            # Intro line + 6 numbered photo cards, 12s beat pacing.
+            variants = [("reel", "9:16", 12.0, 7, "fast",
+                         "hard_cut", "vibrant", False)]
+        elif group == "3d_animation":
             # Rotate B through youtube/square/slow so reel-3d-slow
             # (pace=slow) is actually selectable (audit P2-5).
             variants = [_3D_VARIANTS[0], _3D_VARIANTS[1 + ci % 3]]
@@ -266,6 +284,11 @@ def build_catalog() -> list[dict[str, Any]]:
                     {"inner_scale": 0.5, "levels": 5,
                      "border_frac": 0.012, "seamless_loop": True}
                     if is_nested else None)
+                photo_card = (
+                    {"color": _CARD_COLORS[i % len(_CARD_COLORS)],
+                     "label": text, "intro": i == 0,
+                     "photo_number": i}
+                    if cat_slug in _PHOTO_CARD_CATS else None)
                 slots.append({
                     "slot_index": i,
                     "duration": slot_durs[i],
@@ -280,6 +303,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "effect": ([{"type": "PARALLAX_3D", "intensity": 0.6}]
                                if three_d else None),
                     "nested_zoom": nested_zoom,
+                    "photo_card": photo_card,
                     "genre": genre,
                     "text_plan": tp,
                     "punch_in": rb.punch_in_for(i, genre=genre, role=role),
@@ -319,6 +343,7 @@ def build_catalog() -> list[dict[str, Any]]:
                                 "apply karne par tumhari photo/video lagegi",
                 "genre": genre,
                 "nested_zoom": cat_slug == "ig-photo-inside-photo",
+                "photo_card": cat_slug in _PHOTO_CARD_CATS,
                 "beat_sync": cat_slug == "ig-beat-sync",
                 "rulebook": rb.rulebook_summary(genre),
                 "music_bpm_range": list(rb.profile(genre)["bpm"]),
@@ -412,6 +437,7 @@ async def seed_catalog_template(db: AsyncSession, slug: str) -> VideoTemplate:
                        "group": tpl["group"], "width": width, "height": height,
                        "music_mood": tpl["music_mood"], "pace": tpl["pace"],
                        "nested_zoom": tpl.get("nested_zoom", False),
+                       "photo_card": tpl.get("photo_card", False),
                        "beat_sync": tpl.get("beat_sync", False)},
         },
         is_public=True,

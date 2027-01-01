@@ -201,7 +201,7 @@ def test_catalog_duration_pace_transition_honesty():
         build_catalog, search_catalog)
 
     catalog = build_catalog()
-    assert len(catalog) == 196
+    assert len(catalog) == 200
     for tpl in catalog:
         final = sum(s["duration"] for s in tpl["slots"]) - sum(
             s["transition"]["duration"] for s in tpl["slots"])

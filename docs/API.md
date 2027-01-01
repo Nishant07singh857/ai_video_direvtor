@@ -288,8 +288,8 @@ signed URLs.
 - `GET /auto-editor/capabilities` — honest mode/3D/Blender labels.
 - `POST /projects/{id}/auto-editor/blender` — real 3D scene render via
   Blender headless; honest `501` when Blender is not installed.
-- `GET /templates/catalog?q=&group=&category=&aspect_ratio=` — 196
-  built-in ready templates (98 categories x 2 variants; business/marketing/travel/personal/3D/Instagram),
+- `GET /templates/catalog?q=&group=&category=&aspect_ratio=` — 200
+  built-in ready templates (102 categories (98 x 2 variants + 4 photo-card); business/marketing/travel/personal/3D/Instagram),
   recipe-generated; preview cards are style cards, not rendered
   previews. `GET /templates/catalog/{slug}` for full slots.
 - `POST /templates/catalog/{slug}/apply` — one-click apply with the
