@@ -36,6 +36,7 @@ from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
     resolve_blender,
 )
+from app.schemas.animation import AnimationRequest
 from app.schemas.background import BackgroundRequest
 from app.services.editing_rulebook import rulebook_summary
 from app.services.background_service import GRADIENT_PRESETS
@@ -57,6 +58,8 @@ class AutoEditorRequest(BaseModel):
     background_scope: str = Field(default="all", pattern="^(all|slot)$")
     background_slot: Optional[int] = Field(default=None, ge=0, le=200)
     background_asset_id: Optional[uuid.UUID] = None
+    # Animation default ON mazedaar; enabled=false par static.
+    animation: Optional[AnimationRequest] = None
 
 
 @router.get("/auto-editor/capabilities")
@@ -93,6 +96,24 @@ async def auto_editor_capabilities(
                      "rang, gradient, apni photo/video, blurred, "
                      "transparent; bolkar bhi -- \"background neela "
                      "karo\"."),
+        },
+        "animation": {
+            "default": "mazedaar (ON)",
+            "styles": ["mazedaar", "professional", "shaant"],
+            "entrance": ["pop", "bounce", "slide_up", "slide_left",
+                         "slide_right", "flip", "fade_zoom"],
+            "photo_motion": ["zoom_in", "zoom_out", "pan_left",
+                             "pan_right", "pan_up", "pan_down"],
+            "text_animation": ["pop", "bounce", "slide_up",
+                               "typewriter", "word_by_word", "glow"],
+            "background_fx": ["confetti", "stars", "shapes",
+                              "pulse", "gradient_shift"],
+            "transition_style": ["zoom_punch", "whip_pan",
+                                 "cube_flip", "page_turn", "fade"],
+            "note": ("Animation default ON hai taaki video "
+                     "sad/static na lage; bolkar bhi -- "
+                     "\"animation tez karo\", \"bounce animation "
+                     "lagao\", \"animation band karo\"."),
         },
         "editing_rulebook": rulebook_summary(),
         "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
@@ -229,6 +250,8 @@ async def _run_auto_editor_impl(
             background_scope=body.background_scope,
             background_slot=body.background_slot,
             background_asset_id=body.background_asset_id,
+            animation=(body.animation.to_cfg()
+                       if body.animation else None),
         )
     except AutoEditorError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)

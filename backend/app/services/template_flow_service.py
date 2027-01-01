@@ -42,6 +42,9 @@ from app.models.analysis import VideoShot
 from app.models.perception import PerceptionEvent
 from app.models.template import VideoTemplate
 from app.services import editing_rulebook as rb
+from app.services.animation_service import (
+    AnimationError, animated_transition, apply_animation,
+    describe_animation, resolve_animation_config)
 from app.services.background_service import (
     BackgroundError, apply_background, clean_background,
     describe_background, resolve_background)
@@ -612,6 +615,7 @@ async def generate_timeline_from_template(
     background_scope: str = "all",
     background_slot: Optional[int] = None,
     background_asset_id: Optional[uuid.UUID] = None,
+    animation: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     template = await get_visible_template(db, template_id, user)
     project = await _get_owned_project(db, project_id, user)
@@ -626,6 +630,13 @@ async def generate_timeline_from_template(
             db, project.id, clean_background(background),
             background_asset_id=background_asset_id)
     except BackgroundError as exc:
+        raise TemplateFlowError(
+            exc.status_code, exc.detail) from None
+    # Animation default ON mazedaar (video sad/static na lage);
+    # user Animation section se band/slow/tez kar sakta hai.
+    try:
+        anim_cfg = resolve_animation_config(animation)
+    except AnimationError as exc:
         raise TemplateFlowError(
             exc.status_code, exc.detail) from None
 
@@ -780,7 +791,9 @@ async def generate_timeline_from_template(
         "slide_right", "wipeleft", "wiperight", "slideleft", "slideright",
         "cube_flip", "cubeflip", "page_turn", "pageturn",
         "perspective_zoom", "zoom_in", "zoomin", "circle_open",
-        "hard_cut", "cut", "radial", "none"}
+        "hard_cut", "cut", "radial", "none", "zoom_punch",
+        "whip_pan", "whip_pan_right", "spin", "pixelize",
+        "circle_close", "slide_up", "slide_down"}
     for i in range(len(plan) - 1):
         raw = plan[i]["slot"].get("transition") or global_transition
         if isinstance(raw, str):
@@ -810,6 +823,29 @@ async def generate_timeline_from_template(
                                         plan[i + 1]["duration"]))
             transitions.append({"type": ttype,
                                 "duration": round(max(tdur, 0.05), 3)})
+    # Animation: hard-cut slot badlav animated transition se ho
+    # (zoom punch/whip pan/cube), clip duration me compensate
+    # karke taaki slot start + total advertised exact rahe.
+    # Nested-zoom slot seamless loop hai, wahan hard cut rahega.
+    for i in range(len(transitions)):
+        current = transitions[i]
+        if current is None or current["type"] != "hard_cut":
+            continue
+        if plan[i]["slot"].get("nested_zoom"):
+            continue
+        trans_anim = animated_transition(
+            anim_cfg, i, plan[i]["duration"],
+            plan[i + 1]["duration"])
+        if not trans_anim:
+            continue
+        asset = plan[i]["asset"]
+        if asset.media_type == MediaType.VIDEO and asset.duration \
+                and plan[i]["duration"] + trans_anim["duration"] \
+                > float(asset.duration):
+            continue  # footage kam: hard cut sahi
+        plan[i]["duration"] = round(
+            plan[i]["duration"] + trans_anim["duration"], 3)
+        transitions[i] = trans_anim
     if beat_info and beat_info.get("beats"):
         # A crossfade straddling the beat blurs the cut the beat sync
         # just placed; beat-synced templates cut hard on the beat.
@@ -974,6 +1010,10 @@ async def generate_timeline_from_template(
                if background_scope == "all"
                else f" — sirf slot {background_slot} par"))
 
+    applied_anim = apply_animation(clips, graphics_layers, anim_cfg)
+    warnings.append(
+        describe_animation(anim_cfg)
+        + f" — {applied_anim} slot par")
     source = global_effects.get("source") or {}
     width = source.get("width") or (slots[0].get("width") if slots else None)
     height = source.get("height") or (slots[0].get("height") if slots else None)
@@ -1202,5 +1242,6 @@ async def generate_timeline_from_template(
         ],
         "warnings": warnings,
         "background": bg_cfg,
+        "animation": anim_cfg,
         "timeline": timeline_json,
     }

@@ -11,6 +11,8 @@ import type { MediaAsset } from '@/types';
 import {
   BackgroundPanel, DEFAULT_BACKGROUND, type BackgroundState,
 } from './BackgroundPanel';
+import { AnimationPanel, DEFAULT_ANIMATION } from './AnimationPanel';
+import type { AnimationConfig } from '@/lib/api';
 
 interface AutoProPanelProps {
   projectId: string;
@@ -56,6 +58,9 @@ export function AutoProPanel({
   const [integrationsFailed, setIntegrationsFailed] = useState(false);
   const [background, setBackground] = useState<BackgroundState>(
     DEFAULT_BACKGROUND);
+  // Animation default ON, Mazedaar -- video static/sad na lage.
+  const [animation, setAnimation] = useState<AnimationConfig>(
+    DEFAULT_ANIMATION);
 
   useEffect(() => {
     getIntegrationsStatus()
@@ -165,17 +170,21 @@ export function AutoProPanel({
           ? background.slot : undefined,
         background_asset_id: backgroundAssetId,
       } : {};
+      // Animation hamesha bhejo (OFF bhi) -- warna backend ka
+      // default ON user ke OFF ko override kar dega.
       const resp = templateSlug
         ? await applyCatalogTemplate(templateSlug, {
             project_id: projectId, media_asset_ids: ids,
             instruction: instruction || undefined,
             render: 'export', duration_seconds: duration, aspect_ratio: aspect,
+            animation,
             ...backgroundFields,
           })
         : await runAutoEditor(projectId, {
             instruction: instruction || 'best storyline se video banao',
             media_asset_ids: ids, duration_seconds: duration,
             aspect_ratio: aspect, render: 'export',
+            animation,
             ...backgroundFields,
           });
       setResult(resp.data);
@@ -369,6 +378,9 @@ export function AutoProPanel({
           existingMedia={usableMedia.map((a) => ({
             id: a.id, original_filename: a.original_filename,
           }))} />
+
+        <AnimationPanel value={animation} onChange={setAnimation}
+          aspect={aspect} />
 
         <button type="button" className="director-btn primary w-full py-3 text-sm"
           disabled={!canMake} onClick={() => void makeVideo()}>

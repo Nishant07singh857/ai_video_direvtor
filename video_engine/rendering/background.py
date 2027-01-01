@@ -44,6 +44,11 @@ import math
 import re
 from typing import Any, Optional
 
+from video_engine.rendering.animation import (
+    animation_enabled, entrance_fade, entrance_offsets,
+    entrance_rotate, fg_scale_factors, pan_offsets, particles_filter,
+    resolve_animation, tuning, validate_animation)
+
 BACKGROUND_TYPES = ("none", "solid", "gradient", "media", "blur",
                     "transparent")
 GRADIENT_DIRECTIONS = ("vertical", "horizontal", "diagonal",
@@ -208,11 +213,14 @@ def _bg_adjust_chain(cfg: dict[str, Any], width: int, height: int) -> str:
     return ",".join(parts)
 
 
-def _media_fit_chain(cfg: dict[str, Any], width: int, height: int) -> str:
+def _media_fit_chain(cfg: dict[str, Any], width: int, height: int,
+                     parallax: float = 0.0) -> str:
     """Scale/crop/pad a background photo/video to fill the frame,
-    honouring fit + zoom (scale) + position shift."""
+    honouring fit + zoom (scale) + position shift.  ``parallax`` > 0
+    par background halka sa khisakta rehta hai (animation), isliye
+    thoda bada scale karke crop window dheere-dheere ghumta hai."""
     fit = cfg["fit"]
-    zoom = float(cfg["scale"])
+    zoom = float(cfg["scale"]) * (1.0 + parallax)
     px = float(cfg["position_x"])
     py = float(cfg["position_y"])
     if fit == "stretch":
@@ -237,6 +245,15 @@ def _media_fit_chain(cfg: dict[str, Any], width: int, height: int) -> str:
                 f"y='({height}-ih)*({0.5 + py / 2:g})':color=black")
     # fill: frame bharo, zyada hissa crop (position se shift).
     tw, th = _even(width * zoom), _even(height * zoom)
+    if parallax > 0:
+        drift_x = width * parallax * 0.32
+        drift_y = height * parallax * 0.22
+        return (f"scale={tw}:{th}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height}:"
+                f"x='min(max(0,(iw-{width})*({0.5 + px / 2:g})"
+                f"+{drift_x:g}*sin(t*0.45)),iw-{width})':"
+                f"y='min(max(0,(ih-{height})*({0.5 + py / 2:g})"
+                f"+{drift_y:g}*cos(t*0.36)),ih-{height})'")
     return (f"scale={tw}:{th}:force_original_aspect_ratio=increase,"
             f"crop={width}:{height}:"
             f"x='(iw-{width})*({0.5 + px / 2:g})':"
@@ -255,6 +272,10 @@ def background_filter(
     duration: float,
     prefix: str,
     fg_is_image: bool,
+    animation: Any = None,
+    slot_index: int = 0,
+    fg_width_frac: Optional[float] = None,
+    fg_height_frac: Optional[float] = None,
 ) -> str:
     """Filter-graph fragment: background + fitted foreground -> out.
 
@@ -267,21 +288,48 @@ def background_filter(
     """
     cfg = validate_background(cfg) or {"type": "none"}
     btype = cfg["type"]
-    fg_w = _even(width * float(cfg.get("fg_scale", 0.86)))
-    fg_h = _even(height * float(cfg.get("fg_scale", 0.86)))
+    anim = validate_animation(animation)
+    anim_on = animation_enabled(anim)
+    resolved = resolve_animation(anim, slot_index) if anim_on else None
+    fg_w = _even(width * float(
+        fg_width_frac if fg_width_frac is not None
+        else cfg.get("fg_scale", 0.86)))
+    fg_h = _even(height * float(
+        fg_height_frac if fg_height_frac is not None
+        else cfg.get("fg_scale", 0.86)))
     fg_px = float(cfg.get("fg_position_x", 0.0))
     fg_py = float(cfg.get("fg_position_y", 0.0))
     dur = max(0.1, float(duration))
     fps_g = f"{float(fps):g}"
     parts: list[str] = []
 
-    # Foreground: fit box me, aspect bana rahe.
+    # Foreground: fit box me, aspect bana rahe.  Animation ON ho to
+    # photo sthir nahi rehti: entrance pop/bounce/flip scale +
+    # Ken Burns zoom/pan + halka tilt + fade (sad/static fix).
     fg_chain = []
     if fg_is_image:
         fg_chain.append("loop=loop=-1:size=1:start=0")
     fg_chain.append(
         f"scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
         f"setsar=1,fps={fps_g}")
+    if resolved is not None:
+        # Fade/rotate PEHLE: scale eval=frame ke baad frame size
+        # badalta hai aur fade/rotate "frame size changed" par
+        # render tod dete hain (asal test me pakda).
+        rotate = entrance_rotate(resolved)
+        fade = entrance_fade(resolved)
+        if rotate or fade:
+            fg_chain.append("format=yuva420p")
+        if fade:
+            fg_chain.append(fade)
+        if rotate:
+            fg_chain.append(rotate)
+        factors = fg_scale_factors(resolved, dur)
+        if factors is not None:
+            fx_expr, fy_expr = factors
+            fg_chain.append(
+                f"scale=w='max(2,iw*({fx_expr}))'"
+                f":h='max(2,ih*({fy_expr}))':eval=frame")
     parts.append(f"{fg_label}{','.join(fg_chain)}[{prefix}fg]")
 
     if btype == "transparent":
@@ -303,10 +351,17 @@ def background_filter(
             "diagonal": (0, 0, width, height),
             "diagonal_up": (0, height, width, 0),
         }[direction]
+        # Animation: gradient rang dheere-dheere badalta rahe.
+        grad_speed = 0.0
+        if resolved is not None:
+            grad_speed = (0.02 if resolved["background_fx"]
+                          == "gradient_shift" else 0.008) \
+                * tuning(resolved)["speed"]
         parts.append(
             f"gradients=s={width}x{height}:"
             f"c0=0x{cfg['color'][1:]}:c1=0x{cfg['color2'][1:]}:"
-            f"x0={x0}:y0={y0}:x1={x1}:y1={y1}:nb_colors=2:speed=0:"
+            f"x0={x0}:y0={y0}:x1={x1}:y1={y1}:nb_colors=2:"
+            f"speed={grad_speed:g}:"
             f"d={dur:g}:r={fps_g}[{prefix}bgraw]")
     elif btype == "media":
         if not bg_input_label:
@@ -315,9 +370,11 @@ def background_filter(
                 "(background_path resolve nahi hua)")
         # Photo = ek frame loop; video = input -stream_loop se loop
         # hota hai (compiler input options), yahan sirf fit/adjust.
+        parallax = (0.07 * tuning(resolved)["intensity"]
+                    if resolved is not None else 0.0)
         parts.append(
             f"{bg_input_label}setpts=PTS-STARTPTS,"
-            f"{_media_fit_chain(cfg, width, height)},setsar=1,"
+            f"{_media_fit_chain(cfg, width, height, parallax)},setsar=1,"
             f"fps={fps_g}[{prefix}bgraw]")
     elif btype == "blur":
         # Main media ka hi blurred version: fg stream split chahiye,
@@ -328,9 +385,11 @@ def background_filter(
                              "chahiye")
         blur_cfg = {**cfg, "fit": "fill"}
         loop = "loop=loop=-1:size=1:start=0," if fg_is_image else ""
+        parallax = (0.06 * tuning(resolved)["intensity"]
+                    if resolved is not None else 0.0)
         parts.append(
             f"{bg_input_label}{loop}"
-            f"{_media_fit_chain(blur_cfg, width, height)},"
+            f"{_media_fit_chain(blur_cfg, width, height, parallax)},"
             f"setsar=1,fps={fps_g}[{prefix}bgraw]")
     else:  # none -- caller ko yahan aana hi nahi chahiye
         raise ValueError("background_filter type 'none' par nahi chalta")
@@ -354,11 +413,31 @@ def background_filter(
         else:
             parts.append(f"[{prefix}bgraw]null[{prefix}bg]")
 
-    # Foreground background ke upar, position shift ke saath.
+    # Background particles/pulse (confetti/stars/shapes) card ke
+    # peeche -- aas-paas jeevant lage, photo dhake nahi.
+    bg_final = f"{prefix}bg"
+    if resolved is not None:
+        particle_graph = particles_filter(
+            resolved, in_label=f"[{prefix}bg]",
+            out_label=f"{prefix}bgfx", width=width, height=height,
+            fps=float(fps), duration=dur, prefix=f"{prefix}fx_")
+        if particle_graph:
+            parts.append(particle_graph)
+            bg_final = f"{prefix}bgfx"
+
+    # Foreground background ke upar, position shift + entrance/pan
+    # animation offsets ke saath.
+    x_off = y_off = "0"
+    if resolved is not None:
+        ex, ey = entrance_offsets(resolved, width, height)
+        px_off, py_off = pan_offsets(resolved, width, height, dur)
+        x_off = f"({ex})+({px_off})"
+        y_off = f"({ey})+({py_off})"
     parts.append(
-        f"[{prefix}bg][{prefix}fg]overlay="
-        f"x='(W-w)*({0.5 + fg_px / 2:g})':"
-        f"y='(H-h)*({0.5 + fg_py / 2:g})':shortest=1,"
+        f"[{bg_final}][{prefix}fg]overlay="
+        f"x='(W-w)*({0.5 + fg_px / 2:g})+{x_off}':"
+        f"y='(H-h)*({0.5 + fg_py / 2:g})+{y_off}'"
+        f":eval=frame:shortest=1,"
         f"setsar=1,fps={fps_g},settb=AVTB[{out_label}]")
     return ";".join(parts)
 

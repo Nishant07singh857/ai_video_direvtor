@@ -11,6 +11,10 @@ import platform
 from typing import Any, Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 
+from video_engine.rendering.animation import (
+    animation_enabled, entrance_fade, entrance_offsets,
+    entrance_rotate, fg_scale_factors, pan_offsets, particles_filter,
+    resolve_animation, tuning, validate_animation)
 from video_engine.rendering.background import (
     background_filter, validate_background)
 from video_engine.rendering.nested_zoom import (
@@ -154,6 +158,16 @@ TRANSITION_MAP: Dict[str, str] = {
     'hard_cut': 'fade',
     'cut': 'fade',
     'radial': 'radial',
+    # Animation system transitions (beat par lively scene badlav):
+    'zoom_punch': 'zoomin',
+    'whip_pan': 'smoothleft',
+    'whip_pan_right': 'smoothright',
+    'whip_up': 'smoothup',
+    'spin': 'radial',
+    'pixelize': 'pixelize',
+    'circle_close': 'circleclose',
+    'slide_up': 'slideup',
+    'slide_down': 'slidedown',
 }
 
 
@@ -1253,12 +1267,22 @@ class TimelineCompiler:
                 # background haar jata hai -- user ki pasand jeet-ti
                 # hai, warning ke saath.
                 bg_cfg = validate_background(props.get("background"))
+                # Animation system (default ON auto-editor stamp
+                # karta hai): photo entrance/motion, background fx.
+                anim_cfg = validate_animation(props.get("animation"))
+                anim_on = animation_enabled(anim_cfg)
+                slot_index = props.get("slot_index", i)
+                try:
+                    slot_index = int(slot_index)
+                except (TypeError, ValueError):
+                    slot_index = i
                 if bg_cfg and (photo_card or nested):
                     warnings.append(
                         f"clip {clip.clip_id}: user background "
                         f"({bg_cfg['type']}) template ke "
                         f"{'photo-card' if photo_card else 'nested-zoom'} "
                         "background ki jagah lagaya")
+                card_cfg = None
                 if photo_card and not bg_cfg:
                     # Numbered photo-card template: user photo/video
                     # centred as a card on a solid-colour background
@@ -1270,17 +1294,26 @@ class TimelineCompiler:
                     if not re.fullmatch(r"#[0-9a-fA-F]{6}", card_color):
                         raise ValueError(
                             f"photo_card.color must be #RRGGBB, got {card_color!r}")
-                    cw = max(2, int(w * 0.86) // 2 * 2)
-                    ch = max(2, int(h * 0.74) // 2 * 2)
-                    if ext in IMAGE_EXTENSIONS:
-                        # Still input is one frame (no -loop, zoompan
-                        # normally expands it); loop it, trim cuts later.
+                    if anim_on:
+                        # Animation ON: card background graph se
+                        # banta hai -- photo bounce/pop/slide se
+                        # aati hai, Ken Burns hilti hai, peeche
+                        # confetti/stars (sad/static fix).
+                        card_cfg = {"type": "solid",
+                                    "color": card_color.upper()}
+                    else:
+                        cw = max(2, int(w * 0.86) // 2 * 2)
+                        ch = max(2, int(h * 0.74) // 2 * 2)
+                        if ext in IMAGE_EXTENSIONS:
+                            # Still input is one frame (no -loop,
+                            # zoompan normally expands it); loop it,
+                            # trim cuts later.
+                            prep_filters.append(
+                                "loop=loop=-1:size=1:start=0")
                         prep_filters.append(
-                            "loop=loop=-1:size=1:start=0")
-                    prep_filters.append(
-                        f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
-                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:"
-                        f"color=0x{card_color[1:]},setsar=1,fps={fps}")
+                            f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
+                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:"
+                            f"color=0x{card_color[1:]},setsar=1,fps={fps}")
                 if ext in IMAGE_EXTENSIONS and nested and not bg_cfg:
                     # Photo-inside-photo: masked composite + seamless
                     # loop zoom, spliced as a graph at combine time.
@@ -1310,6 +1343,39 @@ class TimelineCompiler:
                             raise ValueError(
                                 f"ken_burns.{_pn} must be an arithmetic "
                                 f"expression over iw/ih/zoom/on, got {_pv!r}")
+                    if anim_on:
+                        # Animation photo_motion ken-burns ko chalata
+                        # hai: zoom_in/out + pan direction, intensity
+                        # se zoom amount.  Video sad nahi lagegi.
+                        resolved_kb = resolve_animation(
+                            anim_cfg, slot_index)
+                        motion = resolved_kb["photo_motion"]
+                        zoom_amt = tuning(resolved_kb)["zoom_amt"]
+                        if motion == "zoom_out":
+                            zoom_start, zoom_end = 1.0 + zoom_amt, 1.0
+                        elif motion in ("pan_left", "pan_right",
+                                        "pan_up", "pan_down"):
+                            zoom_start = 1.08 + zoom_amt
+                            zoom_end = zoom_start
+                            span_x = "iw/zoom*0.16"
+                            span_y = "ih/zoom*0.16"
+                            prog = f"on/{max(int(clip.timeline_duration * fps), 1)}"
+                            if motion == "pan_left":
+                                pan_x = (f"iw/2-(iw/zoom/2)"
+                                         f"+{span_x}*(0.5-{prog})")
+                            elif motion == "pan_right":
+                                pan_x = (f"iw/2-(iw/zoom/2)"
+                                         f"-{span_x}*(0.5-{prog})")
+                            elif motion == "pan_up":
+                                pan_y = (f"ih/2-(ih/zoom/2)"
+                                         f"+{span_y}*(0.5-{prog})")
+                            else:
+                                pan_y = (f"ih/2-(ih/zoom/2)"
+                                         f"-{span_y}*(0.5-{prog})")
+                        elif motion == "none":
+                            zoom_start = zoom_end = 1.0
+                        else:  # zoom_in
+                            zoom_start, zoom_end = 1.0, 1.0 + zoom_amt
                     total_frames = int(clip.timeline_duration * fps)
                     # Linear zoom interpolation across the clip duration
                     zoom_expr = f"{zoom_start:g}+({zoom_end - zoom_start:g})*on/{max(total_frames, 1)}"
@@ -1354,7 +1420,7 @@ class TimelineCompiler:
                     if not (math.isfinite(scale_x) and math.isfinite(scale_y)) \
                             or not (0 < scale_x <= 4) or not (0 < scale_y <= 4):
                         raise ValueError(f"Clip {clip.clip_id} has invalid scale")
-                    if bg_cfg:
+                    if bg_cfg or card_cfg:
                         # Background graph combine time par splice
                         # hota hai; colour grade sirf main media par
                         # lage (background rang user ne chuna hai, wo
@@ -1371,7 +1437,7 @@ class TimelineCompiler:
                             "setsar=1",
                             f"fps={fps}"
                         ])
-                    elif photo_card:
+                    elif photo_card and not card_cfg:
                         pass  # card pad already fills the frame
                     elif nested and ext in IMAGE_EXTENSIONS:
                         pass  # nested composite already fills the frame
@@ -1385,6 +1451,19 @@ class TimelineCompiler:
                 # Rulebook punch-in zoom (properties.punch_in {from,to,
                 # seconds}): scale expression per frame, centre crop.
                 punch = props.get("punch_in")
+                if anim_on and not isinstance(punch, dict) and not nested \
+                        and not photo_card and not bg_cfg \
+                        and ext not in IMAGE_EXTENSIONS:
+                    # Full-frame video par bhi entrance zoom punch
+                    # (animation default ON; photo ken-burns se
+                    # hilti hai, video punch se jeevant lagta hai).
+                    resolved_p = resolve_animation(anim_cfg, slot_index)
+                    if resolved_p["entrance"] != "none":
+                        punch = {"from": 1.0 + 0.16 * tuning(
+                            resolved_p)["intensity"],
+                            "to": 1.0,
+                            "seconds": tuning(
+                                resolved_p)["entrance_dur"]}
                 if isinstance(punch, dict) and not nested and not photo_card and not bg_cfg:
                     try:
                         z_from = float(punch.get("from", 1.0))
@@ -1398,13 +1477,17 @@ class TimelineCompiler:
                         raise ValueError(f"Clip {clip.clip_id} has invalid punch_in")
                     zoom_expr = (f"{z_from:g}+({z_to - z_from:g})"
                                  f"*min(1,t/{z_secs:g})")
+                    # max(w,...): zoom 1.0 par float rounding se
+                    # 359 ban jata tha aur crop=360 fail hota tha
+                    # (entrance punch zoom-out me pakda).
                     prep_filters.extend([
-                        f"scale=w='{w}*({zoom_expr})':h='{h}*({zoom_expr})'"
+                        f"scale=w='max({w},{w}*({zoom_expr}))'"
+                        f":h='max({h},{h}*({zoom_expr}))'"
                         ":eval=frame",
                         f"crop={w}:{h}",
                     ])
 
-                if color_filter and not bg_cfg:
+                if color_filter and not bg_cfg and not card_cfg:
                     prep_filters.append(color_filter.rstrip(","))
                     
                 # 3. Format & Opacity.  Alpha sirf tab jab sach me chahiye
@@ -1506,7 +1589,7 @@ class TimelineCompiler:
                     post = prep_filters[bg_at + 1:]
                     pre_chain = (",".join(pre) + ",") if pre else ""
                     post_chain = ("," + ",".join(post)) if post else ""
-                    if bg_cfg["type"] == "blur":
+                    if bg_cfg and bg_cfg["type"] == "blur":
                         # Blurred background main media se hi banta
                         # hai: stream split karo.
                         filter_parts.append(
@@ -1517,7 +1600,7 @@ class TimelineCompiler:
                         filter_parts.append(
                             f"[{input_idx}:v]{pre_chain}null[bgsrc{i}]")
                         bg_label = None
-                        if bg_cfg["type"] == "media":
+                        if bg_cfg and bg_cfg["type"] == "media":
                             media_idx = (bg_input_index or {}).get(
                                 id(clip))
                             if media_idx is None:
@@ -1526,12 +1609,16 @@ class TimelineCompiler:
                                     "media input nahi mila")
                             bg_label = f"[{media_idx}:v]"
                     filter_parts.append(background_filter(
-                        bg_cfg, fg_label=f"[bgsrc{i}]",
+                        bg_cfg or card_cfg, fg_label=f"[bgsrc{i}]",
                         bg_input_label=bg_label, out_label=f"bgout{i}",
                         width=w, height=h, fps=fps,
                         duration=clip.timeline_duration,
                         prefix=f"c{i}_",
-                        fg_is_image=ext in IMAGE_EXTENSIONS))
+                        fg_is_image=ext in IMAGE_EXTENSIONS,
+                        animation=anim_cfg if anim_on else None,
+                        slot_index=slot_index,
+                        fg_width_frac=0.86 if card_cfg else None,
+                        fg_height_frac=0.74 if card_cfg else None))
                     filter_parts.append(
                         f"[bgout{i}]null{post_chain}[{label}]")
                 elif nz_at is not None:
@@ -1564,6 +1651,50 @@ class TimelineCompiler:
                     post = prep_filters[fill_at + 1:]
                     pre_chain = (",".join(pre) + ",") if pre else ""
                     post_chain = ("," + ",".join(post)) if post else ""
+                    # Animation: foreground entrance (pop/bounce/
+                    # slide/flip) + photo motion; blurred background
+                    # par particles/pulse.  Bina animation purana
+                    # static overlay (manual timeline nahi tootta).
+                    fg_anim_chain = ""
+                    overlay_xy = "x=(W-w)/2:y=(H-h)/2"
+                    bg_label_fill = f"fillbgb{i}"
+                    extra_parts: list[str] = []
+                    if anim_on:
+                        resolved_f = resolve_animation(
+                            anim_cfg, slot_index)
+                        chain_bits: list[str] = []
+                        fade_f = entrance_fade(resolved_f)
+                        rotate_f = entrance_rotate(resolved_f)
+                        if fade_f or rotate_f:
+                            chain_bits.append("format=yuva420p")
+                        if fade_f:
+                            chain_bits.append(fade_f)
+                        if rotate_f:
+                            chain_bits.append(rotate_f)
+                        factors_f = fg_scale_factors(
+                            resolved_f, clip.timeline_duration)
+                        if factors_f is not None:
+                            chain_bits.append(
+                                f"scale=w='max(2,iw*({factors_f[0]}))'"
+                                f":h='max(2,ih*({factors_f[1]}))'"
+                                ":eval=frame")
+                        if chain_bits:
+                            fg_anim_chain = "," + ",".join(chain_bits)
+                        ex, ey = entrance_offsets(resolved_f, w, h)
+                        pxo, pyo = pan_offsets(
+                            resolved_f, w, h, clip.timeline_duration)
+                        overlay_xy = (
+                            f"x='(W-w)/2+({ex})+({pxo})'"
+                            f":y='(H-h)/2+({ey})+({pyo})':eval=frame")
+                        particle_graph = particles_filter(
+                            resolved_f, in_label=f"[fillbgb{i}]",
+                            out_label=f"fillbgfx{i}", width=w,
+                            height=h, fps=float(fps),
+                            duration=clip.timeline_duration,
+                            prefix=f"c{i}fx_")
+                        if particle_graph:
+                            extra_parts.append(particle_graph)
+                            bg_label_fill = f"fillbgfx{i}"
                     filter_parts.append(
                         f"[{input_idx}:v]{pre_chain}split=2"
                         f"[fillbg{i}][fillfg{i}];"
@@ -1576,9 +1707,13 @@ class TimelineCompiler:
                         f"scale={w}:{h},"
                         f"eq=brightness=-0.08:saturation=1.1[fillbgb{i}];"
                         f"[fillfg{i}]scale={w}:{h}:"
-                        f"force_original_aspect_ratio=decrease[fillfgs{i}];"
-                        f"[fillbgb{i}][fillfgs{i}]"
-                        f"overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,fps={fps},settb=AVTB"
+                        f"force_original_aspect_ratio=decrease"
+                        f"{fg_anim_chain}[fillfgs{i}]")
+                    filter_parts.extend(extra_parts)
+                    filter_parts.append(
+                        f"[{bg_label_fill}][fillfgs{i}]"
+                        f"overlay={overlay_xy}:shortest=1,setsar=1,"
+                        f"fps={fps},settb=AVTB"
                         f"{post_chain}[{label}]")
 
             # A full-length background preserves leading, internal and trailing gaps.
@@ -1895,19 +2030,68 @@ class TimelineCompiler:
                     shadow_params = (":shadowcolor=black@0.85:shadowx=5:shadowy=5"
                                      ":borderw=2:bordercolor=black@0.6")
                     y_expr = f"({y_expr})-8*sin(t*2.5)"
-                # Rulebook text animation: pop (0.2-0.3s scale+alpha)
-                # or calm fade (0.5s alpha).  Times are timeline times.
+                # Text animation (animation system): pop / bounce /
+                # slide_up / typewriter / word_by_word / glow /
+                # fade.  Purana rulebook pop/fade bhi chalta hai.
+                # NOTE: animated fontsize expressions segfault
+                # ffmpeg 6.1 drawtext (CI exit -11); isliye pop
+                # alpha+y-offset se hota hai, font size final rehta
+                # hai.
                 anim = _get_val(layer, "animation")
                 fontsize_expr = f"{font_size}"
-                if isinstance(anim, dict) and anim.get("type") in ("pop", "fade"):
-                    anim_dur = _finite_float(anim.get("duration", 0.25),
-                                             "text animation duration")
-                    anim_dur = max(0.05, min(2.0, anim_dur))
-                    alpha_param = (":alpha='if(lt(t," f"{start_time + anim_dur:g}"
-                                   f"),(t-{start_time:g})/{anim_dur:g},1)'")
-                    # NOTE: animated fontsize expressions segfault
-                    # ffmpeg 6.1 drawtext (CI exit -11); pop is the
-                    # alpha ramp above at the final font size.
+                text_anim_type = None
+                text_anim_dur = 0.45
+                text_speed = 1.0
+                text_intensity = 1.0
+                if isinstance(anim, dict):
+                    raw_type = str(anim.get("type") or "").lower()
+                    if raw_type in ("pop", "fade", "bounce",
+                                    "slide_up", "typewriter",
+                                    "word_by_word", "glow"):
+                        text_anim_type = raw_type
+                        text_anim_dur = max(0.05, min(3.0, _finite_float(
+                            anim.get("duration", 0.45),
+                            "text animation duration")))
+                        text_speed = max(0.25, min(3.0, _finite_float(
+                            anim.get("speed", 1.0),
+                            "text animation speed")))
+                        text_intensity = max(0.0, min(2.0, _finite_float(
+                            anim.get("intensity", 1.0),
+                            "text animation intensity")))
+                        text_anim_dur = text_anim_dur / text_speed
+                if text_anim_type in ("pop", "fade", "slide_up",
+                                      "bounce"):
+                    alpha_param = (
+                        ":alpha='if(lt(t,"
+                        f"{start_time + text_anim_dur:g}),"
+                        f"(t-{start_time:g})/{text_anim_dur:g},1)'")
+                elif text_anim_type == "glow":
+                    # Glow pulse: alpha saans leta hai + shadow.
+                    alpha_param = (
+                        ":alpha='0.82+0.18*sin(6.2832*"
+                        f"(t-{start_time:g})*{text_speed:g})'")
+                    if not shadow_params:
+                        shadow_params = (
+                            ":shadowcolor=yellow@0.9:shadowx=0:shadowy=0"
+                            ":borderw=2:bordercolor=black@0.6")
+                # Y offset animation ke hisaab se (timeline time t).
+                _u = (f"min(1,max(0,(t-{start_time:g})"
+                      f"/{text_anim_dur:g}))")
+                if text_anim_type == "bounce":
+                    y_expr = (f"({y_expr})+{90 * text_intensity:g}"
+                              f"*exp(-3.2*{_u})*cos(6.2832*{_u}*1.15)")
+                elif text_anim_type == "slide_up":
+                    y_expr = (f"({y_expr})+{130 * text_intensity:g}"
+                              f"*(1-(1-pow(1-{_u},3)))")
+                elif text_anim_type == "pop":
+                    y_expr = (f"({y_expr})+{36 * text_intensity:g}"
+                              f"*(1-(1-pow(1-{_u},3)))"
+                              f"-{10 * text_intensity:g}"
+                              f"*exp(-3*{_u})*sin(3.1416*{_u})")
+                elif text_anim_type == "glow":
+                    y_expr = (f"({y_expr})-{6 * text_intensity:g}"
+                              f"*sin(6.2832*(t-{start_time:g})"
+                              f"*{text_speed:g})")
                 # Wrap + auto-fit: title kabhi frame se bahar kata na ho.
                 try:
                     req_size = float(fontsize_expr)
@@ -1922,26 +2106,62 @@ class TimelineCompiler:
                         "wrap kiya (frame par jagah check karo)")
                 line_h = fitted * 1.22
                 for li, line in enumerate(lines or [str(content)]):
-                    esc_line = self._escape_drawtext(line)
                     y_line = f"({y_expr})+{(li - (len(lines) - 1) / 2) * line_h:g}"
-                    drawtext = (
-                        f"drawtext={font_param}"
-                        f":fontsize={fitted}"
-                        f":fontcolor={font_color}"
-                        f":text='{esc_line}':expansion=none"
-                        f":x={x_expr}:y={y_line}"
-                        # [start, end): between() is inclusive at both
-                        # ends, so at an exact segment boundary frame
-                        # the old and new slot texts both drew.
-                        f":enable='gte(t,{start_time:g})*lt(t,{end_time:g})'"
-                        f"{box_params}"
-                        f"{alpha_param}"
-                        f"{shadow_params}"
-                    )
-                    next_label = f"txt_{t_idx}_{li}"
-                    filter_parts.append(
-                        f"[{current_bg}]{drawtext}[{next_label}]")
-                    current_bg = next_label
+                    # Typewriter/word-by-word: prefix layers, har
+                    # step apni enable window me (aakhri end tak).
+                    # Steps cap 28 taaki filtergraph phate nahi.
+                    segments: list[tuple[str, float, float]] = [
+                        (line, start_time, end_time)]
+                    if text_anim_type in ("typewriter",
+                                          "word_by_word") and line:
+                        if text_anim_type == "word_by_word":
+                            words = line.split(" ")
+                            prefixes = [" ".join(words[:k + 1])
+                                        for k in range(len(words))]
+                        else:
+                            step = max(1, -(-len(line) // 28))
+                            prefixes = [line[:k] for k in
+                                        range(step, len(line), step)]
+                            prefixes.append(line)
+                        reveal = min(
+                            max(0.3, text_anim_dur * 2.2),
+                            max(0.1, (end_time - start_time) * 0.8))
+                        n_steps = len(prefixes)
+                        segments = []
+                        for k, prefix_text in enumerate(prefixes):
+                            seg_start = (start_time
+                                         + reveal * k / n_steps)
+                            seg_end = (start_time
+                                       + reveal * (k + 1) / n_steps
+                                       if k < n_steps - 1
+                                       else end_time)
+                            segments.append(
+                                (prefix_text, seg_start, seg_end))
+                    for si, (seg_text, seg_start, seg_end) in \
+                            enumerate(segments):
+                        esc_line = self._escape_drawtext(seg_text)
+                        drawtext = (
+                            f"drawtext={font_param}"
+                            f":fontsize={fitted}"
+                            f":fontcolor={font_color}"
+                            f":text='{esc_line}':expansion=none"
+                            # x/y quoted: animation expressions me
+                            # min/max ke comma filtergraph todte hain.
+                            f":x='{x_expr}':y='{y_line}'"
+                            # [start, end): between() is inclusive
+                            # at both ends, so at an exact segment
+                            # boundary frame the old and new slot
+                            # texts both drew.
+                            f":enable='gte(t,{seg_start:g})"
+                            f"*lt(t,{seg_end:g})'"
+                            f"{box_params}"
+                            f"{alpha_param}"
+                            f"{shadow_params}"
+                        )
+                        next_label = f"txt_{t_idx}_{li}_{si}"
+                        filter_parts.append(
+                            f"[{current_bg}]{drawtext}[{next_label}]")
+                        current_bg = next_label
 
             # Global color correction
             global_eq = []

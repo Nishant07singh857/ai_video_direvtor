@@ -16,6 +16,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_owned_project
 from app.models import MediaAsset, MediaType, Timeline, TimelineStatus, User
 from app.models.template import VideoTemplate
+from app.schemas.animation import AnimationRequest
 from app.schemas.background import BackgroundRequest
 from app.services.template_engine import get_template_engine
 from app.services.template_flow_service import (
@@ -392,6 +393,8 @@ class GenerateTemplateRequest(BaseModel):
     background_scope: str = Field(default="all", pattern="^(all|slot)$")
     background_slot: Optional[int] = Field(default=None, ge=0, le=200)
     background_asset_id: Optional[uuid.UUID] = None
+    # Animation default ON mazedaar; enabled=false par static.
+    animation: Optional[AnimationRequest] = None
 
 
 def _flow_http(exc: TemplateFlowError) -> HTTPException:
@@ -451,6 +454,8 @@ class CatalogApplyRequest(BaseModel):
     background_scope: str = Field(default="all", pattern="^(all|slot)$")
     background_slot: Optional[int] = Field(default=None, ge=0, le=200)
     background_asset_id: Optional[uuid.UUID] = None
+    # Animation default ON mazedaar; enabled=false par static.
+    animation: Optional[AnimationRequest] = None
 
 
 @router.get("/catalog", status_code=status.HTTP_200_OK)
@@ -505,7 +510,9 @@ async def apply_catalog_template(
                             if body.background else None),
                 background_scope=body.background_scope,
                 background_slot=body.background_slot,
-                background_asset_id=body.background_asset_id)
+                background_asset_id=body.background_asset_id,
+                animation=(body.animation.to_cfg()
+                           if body.animation else None))
         except AutoEditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail)
         from app.api.auto_editor import queue_render_for_result
@@ -533,7 +540,9 @@ async def apply_catalog_template(
                         if body.background else None),
             background_scope=body.background_scope,
             background_slot=body.background_slot,
-            background_asset_id=body.background_asset_id)
+            background_asset_id=body.background_asset_id,
+            animation=(body.animation.to_cfg()
+                       if body.animation else None))
     except TemplateFlowError as exc:
         raise _flow_http(exc)
     # Normalize to the auto-editor result shape the UI renders
@@ -617,6 +626,8 @@ async def generate_from_template(
             background_scope=body.background_scope,
             background_slot=body.background_slot,
             background_asset_id=body.background_asset_id,
+            animation=(body.animation.to_cfg()
+                       if body.animation else None),
         )
     except TemplateFlowError as exc:
         raise _flow_http(exc)
