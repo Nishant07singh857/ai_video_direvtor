@@ -16,6 +16,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_owned_project
 from app.models import MediaAsset, MediaType, Timeline, TimelineStatus, User
 from app.models.template import VideoTemplate
+from app.schemas.background import BackgroundRequest
 from app.services.template_engine import get_template_engine
 from app.services.template_flow_service import (
     TemplateFlowError,
@@ -386,6 +387,11 @@ class GenerateTemplateRequest(BaseModel):
     # The app never fetches trending/copyrighted songs.
     audio_asset_id: Optional[uuid.UUID] = None
     beat_sync: bool = False
+    # Background har template par (catalog apply jaisa hi contract).
+    background: Optional[BackgroundRequest] = None
+    background_scope: str = Field(default="all", pattern="^(all|slot)$")
+    background_slot: Optional[int] = Field(default=None, ge=0, le=200)
+    background_asset_id: Optional[uuid.UUID] = None
 
 
 def _flow_http(exc: TemplateFlowError) -> HTTPException:
@@ -439,6 +445,12 @@ class CatalogApplyRequest(BaseModel):
     render: str = Field(default="export", pattern="^(preview|export|none)$")
     duration_seconds: Optional[float] = Field(default=None, gt=0, le=3600)
     aspect_ratio: Optional[str] = None
+    # Background har template par (rang/gradient/apni photo-video/
+    # blur/transparent + adjust); scope=all poori video, slot=ek slot.
+    background: Optional[BackgroundRequest] = None
+    background_scope: str = Field(default="all", pattern="^(all|slot)$")
+    background_slot: Optional[int] = Field(default=None, ge=0, le=200)
+    background_asset_id: Optional[uuid.UUID] = None
 
 
 @router.get("/catalog", status_code=status.HTTP_200_OK)
@@ -488,7 +500,12 @@ async def apply_catalog_template(
                 instruction=body.instruction,
                 media_asset_ids=body.media_asset_ids, template_slug=slug,
                 duration_seconds=body.duration_seconds,
-                aspect_ratio=body.aspect_ratio)
+                aspect_ratio=body.aspect_ratio,
+                background=(body.background.to_cfg()
+                            if body.background else None),
+                background_scope=body.background_scope,
+                background_slot=body.background_slot,
+                background_asset_id=body.background_asset_id)
         except AutoEditorError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail)
         from app.api.auto_editor import queue_render_for_result
@@ -511,7 +528,12 @@ async def apply_catalog_template(
             texts=body.texts, use_placeholder_text=True,
             audio_asset_id=body.audio_asset_id,
             beat_sync=(bool(tpl.get("beat_sync"))
-                       if body.beat_sync is None else body.beat_sync))
+                       if body.beat_sync is None else body.beat_sync),
+            background=(body.background.to_cfg()
+                        if body.background else None),
+            background_scope=body.background_scope,
+            background_slot=body.background_slot,
+            background_asset_id=body.background_asset_id)
     except TemplateFlowError as exc:
         raise _flow_http(exc)
     # Normalize to the auto-editor result shape the UI renders
@@ -590,6 +612,11 @@ async def generate_from_template(
             use_placeholder_text=body.use_placeholder_text,
             audio_asset_id=body.audio_asset_id,
             beat_sync=body.beat_sync,
+            background=(body.background.to_cfg()
+                        if body.background else None),
+            background_scope=body.background_scope,
+            background_slot=body.background_slot,
+            background_asset_id=body.background_asset_id,
         )
     except TemplateFlowError as exc:
         raise _flow_http(exc)

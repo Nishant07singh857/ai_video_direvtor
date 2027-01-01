@@ -11,6 +11,8 @@ import platform
 from typing import Any, Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 
+from video_engine.rendering.background import (
+    background_filter, validate_background)
 from video_engine.rendering.nested_zoom import (
     nested_zoom_filter, validate_nested_zoom)
 
@@ -766,6 +768,37 @@ class TimelineCompiler:
                 "-avoid_negative_ts", "make_zero",
             ])
 
+        # User background media (properties.background type=media):
+        # har aise clip ke liye ek extra input.  Resolver storage_key
+        # ko background_path me badalta hai; path na ho to saaf error
+        # (background chup-chaap gayab nahi hoga).  Photo loop hoti
+        # hai, video stream-loop -- chhota background poora clip bhare.
+        bg_input_index: Dict[int, int] = {}
+        for clip in video_clips:
+            bg_cfg = validate_background(
+                (clip.properties or {}).get("background"))
+            if not bg_cfg or bg_cfg["type"] != "media":
+                continue
+            bg_path = str((clip.properties or {}).get(
+                "background_path") or "")
+            if not bg_path or not os.path.isfile(bg_path):
+                raise ValueError(
+                    f"Clip {clip.clip_id}: background photo/video file "
+                    "nahi mili (background_path resolve nahi hua); "
+                    "background dobara upload karke chuno")
+            bg_input_index[id(clip)] = len(all_inputs)
+            all_inputs.append(bg_path)
+            if os.path.splitext(bg_path)[1].lower() in IMAGE_EXTENSIONS:
+                all_input_options.append([
+                    "-loop", "1", "-t", str(clip.timeline_duration),
+                ])
+            else:
+                all_input_options.append([
+                    "-stream_loop", "-1",
+                    "-t", str(clip.timeline_duration),
+                    "-avoid_negative_ts", "make_zero",
+                ])
+
         # Extract audio metadata for effects
         metadata = timeline_json.get("metadata", {})
         if not isinstance(metadata, dict):
@@ -867,7 +900,7 @@ class TimelineCompiler:
         filter_complex, has_video, has_audio, build_warnings = self._build_filter_complex(
             video_clips, audio_clips, output_settings, apply_normalize, apply_ducking,
             global_color_meta, graphics_layers, total_duration,
-            master_volume=master_volume,
+            master_volume=master_volume, bg_input_index=bg_input_index,
         )
 
         # Build output mapping
@@ -1115,6 +1148,7 @@ class TimelineCompiler:
         graphics_layers: List[Dict[str, Any]] = None,
         total_duration: float = 0.0,
         master_volume: float = 1.0,
+        bg_input_index: Dict[int, int] = None,
     ) -> Tuple[str, bool, bool, List[str]]:
         """Build the FFmpeg filter complex string."""
         if global_color_meta is None:
@@ -1213,7 +1247,19 @@ class TimelineCompiler:
                 ext = os.path.splitext(clip.source_path)[1].lower()
                 nested = props.get("nested_zoom")
                 photo_card = props.get("photo_card")
-                if photo_card:
+                # User-chosen background (har template par): solid /
+                # gradient / apni photo-video / blur / transparent.
+                # Set ho to template ka photo-card/nested/ken-burns
+                # background haar jata hai -- user ki pasand jeet-ti
+                # hai, warning ke saath.
+                bg_cfg = validate_background(props.get("background"))
+                if bg_cfg and (photo_card or nested):
+                    warnings.append(
+                        f"clip {clip.clip_id}: user background "
+                        f"({bg_cfg['type']}) template ke "
+                        f"{'photo-card' if photo_card else 'nested-zoom'} "
+                        "background ki jagah lagaya")
+                if photo_card and not bg_cfg:
                     # Numbered photo-card template: user photo/video
                     # centred as a card on a solid-colour background
                     # (intro slot = dark card).  Colour is validated
@@ -1235,12 +1281,13 @@ class TimelineCompiler:
                         f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
                         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:"
                         f"color=0x{card_color[1:]},setsar=1,fps={fps}")
-                if ext in IMAGE_EXTENSIONS and nested:
+                if ext in IMAGE_EXTENSIONS and nested and not bg_cfg:
                     # Photo-inside-photo: masked composite + seamless
                     # loop zoom, spliced as a graph at combine time.
                     validate_nested_zoom(nested)
                     prep_filters.append("__NESTED_ZOOM__")
-                elif ext in IMAGE_EXTENSIONS and not photo_card:
+                elif ext in IMAGE_EXTENSIONS and not photo_card \
+                        and not bg_cfg:
                     ken = props.get("ken_burns", {})
                     if not isinstance(ken, dict):
                         raise ValueError(f"Clip {clip.clip_id} has invalid ken_burns")
@@ -1283,7 +1330,7 @@ class TimelineCompiler:
 
                 # 2. Scale & Pad / Smart Auto-Reframe Crop
                 smart_crop = props.get("smart_crop") or output_settings.get("smart_crop", {})
-                if isinstance(smart_crop, dict) and smart_crop.get("enabled") and not nested:
+                if isinstance(smart_crop, dict) and smart_crop.get("enabled") and not nested and not bg_cfg:
                     center_x = _ranged_float(
                         smart_crop.get("center_x", 0.5), "smart_crop.center_x",
                         0.0, 1.0)
@@ -1307,7 +1354,15 @@ class TimelineCompiler:
                     if not (math.isfinite(scale_x) and math.isfinite(scale_y)) \
                             or not (0 < scale_x <= 4) or not (0 < scale_y <= 4):
                         raise ValueError(f"Clip {clip.clip_id} has invalid scale")
-                    if abs(scale_x - 1.0) > 1e-6 or abs(scale_y - 1.0) > 1e-6:
+                    if bg_cfg:
+                        # Background graph combine time par splice
+                        # hota hai; colour grade sirf main media par
+                        # lage (background rang user ne chuna hai, wo
+                        # grade se badalna nahi chahiye).
+                        if color_filter:
+                            prep_filters.append(color_filter.rstrip(","))
+                        prep_filters.append("__BACKGROUND__")
+                    elif abs(scale_x - 1.0) > 1e-6 or abs(scale_y - 1.0) > 1e-6:
                         tw = max(2, int(round(w * scale_x)) // 2 * 2)
                         th = max(2, int(round(h * scale_y)) // 2 * 2)
                         prep_filters.extend([
@@ -1330,7 +1385,7 @@ class TimelineCompiler:
                 # Rulebook punch-in zoom (properties.punch_in {from,to,
                 # seconds}): scale expression per frame, centre crop.
                 punch = props.get("punch_in")
-                if isinstance(punch, dict) and not nested and not photo_card:
+                if isinstance(punch, dict) and not nested and not photo_card and not bg_cfg:
                     try:
                         z_from = float(punch.get("from", 1.0))
                         z_to = float(punch.get("to", 1.18))
@@ -1349,7 +1404,7 @@ class TimelineCompiler:
                         f"crop={w}:{h}",
                     ])
 
-                if color_filter:
+                if color_filter and not bg_cfg:
                     prep_filters.append(color_filter.rstrip(","))
                     
                 # 3. Format & Opacity.  Alpha sirf tab jab sach me chahiye
@@ -1442,9 +1497,44 @@ class TimelineCompiler:
                 # Combine prep filters (splice blurred-fill graph if marked)
                 nz_at = next((j for j, f in enumerate(prep_filters)
                               if f == "__NESTED_ZOOM__"), None)
+                bg_at = next((j for j, f in enumerate(prep_filters)
+                              if f == "__BACKGROUND__"), None)
                 fill_at = next((j for j, f in enumerate(prep_filters)
                                 if f.startswith("__BLUR_FILL_")), None)
-                if nz_at is not None:
+                if bg_at is not None:
+                    pre = prep_filters[:bg_at]
+                    post = prep_filters[bg_at + 1:]
+                    pre_chain = (",".join(pre) + ",") if pre else ""
+                    post_chain = ("," + ",".join(post)) if post else ""
+                    if bg_cfg["type"] == "blur":
+                        # Blurred background main media se hi banta
+                        # hai: stream split karo.
+                        filter_parts.append(
+                            f"[{input_idx}:v]{pre_chain}split=2"
+                            f"[bgsrc{i}][bgblur{i}]")
+                        bg_label = f"[bgblur{i}]"
+                    else:
+                        filter_parts.append(
+                            f"[{input_idx}:v]{pre_chain}null[bgsrc{i}]")
+                        bg_label = None
+                        if bg_cfg["type"] == "media":
+                            media_idx = (bg_input_index or {}).get(
+                                id(clip))
+                            if media_idx is None:
+                                raise ValueError(
+                                    f"Clip {clip.clip_id}: background "
+                                    "media input nahi mila")
+                            bg_label = f"[{media_idx}:v]"
+                    filter_parts.append(background_filter(
+                        bg_cfg, fg_label=f"[bgsrc{i}]",
+                        bg_input_label=bg_label, out_label=f"bgout{i}",
+                        width=w, height=h, fps=fps,
+                        duration=clip.timeline_duration,
+                        prefix=f"c{i}_",
+                        fg_is_image=ext in IMAGE_EXTENSIONS))
+                    filter_parts.append(
+                        f"[bgout{i}]null{post_chain}[{label}]")
+                elif nz_at is not None:
                     pre = prep_filters[:nz_at]
                     post = prep_filters[nz_at + 1:]
                     # setpts before the loop would shift the still's

@@ -394,6 +394,12 @@ class ExportService:
                     raise ValueError(f"Clip {clip.get('id', clip_order)} has invalid sequence_order")
                 if sequence_order < 0 or not isinstance(clip.get("properties", {}), dict):
                     raise ValueError(f"Clip {clip.get('id', clip_order)} has invalid ordering or properties")
+                clip_props = dict(clip.get("properties", {}))
+                if clip_props.get("background"):
+                    from app.services.background_service import (
+                        stamp_background_path)
+                    stamp_background_path(clip_props, assets,
+                                          self._storage)
                 resolved.append(ResolvedClip(
                     clip_id=str(clip.get("id", str(uuid.uuid4()))),
                     track_type=track_type,
@@ -405,7 +411,7 @@ class ExportService:
                     timeline_end=timeline_end,
                     timeline_duration=timeline_end - timeline_start,
                     sequence_order=sequence_order,
-                    properties=clip.get("properties", {}),
+                    properties=clip_props,
                     track_index=layer_index,
                 ))
 

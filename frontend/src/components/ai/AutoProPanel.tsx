@@ -8,6 +8,9 @@ import {
   type AutoEditorResult, type CatalogTemplate, type IntegrationsStatus,
 } from '@/lib/api';
 import type { MediaAsset } from '@/types';
+import {
+  BackgroundPanel, DEFAULT_BACKGROUND, type BackgroundState,
+} from './BackgroundPanel';
 
 interface AutoProPanelProps {
   projectId: string;
@@ -51,6 +54,8 @@ export function AutoProPanel({
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
   const [integrationsFailed, setIntegrationsFailed] = useState(false);
+  const [background, setBackground] = useState<BackgroundState>(
+    DEFAULT_BACKGROUND);
 
   useEffect(() => {
     getIntegrationsStatus()
@@ -131,16 +136,47 @@ export function AutoProPanel({
       if (uploaded.length) await onMediaRefresh?.();
       const ids = [...selectedIds, ...uploaded];
       if (!ids.length) throw new Error('Pehle photo ya video daalo');
+      // Background: apni photo/video pehle upload, phir option bhejo.
+      // Har template par lagta hai (template ho ya na ho).
+      let backgroundAssetId: string | undefined;
+      if (background.option.type === 'media') {
+        if (background.file) {
+          const key = `bg:${background.file.name}:${background.file.size}`
+            + `:${background.file.lastModified}`;
+          backgroundAssetId = uploadedRef.current.get(key);
+          if (!backgroundAssetId) {
+            const resp = await mediaApi.upload(projectId, background.file);
+            backgroundAssetId = String(resp.data.id);
+            uploadedRef.current.set(key, backgroundAssetId);
+          }
+          await onMediaRefresh?.();
+        } else if (background.existingAssetId) {
+          backgroundAssetId = background.existingAssetId;
+        } else {
+          throw new Error(
+            'Apna background chuna hai par photo/video nahi diya — '
+            + 'Background section me daalo ya pehle wala chuno');
+        }
+      }
+      const backgroundFields = background.option.type !== 'none' ? {
+        background: background.option,
+        background_scope: background.scope,
+        background_slot: background.scope === 'slot'
+          ? background.slot : undefined,
+        background_asset_id: backgroundAssetId,
+      } : {};
       const resp = templateSlug
         ? await applyCatalogTemplate(templateSlug, {
             project_id: projectId, media_asset_ids: ids,
             instruction: instruction || undefined,
             render: 'export', duration_seconds: duration, aspect_ratio: aspect,
+            ...backgroundFields,
           })
         : await runAutoEditor(projectId, {
             instruction: instruction || 'best storyline se video banao',
             media_asset_ids: ids, duration_seconds: duration,
             aspect_ratio: aspect, render: 'export',
+            ...backgroundFields,
           });
       setResult(resp.data);
       await onTimelineGenerated?.(resp.data.timeline_id);
@@ -327,6 +363,12 @@ export function AutoProPanel({
             </p>
           )}
         </section>
+
+        <BackgroundPanel value={background} onChange={setBackground}
+          aspect={aspect}
+          existingMedia={usableMedia.map((a) => ({
+            id: a.id, original_filename: a.original_filename,
+          }))} />
 
         <button type="button" className="director-btn primary w-full py-3 text-sm"
           disabled={!canMake} onClick={() => void makeVideo()}>

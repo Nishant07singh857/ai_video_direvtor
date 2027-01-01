@@ -42,6 +42,9 @@ from app.models.analysis import VideoShot
 from app.models.perception import PerceptionEvent
 from app.models.template import VideoTemplate
 from app.services import editing_rulebook as rb
+from app.services.background_service import (
+    BackgroundError, apply_background, clean_background,
+    describe_background, resolve_background)
 
 BEAT_DETECTION_LIMIT = (
     "beatmap is shot-boundary (cut) timing from shot detection, not music "
@@ -605,6 +608,10 @@ async def generate_timeline_from_template(
     use_placeholder_text: bool = False,
     audio_asset_id: Optional[uuid.UUID] = None,
     beat_sync: bool = False,
+    background: Optional[dict[str, Any]] = None,
+    background_scope: str = "all",
+    background_slot: Optional[int] = None,
+    background_asset_id: Optional[uuid.UUID] = None,
 ) -> dict[str, Any]:
     template = await get_visible_template(db, template_id, user)
     project = await _get_owned_project(db, project_id, user)
@@ -612,6 +619,15 @@ async def generate_timeline_from_template(
     slot_by_index = {int(s["slot_index"]): s for s in slots}
     text_map = _normalise_texts(texts, slots)
     warnings: list[str] = []
+    # User background (har template par): pehle validate/resolve,
+    # galat rang/file par saaf 422 -- timeline aadha nahi banta.
+    try:
+        bg_cfg = await resolve_background(
+            db, project.id, clean_background(background),
+            background_asset_id=background_asset_id)
+    except BackgroundError as exc:
+        raise TemplateFlowError(
+            exc.status_code, exc.detail) from None
 
     if assignments:
         if media_asset_ids:
@@ -944,6 +960,19 @@ async def generate_timeline_from_template(
         overlap = _tr["duration"] if _tr else 0.0
         cursor += dur - overlap
     total_duration = clips[-1]["timeline_end"] if clips else 0.0
+    if bg_cfg:
+        try:
+            applied = apply_background(
+                clips, bg_cfg, scope=background_scope,
+                slot_index=background_slot)
+        except BackgroundError as exc:
+            raise TemplateFlowError(
+                exc.status_code, exc.detail) from None
+        warnings.append(
+            describe_background(bg_cfg)
+            + (f" — poori video ke {applied} slot par"
+               if background_scope == "all"
+               else f" — sirf slot {background_slot} par"))
 
     source = global_effects.get("source") or {}
     width = source.get("width") or (slots[0].get("width") if slots else None)
@@ -1172,5 +1201,6 @@ async def generate_timeline_from_template(
             for s in slots
         ],
         "warnings": warnings,
+        "background": bg_cfg,
         "timeline": timeline_json,
     }
