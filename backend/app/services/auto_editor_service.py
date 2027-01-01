@@ -938,6 +938,43 @@ async def build_auto_edit(
                           f"visual change har {genre_profile['visual_change_min']:g}-"
                           f"{genre_profile['visual_change_max']:g}s"})
 
+    if template and template.get("photo_card") and segments:
+        # Photo-card format exact hai: intro + photo 1..6, har slot
+        # apni advertised duration par, upload kram me.  Generic
+        # pacing plan slot se zyada clip banakar card tod deta tha
+        # (aakhri clip bina card full-screen, intro gayab).
+        ordered = sorted(segments, key=lambda seg: (
+            seg["asset_index"], seg["source_start"]))
+        slots = template["slots"]
+        scale = target / float(template["duration_seconds"])
+        plan_clips = []
+        for i, slot in enumerate(slots):
+            seg = ordered[i % len(ordered)]
+            plan_clips.append({
+                "asset": seg["asset"],
+                "source_start": seg["source_start"],
+                "source_end": seg["source_end"],
+                # Intro line 2s, phir har photo barabar beat par.
+                "duration": round(
+                    target * 2.0 / 12.0 if i == 0
+                    else target * 10.0 / 12.0 / (len(slots) - 1), 3),
+                "role": slot["role"], "beat": None,
+                "labels": seg["labels"],
+                "reason": (f"Photo-card slot {i}: "
+                           f"{slot['text_placeholder']} — "
+                           f"{seg['asset'].original_filename}"),
+                "text_overlay": None,
+            })
+        if len(ordered) < len(slots):
+            warnings.append(
+                f"photo-card ke {len(slots)} slot ke liye "
+                f"{len(ordered)} photo hi mili; kuch photo dobara lagi")
+        decisions.append({
+            "time": 0.0,
+            "decision": "Photo-card template: intro line + photo 1..6 "
+                        "solid-colour card, beat par hard cut, "
+                        "slot duration exact"})
+
     # Beat-synced cuts: only on audio the user uploaded, only when the
     # chosen template is a beat-sync format (ig-beat-sync).  Detection
     # failure is reported, never faked.
@@ -1047,13 +1084,19 @@ async def build_auto_edit(
                               **rb.broll_cadence(genre)}
         props["visual_change_deadline"] = round(
             cursor + genre_profile["visual_change_max"], 3)
-        if a.media_type == MediaType.IMAGE and template \
+        if template and template.get("photo_card") \
+                and i < len(template["slots"]):
+            # Numbered photo-card: slot colour/label render hota hai,
+            # photo card me fit hoti hai, beat par hard cut.
+            props["photo_card"] = template["slots"][i].get("photo_card")
+            props.pop("punch_in", None)
+        elif a.media_type == MediaType.IMAGE and template \
                 and template.get("nested_zoom"):
             props["nested_zoom"] = {
                 "inner_scale": 0.5, "levels": 5,
                 "border_frac": 0.012, "seamless_loop": True}
             props.pop("punch_in", None)
-        elif a.media_type == MediaType.IMAGE:
+        elif a.media_type == MediaType.IMAGE and not props.get("photo_card"):
             if intent["three_d"]:
                 props["ken_burns"] = {
                     "zoom_start": 1.05, "zoom_end": 1.28, "mode": "parallax_3d",
@@ -1093,7 +1136,7 @@ async def build_auto_edit(
                 "center_x": max(0.1, min(0.9, cx)),
                 "center_y": max(0.1, min(0.9, cy))}
         if i < len(plan_clips) - 1 and (
-                props.get("nested_zoom")
+                props.get("photo_card") or props.get("nested_zoom")
                 or (beat_info and beat_info.get("beats"))):
             tdur = 0.0  # seamless loop / beat cut: hard cut, no xfade
             # Explicit hard_cut prop: compiler chain mixed
@@ -1130,6 +1173,10 @@ async def build_auto_edit(
                                                intent.get("price_text")) if x)
             elif slot.get("slot_kind") == "cta" and intent.get("cta_text"):
                 text = intent["cta_text"]
+            elif slot_text and template.get("photo_card"):
+                # Photo-card slot text (intro line / Photo 1..6 /
+                # offer / CTA) asal screen text hai, placeholder nahi.
+                text = text or slot_text
             elif slot_text and not text:
                 # Placeholder ("Company Naam") final video me nahi
                 # jayega (audit P3-11); template_flow jaisa opt-in
@@ -1162,10 +1209,16 @@ async def build_auto_edit(
                 "content": tp["text"], "start_time": seg_start,
                 "end_time": seg_end,
                 "duration": round(seg_end - seg_start, 3),
-                "font_size": tp["font_size"],
+                "font_size": (max(64, tp["font_size"])
+                              if props.get("photo_card")
+                              else tp["font_size"]),
                 "font_color": "#FFFFFF", "font_family": "Arial",
-                "position_x": 0.5, "position_y": tp["position_y"],
-                "background_color": "#000000AA" if i else None,
+                "position_x": 0.5,
+                "position_y": (0.84 if props.get("photo_card")
+                               else tp["position_y"]),
+                "background_color": ("#000000AA"
+                                     if i or props.get("photo_card")
+                                     else None),
                 "opacity": 1.0,
                 "animation": tp["animation"],
                 "text_style": "3d" if intent["three_d"] else "flat",

@@ -232,7 +232,12 @@ async def process_media_now(media_id: uuid.UUID, *, force: bool = False) -> bool
             async with database.async_session_maker() as session:
                 media = await session.get(MediaAsset, media_id)
                 if media is not None:
-                    media.duration = metadata.duration
+                    # Still image ki koi duration nahi hoti; ffprobe
+                    # JPG par 0.04s deta hai aur export phir har
+                    # photo clip ko "exceeds source duration" bolkar
+                    # rok deta tha (photo-card demo, 2027-01-01).
+                    media.duration = (None if media_type == MediaType.IMAGE
+                                      else metadata.duration)
                     media.width = metadata.width
                     media.height = metadata.height
                     media.fps = metadata.fps

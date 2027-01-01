@@ -380,7 +380,12 @@ class ExportService:
                             raise ValueError(f"Clip {clip.get('id', clip_order)} has invalid {field}")
                         if not math.isfinite(declared) or declared <= 0 or not math.isclose(declared, actual, abs_tol=1e-4):
                             raise ValueError(f"Clip {clip.get('id', clip_order)} has inconsistent {field}")
-                if asset.duration is not None and source_end > float(asset.duration) + 1e-6:
+                # Images have no source duration (old rows may carry
+                # ffprobe's 0.04s); a still can hold any slot length.
+                if (getattr(asset, "media_type", None) is not None
+                        and str(asset.media_type.value).lower() != "image"
+                        and asset.duration is not None
+                        and source_end > float(asset.duration) + 1e-6):
                     raise ValueError(f"Clip {clip.get('id', clip_order)} exceeds source duration")
 
                 try:

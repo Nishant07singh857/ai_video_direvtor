@@ -1212,12 +1212,35 @@ class TimelineCompiler:
                 # Phase 15: Ken Burns zoompan for still-image inputs
                 ext = os.path.splitext(clip.source_path)[1].lower()
                 nested = props.get("nested_zoom")
+                photo_card = props.get("photo_card")
+                if photo_card:
+                    # Numbered photo-card template: user photo/video
+                    # centred as a card on a solid-colour background
+                    # (intro slot = dark card).  Colour is validated
+                    # hex only — no filter injection via template data.
+                    if not isinstance(photo_card, dict):
+                        raise ValueError("photo_card must be an object")
+                    card_color = str(photo_card.get("color", "#111827"))
+                    if not re.fullmatch(r"#[0-9a-fA-F]{6}", card_color):
+                        raise ValueError(
+                            f"photo_card.color must be #RRGGBB, got {card_color!r}")
+                    cw = max(2, int(w * 0.86) // 2 * 2)
+                    ch = max(2, int(h * 0.74) // 2 * 2)
+                    if ext in IMAGE_EXTENSIONS:
+                        # Still input is one frame (no -loop, zoompan
+                        # normally expands it); loop it, trim cuts later.
+                        prep_filters.append(
+                            "loop=loop=-1:size=1:start=0")
+                    prep_filters.append(
+                        f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,"
+                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:"
+                        f"color=0x{card_color[1:]},setsar=1,fps={fps}")
                 if ext in IMAGE_EXTENSIONS and nested:
                     # Photo-inside-photo: masked composite + seamless
                     # loop zoom, spliced as a graph at combine time.
                     validate_nested_zoom(nested)
                     prep_filters.append("__NESTED_ZOOM__")
-                elif ext in IMAGE_EXTENSIONS:
+                elif ext in IMAGE_EXTENSIONS and not photo_card:
                     ken = props.get("ken_burns", {})
                     if not isinstance(ken, dict):
                         raise ValueError(f"Clip {clip.clip_id} has invalid ken_burns")
@@ -1293,6 +1316,8 @@ class TimelineCompiler:
                             "setsar=1",
                             f"fps={fps}"
                         ])
+                    elif photo_card:
+                        pass  # card pad already fills the frame
                     elif nested and ext in IMAGE_EXTENSIONS:
                         pass  # nested composite already fills the frame
                     else:
@@ -1305,7 +1330,7 @@ class TimelineCompiler:
                 # Rulebook punch-in zoom (properties.punch_in {from,to,
                 # seconds}): scale expression per frame, centre crop.
                 punch = props.get("punch_in")
-                if isinstance(punch, dict) and not nested:
+                if isinstance(punch, dict) and not nested and not photo_card:
                     try:
                         z_from = float(punch.get("from", 1.0))
                         z_to = float(punch.get("to", 1.18))
