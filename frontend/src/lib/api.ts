@@ -1511,6 +1511,27 @@ export function getPerceptionSummary(projectId: string) {
 //   GET  /templates/catalog?q=&group=&category=&aspect_ratio=
 //   POST /templates/catalog/{slug}/apply {project_id, media_asset_ids,
 //     instruction?}
+// Background har template par: rang/gradient/apni photo-video/blur/
+// transparent + adjust (zoom/position/blur/brightness/opacity).
+export interface BackgroundOption {
+  type: 'none' | 'solid' | 'gradient' | 'media' | 'blur' | 'transparent';
+  color?: string;
+  color2?: string;
+  preset?: string;
+  direction?: 'vertical' | 'horizontal' | 'diagonal' | 'diagonal_up';
+  fit?: 'fill' | 'fit' | 'stretch';
+  media_asset_id?: string;
+  scale?: number;
+  position_x?: number;
+  position_y?: number;
+  blur?: number;
+  brightness?: number;
+  opacity?: number;
+  overlay?: number;
+  fg_scale?: number;
+  fg_position_x?: number;
+  fg_position_y?: number;
+}
 export interface AutoEditorRequest {
   instruction: string;
   media_asset_ids?: string[];
@@ -1518,6 +1539,10 @@ export interface AutoEditorRequest {
   aspect_ratio?: string;
   template_slug?: string;
   render?: 'preview' | 'export' | 'none';
+  background?: BackgroundOption;
+  background_scope?: 'all' | 'slot';
+  background_slot?: number;
+  background_asset_id?: string;
 }
 export interface AutoEditorResult {
   timeline_id?: string;
@@ -1586,7 +1611,7 @@ export function listTemplateCatalog(params?: {
 }
 export function applyCatalogTemplate(
   slug: string,
-  body: { project_id: string; media_asset_ids: string[]; instruction?: string; render?: 'preview' | 'export' | 'none'; duration_seconds?: number; aspect_ratio?: string }
+  body: { project_id: string; media_asset_ids: string[]; instruction?: string; render?: 'preview' | 'export' | 'none'; duration_seconds?: number; aspect_ratio?: string; background?: BackgroundOption; background_scope?: 'all' | 'slot'; background_slot?: number; background_asset_id?: string }
 ) {
   return api.post<AutoEditorResult & { template_slug: string }>(
     `/templates/catalog/${slug}/apply`, body);

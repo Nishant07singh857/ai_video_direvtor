@@ -36,7 +36,9 @@ from app.services.auto_editor_service import (
     PARSER_SCOPE, AutoEditorError, blender_status, build_auto_edit,
     resolve_blender,
 )
+from app.schemas.background import BackgroundRequest
 from app.services.editing_rulebook import rulebook_summary
+from app.services.background_service import GRADIENT_PRESETS
 from app.services.template_catalog_service import catalog_count
 
 router = APIRouter()
@@ -49,6 +51,12 @@ class AutoEditorRequest(BaseModel):
     aspect_ratio: Optional[str] = None
     template_slug: Optional[str] = None
     render: str = Field(default="preview", pattern="^(preview|export|none)$")
+    # Background har template par: rang/gradient/apni photo-video/
+    # blur/transparent + adjust.  scope=all poori video, slot=ek slot.
+    background: Optional[BackgroundRequest] = None
+    background_scope: str = Field(default="all", pattern="^(all|slot)$")
+    background_slot: Optional[int] = Field(default=None, ge=0, le=200)
+    background_asset_id: Optional[uuid.UUID] = None
 
 
 @router.get("/auto-editor/capabilities")
@@ -73,6 +81,19 @@ async def auto_editor_capabilities(
         "music_beds": list_music_beds(),
         "music_bed_enabled": bool(settings.MUSIC_BED_ENABLED),
         "template_catalog_count": catalog_count(),
+        "background": {
+            "types": ["none", "solid", "gradient", "media", "blur",
+                      "transparent"],
+            "gradient_presets": sorted(GRADIENT_PRESETS),
+            "adjust": ["fit", "scale", "position_x", "position_y",
+                       "blur", "brightness", "opacity", "overlay",
+                       "fg_scale", "fg_position_x", "fg_position_y"],
+            "scope": ["all", "slot"],
+            "note": ("Har template par background badal sakte ho: "
+                     "rang, gradient, apni photo/video, blurred, "
+                     "transparent; bolkar bhi -- \"background neela "
+                     "karo\"."),
+        },
         "editing_rulebook": rulebook_summary(),
         "three_d_effects": ["parallax_3d", "perspective_tilt", "orbit_3d",
                             "cube_flip", "page_turn", "perspective_zoom",
@@ -203,6 +224,11 @@ async def _run_auto_editor_impl(
             duration_seconds=body.duration_seconds,
             aspect_ratio=body.aspect_ratio,
             template_slug=body.template_slug,
+            background=(body.background.to_cfg()
+                        if body.background else None),
+            background_scope=body.background_scope,
+            background_slot=body.background_slot,
+            background_asset_id=body.background_asset_id,
         )
     except AutoEditorError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)

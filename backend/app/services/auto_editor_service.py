@@ -42,12 +42,18 @@ from app.models import MediaAsset, MediaType, Project, Timeline, TimelineStatus,
 from app.models.analysis import TranscriptSegment, VideoShot
 from app.models.perception import PerceptionEvent
 from app.services import editing_rulebook as rb
+from app.services.background_service import (
+    BackgroundError, apply_background, clean_background,
+    describe_background, parse_background_instruction,
+    resolve_background)
 
 PARSER_SCOPE = (
     "LLM off: deterministic Hinglish/English parser samajhta hai duration, "
     "aspect (reel/youtube/square), mood, pace (tez/dheere), colour style, "
     "order cues (pehle/phir/aakhir me), quoted text/title, music mood, "
-    "captions, speed aur 3D keywords. Storyline phir bhi content-aware "
+    "captions, speed, 3D keywords aur background (\"background neela "
+    "karo\", \"gradient background\", \"background blur karo\", \"apna "
+    "background lagao\"). Storyline phir bhi content-aware "
     "hai: perception detections/OCR/transcript segment ke hisaab se "
     "hook/climax/order tay hota hai (evidence na ho to chronological). "
     "Poori kahani ki samajh ke liye LLM configure karo "
@@ -234,6 +240,7 @@ def parse_instruction(instruction: str) -> dict[str, Any]:
         "offer_text": None,
         "price_text": None,
         "cta_text": None,
+        "background": parse_background_instruction(raw),
         "parser_warnings": [],
     }
     # Duration: earliest valid mention wins (position order, not dict
@@ -536,6 +543,10 @@ async def build_auto_edit(
     duration_seconds: Optional[float] = None,
     aspect_ratio: Optional[str] = None,
     template_slug: Optional[str] = None,
+    background: Optional[dict[str, Any]] = None,
+    background_scope: str = "all",
+    background_slot: Optional[int] = None,
+    background_asset_id: Optional[uuid.UUID] = None,
 ) -> dict[str, Any]:
     """Plan + persist a timeline version from instruction + user assets."""
     project = await _owned_project(db, project_id, user)
@@ -555,6 +566,38 @@ async def build_auto_edit(
             422, "Pehle photo ya video upload karo, phir Video Banao dabao")
 
     intent = parse_instruction(instruction)
+    # Background: panel/API se chuna hua jeet-ta hai, warna bolkar
+    # manga hua ("background neela karo").  Har template par lagta
+    # hai -- photo-card ka card rang bhi user background se badalta
+    # hai.  Galat rang/file par saaf 422, chup-chaap ignore nahi.
+    bg_warnings: list[str] = []
+    try:
+        bg_cfg = clean_background(background)
+        if bg_cfg is None and intent.get("background"):
+            bg_cfg = dict(intent["background"])
+        if bg_cfg and bg_cfg.pop("needs_asset", False) \
+                and background_asset_id is None \
+                and not bg_cfg.get("media_asset_id"):
+            bg_warnings.append(
+                "\"Apna background\" manga gaya par background "
+                "photo/video chuna nahi gaya; Background section me "
+                "apni photo/video upload karke chuno, tab lagega. "
+                "Abhi template ka default background rakha hai.")
+            bg_cfg = None
+        bg_cfg = await resolve_background(
+            db, project.id, bg_cfg,
+            background_asset_id=background_asset_id)
+    except BackgroundError as exc:
+        raise AutoEditorError(exc.status_code, exc.detail) from None
+    if bg_cfg and bg_cfg["type"] == "media":
+        # Background wali photo/video clip bhi na ban jaye.
+        bg_asset_id = uuid.UUID(bg_cfg["media_asset_id"])
+        if any(a.id == bg_asset_id for a in visual) \
+                and len(visual) > 1:
+            visual = [a for a in visual if a.id != bg_asset_id]
+            bg_warnings.append(
+                "Background wali photo/video ko clip nahi banaya "
+                "(sirf background me lagi hai)")
     if duration_seconds:
         intent["duration_seconds"] = float(duration_seconds)
     if aspect_ratio:
@@ -751,7 +794,8 @@ async def build_auto_edit(
         target_seconds=target)
     mode = "llm_planner" if llm else "deterministic_parser"
     decisions: list[dict[str, Any]] = []
-    warnings: list[str] = list(intent.get("parser_warnings") or [])
+    warnings: list[str] = list(intent.get("parser_warnings") or []) \
+        + bg_warnings
     plan_clips: list[dict[str, Any]] = []
 
     if long_form:
@@ -1241,6 +1285,23 @@ async def build_auto_edit(
                           f"{src_start:.1f}s se {dur:.1f}s — {pc['reason']}"})
         cursor += dur - tdur
     total_duration = clips[-1]["timeline_end"]
+    if bg_cfg:
+        try:
+            applied = apply_background(
+                clips, bg_cfg, scope=background_scope,
+                slot_index=background_slot)
+        except BackgroundError as exc:
+            raise AutoEditorError(
+                exc.status_code, exc.detail) from None
+        decisions.append({"time": 0.0, "decision":
+                          describe_background(bg_cfg)
+                          + (f" — poori video ke {applied} clip par"
+                             if background_scope == "all"
+                             else f" — sirf slot {background_slot} par")
+                          + "; main photo/video fit box me "
+                            f"({bg_cfg['fg_scale']:g} size) background "
+                            "ke upar hai, Background section se "
+                            "rang/zoom/position/blur badal sakte ho"})
     if target > effective_total + 0.5:
         short = target - effective_total
         msg = (f"Footage kam hai: {target:.0f}s ka video manga gaya par total "
@@ -1600,6 +1661,8 @@ async def build_auto_edit(
             "instruction": instruction,
             "intent": {k: v for k, v in intent.items() if k != "instruction"},
             "template_slug": template_slug,
+            "background": bg_cfg,
+            "background_scope": background_scope if bg_cfg else None,
             "long_form": long_form,
             "target_seconds": target,
             "total_source_seconds": round(total_source, 3),
@@ -1647,6 +1710,7 @@ async def build_auto_edit(
         "missing_requests": missing,
         "warnings": warnings,
         "template_slug": template_slug,
+        "background": bg_cfg,
         "genre": genre, "audio_plan": audio_plan,
         "sfx_cues": sfx_cues, "cover_frame": cover_frame,
         "timeline": timeline_json,
